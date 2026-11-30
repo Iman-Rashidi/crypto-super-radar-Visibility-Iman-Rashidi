@@ -6,6 +6,7 @@ autopilot, exchange client, or order-submission module is imported.
 from __future__ import annotations
 
 import json
+import html
 import os
 from datetime import datetime, timezone
 from typing import Any
@@ -260,20 +261,92 @@ def load_panels(connection_factory=None):
             close()
 
 
+def _render_dashboard(panels):
+    cycle, trades, markets, gems = panels
+    def safe(value):
+        return html.escape(str(value), quote=True)
+    import re
+    def metric(pattern):
+        found = re.search(pattern, trades, flags=re.IGNORECASE)
+        return safe(found.group(1).replace("**", "")) if found else "ناموجود"
+    count = metric(r"معاملات بسته‌شده تأییدشده BloFin Demo:\s*\*\*(.*?)\*\*")
+    win = metric(r"نرخ برد بر اساس realizedPnl:\s*\*\*(.*?)\*\*")
+    net = metric(r"Net PnL \(realizedPnl ثبت‌شده صرافی\):\s*\*\*(.*?)\*\*")
+    veto = metric(r"رخدادهای Groq veto در Audit payload:\s*\*\*(.*?)\*\*")
+    if count == "ناموجود":
+        count = "۰ / ۵۰"
+    else:
+        count = count.replace(" از هدف ۵۰", " / ۵۰")
+    match_count = re.search(r"\d+", count)
+    progress = min(100, int(match_count.group()) * 2) if match_count else 0
+    market_items = []
+    for line in markets.splitlines():
+        if any(symbol in line for symbol in SYMBOLS):
+            market_items.append('<div class="market">' + safe(line) + '</div>')
+    if not market_items:
+        market_items.append('<div class="market">داده بازارها موجود نیست.</div>')
+    gem_items = []
+    for line in gems.splitlines():
+        if line.strip():
+            gem_items.append('<tr><td>' + safe(line) + '</td></tr>')
+    gem_table = '<table><tbody>' + ''.join(gem_items[:30]) + '</tbody></table>' if gem_items else '<div class="empty">رکوردی ثبت نشده است.</div>'
+    cycle_label = "نیازمند بررسی" if "موفقیت تأیید نشده" in cycle or "نامشخص" in cycle else "چرخه ثبت شده"
+    cycle_tone = "yellow" if cycle_label == "نیازمند بررسی" else "green"
+    page = '''
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap');
+.csr{direction:rtl;text-align:right;background:#0b1120;color:#e5edf8;padding:20px;border-radius:20px;font-family:Vazirmatn,Tahoma,Arial,sans-serif;line-height:1.8}
+.csr *{box-sizing:border-box}.head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px}
+h1{font-size:22px;margin:0}.sub{color:#94a3b8;font-size:12px}.section{font-size:15px;font-weight:700;margin:22px 0 10px;border-right:4px solid #38bdf8;padding-right:10px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.card{background:linear-gradient(145deg,#142139,#101a2d);border:1px solid #1e293b;border-radius:15px;padding:16px;min-width:0;overflow-wrap:anywhere}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.stat{background:#111d33;border:1px solid #263449;border-radius:14px;padding:14px;min-width:0}.label{font-size:11px;color:#94a3b8}.value{font-size:17px;font-weight:800;margin-top:6px;overflow-wrap:anywhere}
+.progress{height:8px;background:#29384f;border-radius:20px;margin-top:12px;overflow:hidden;direction:ltr}.bar{height:100%;background:linear-gradient(90deg,#06b6d4,#22c55e)}
+.badge{font-size:10px;border-radius:30px;padding:3px 9px;font-weight:700}.green{color:#4ade80}.yellow{color:#fbbf24}
+.markets{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}.market{background:#111d33;border:1px solid #263449;border-radius:13px;padding:12px;font-size:12px;overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px solid #263449;font-size:12px;color:#cbd5e1}
+.empty{padding:14px;color:#94a3b8;text-align:center}.foot{margin-top:18px;border-top:1px solid #1e293b;padding-top:12px;color:#64748b;font-size:10px}
+@media(max-width:850px){.markets{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.csr{padding:12px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.markets{grid-template-columns:1fr}h1{font-size:18px}.value{font-size:15px}}
+</style>
+<div class="csr" dir="rtl" lang="fa">
+<div class="head"><div><h1>◈ CRYPTO SUPER RADAR</h1><div class="sub">داشبورد نظارتی زنده · فقط‌خواندنی · Turso Cloud</div></div><span class="green">● TURSO CONNECTED</span></div>
+<div class="section">وضعیت چرخه و سلامت ربات</div><div class="grid"><div class="card"><span class="badge __CYCLE_TONE__">__CYCLE_LABEL__</span><p class="sub">وضعیت چرخه از رکورد دیتابیس</p></div><div class="card">__CYCLE__</div></div>
+<div class="section">کارنامه BloFin Demo · CHALLENGE_1_V2</div>
+<div class="stats">
+<div class="stat"><div class="label">معاملات بسته‌شده از هدف ۵۰</div><div class="value">__COUNT__</div><div class="progress"><div class="bar" style="width:__PROGRESS__%"></div></div></div>
+<div class="stat"><div class="label">Win Rate</div><div class="value">__WIN__</div></div>
+<div class="stat"><div class="label">Net PnL</div><div class="value">__NET__</div></div>
+<div class="stat"><div class="label">Groq Vetoed</div><div class="value">__VETO__</div></div>
+</div>
+<div class="section">تحلیل پنج بازار اصلی</div><div class="markets">__MARKETS__</div>
+<div class="section">Gem Hunter · واچ‌لیست پژوهشی ۱۰۰ یورویی</div><div class="card"><div class="sub">معیار پژوهشی؛ بدون خرید یا تخصیص سرمایه</div>__GEMS__</div>
+<div class="foot">به‌روزرسانی خودکار هر ۶۰ ثانیه · رابط فقط‌خواندنی</div>
+</div>
+'''
+    replacements = {
+        "__CYCLE_TONE__": cycle_tone,
+        "__CYCLE_LABEL__": safe(cycle_label),
+        "__CYCLE__": safe(cycle),
+        "__COUNT__": count,
+        "__PROGRESS__": str(progress),
+        "__WIN__": win,
+        "__NET__": net,
+        "__VETO__": veto,
+        "__MARKETS__": "".join(market_items),
+        "__GEMS__": gem_table,
+    }
+    for key, value in replacements.items():
+        page = page.replace(key, value)
+    return page
+
+
 def build_app():
     import gradio as gr
 
-    with gr.Blocks(title="CRYPTO SUPER RADAR — داشبورد فقط‌خواندنی", theme=gr.themes.Soft()) as demo:
-        gr.Markdown("# 📡 CRYPTO SUPER RADAR\n### داشبورد زنده و فقط‌خواندنی · منبع داده: Turso")
-        status = gr.Markdown("در حال دریافت داده…")
-        with gr.Tab("چرخه و هشدار"):
-            cycle = gr.Markdown()
-        with gr.Tab("BloFin Demo · کارنامه ۵۰ معامله"):
-            trades = gr.Markdown()
-        with gr.Tab("۵ بازار"):
-            markets = gr.Markdown()
-        with gr.Tab("Gem Hunter · واچ‌لیست"):
-            gems = gr.Markdown()
+    css = "body,.gradio-container{background:#0b1120!important}.gradio-container{max-width:1440px!important;margin:auto!important}footer{display:none!important}"
+    with gr.Blocks(title="CRYPTO SUPER RADAR — داشبورد فقط‌خواندنی", css=css, theme=gr.themes.Base()) as demo:
+        status = gr.Markdown("در حال دریافت داده از Turso…")
+        dashboard = gr.HTML(value=_render_dashboard(render_panels({})), elem_id="csr-dashboard")
         # Hidden, never auto-invoked event handler satisfies ZeroGPU startup scan.
         zerogpu_probe_button = gr.Button("ZeroGPU probe", visible=False)
         zerogpu_probe_button.click(fn=_zerogpu_probe, inputs=None, outputs=None)
@@ -282,17 +355,16 @@ def build_app():
         def refresh_view():
             try:
                 panels = load_panels()
-                return ("منبع: Turso Cloud · آخرین دریافت: " +
-                        datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-                        *panels)
+                stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                return f"**Turso Cloud** · آخرین دریافت: {stamp} · فقط‌خواندنی", _render_dashboard(panels)
             except Exception as exc:
-                message = f"اتصال یا خواندن Turso ناموفق است: `{type(exc).__name__}: {exc}`"
-                return message, "داده در دسترس نیست؛ مقدار ساختگی نمایش داده نمی‌شود.", message, message
+                message = f"اتصال یا خواندن Turso ناموفق است: {type(exc).__name__}: {exc}"
+                return message, _render_dashboard(render_panels({}))
 
-        refresh.click(refresh_view, outputs=[status, cycle, trades, markets, gems])
-        demo.load(refresh_view, outputs=[status, cycle, trades, markets, gems])
+        refresh.click(refresh_view, outputs=[status, dashboard])
+        demo.load(refresh_view, outputs=[status, dashboard])
         refresh_timer = gr.Timer(60)
-        refresh_timer.tick(refresh_view, outputs=[status, cycle, trades, markets, gems])
+        refresh_timer.tick(refresh_view, outputs=[status, dashboard])
     return demo
 
 
