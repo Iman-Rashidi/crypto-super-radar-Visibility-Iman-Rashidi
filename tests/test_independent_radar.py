@@ -292,7 +292,11 @@ class IndependentRadarTests(unittest.TestCase):
     def test_market_analyst_maps_named_public_equity_issuer(self):
         result=analyze_news("Nvidia quarterly results beat expectations",source_domain="reuters.com")
         self.assertEqual(result["event_type"],"EARNINGS")
+        self.assertEqual(result["direction"],"POSITIVE")
         self.assertIn("NVDA",result["affected_assets"])
+        cashtag=analyze_news("TSLA reports quarterly earnings miss",source_domain="reuters.com")
+        self.assertIn("TSLA",cashtag["affected_assets"])
+        self.assertEqual(cashtag["direction"],"NEGATIVE")
 
     def test_news_alert_is_persian_and_persists_event_deduplication(self):
         from unittest.mock import patch
