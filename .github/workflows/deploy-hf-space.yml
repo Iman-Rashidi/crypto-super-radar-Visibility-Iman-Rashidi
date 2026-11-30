@@ -78,14 +78,14 @@ jobs:
           test -n "$HF_TOKEN" || { echo "HF_TOKEN is missing; no Space changes were made."; exit 1; }
           python - <<'PY'
           import os
-          from huggingface_hub import HfApi, SpaceHardware
+          from huggingface_hub import HfApi
 
           repo_id = "Iman121/crypto-super-radar-dashboard"
           api = HfApi(token=os.environ["HF_TOKEN"])
-          # This dashboard is read-only and has no GPU workload. ZeroGPU requires
-          # a @spaces.GPU entrypoint; use the free CPU Basic runtime instead.
-          api.request_space_hardware(repo_id=repo_id, hardware=SpaceHardware.CPU_BASIC)
-          print("Requested free CPU Basic hardware for the read-only Gradio dashboard.")
+          # Preserve the Space's existing ZeroGPU (zero-a10g) hardware selection.
+          # A hidden @spaces.GPU Gradio handler is registered by app.py; it is
+          # never invoked, so the read-only dashboard does not consume GPU quota.
+          print("Leaving existing Hugging Face Space hardware unchanged (ZeroGPU).")
           for key in (
               "CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED",
               "BLOFIN_DEMO_TRADING_ENABLED",
