@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from independent_radar.engine import RadarEngine, score_pair
+from independent_radar.news_radar import NewsRadar
 
 class FakeResponse:
     def __init__(self,payload): self.payload=payload
@@ -89,6 +90,36 @@ class IndependentRadarTests(unittest.TestCase):
         source=(Path(__file__).resolve().parents[1]/"independent_radar"/"app.py").read_text(encoding="utf-8")
         self.assertIn("تست پیام تلگرام",source)
         self.assertIn("do_telegram_test",source)
+        self.assertIn("ارسال نمونه هشدار فارسی",source)
+        self.assertIn("اسکن خبر و ارسال فارسی",source)
+
+    def test_news_sample_sends_explicit_farsi_demo_message(self):
+        session=FakeSession({"ok":True,"result":{"message_id":88}})
+        news=NewsRadar(self.db,session=session)
+        with patch.dict(os.environ, {
+            "INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN":"test-token",
+            "INDEPENDENT_RADAR_TELEGRAM_CHAT_ID":"test-chat",
+        }):
+            result=news.send_sample()
+        self.assertEqual(result["status"],"SENT")
+        self.assertEqual(result["message_id"],7)
+        self.assertEqual(len(session.calls),1)
+        self.assertIn("/sendMessage",session.calls[0][1])
+
+    def test_news_sample_does_not_send_without_secrets(self):
+        session=FakeSession({"ok":True,"result":{"message_id":88}})
+        news=NewsRadar(self.db,session=session)
+        with patch.dict(os.environ, {}, clear=True):
+            result=news.send_sample()
+        self.assertEqual(result["status"],"NOT_CONFIGURED")
+        self.assertEqual(session.calls,[])
+
+    def test_news_category_marks_dump_risk(self):
+        self.assertEqual(NewsRadar._category("Crypto liquidity drain and rug pull"),"RISK")
+
+    def test_news_category_marks_influencer_token_topics(self):
+        self.assertEqual(NewsRadar._category("Elon Musk and new token launch"),"INFLUENCER_OR_TOKEN")
+
     def test_default_database_filename_is_independent_radar_db(self):
         from unittest.mock import patch
         with patch.dict(os.environ, {"INDEPENDENT_RADAR_DATA_DIR": self.temp.name}, clear=True):
@@ -119,7 +150,8 @@ class IndependentRadarTests(unittest.TestCase):
             with self.assertRaises(StopLoop):
                 radar_app._background_scan_loop()
 
-        engine.scan_latest.assert_called_once_with(send_alerts=False)
+        engine.scan_latest.assert_called_once_with(send_alerts=True)
+        engine.news.scan_and_notify.assert_called_once_with(send_alerts=True)
         engine.scan_latest.return_value = {"alerts": []}
 
     def test_no_render_database_or_exchange_dependencies(self):
