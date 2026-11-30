@@ -150,6 +150,8 @@ class RadarEngine:
             "change_1h_pct":_number(changes.get("h1")),"change_24h_pct":_number(changes.get("h24")),
             "fdv_usd":_number(pair.get("fdv")),"pair_created_at_ms":int(_number(pair.get("pairCreatedAt")) or 0) or None,
             "age_hours":metrics["age_hours"],"score":metrics["score"],"status":metrics["status"],
+            "volume_1h_usd":metrics["volume_1h_usd"],"buy_ratio_1h":metrics["buy_ratio_1h"],
+            "volume_acceleration_1h":metrics["volume_acceleration_1h"],
             "risk_flags_json":json.dumps(metrics["risk_flags"]),"source":source,
             "raw_json":json.dumps(pair,ensure_ascii=False,default=str)}
 
