@@ -33,6 +33,8 @@ jobs:
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.CSR_TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.CSR_TELEGRAM_CHAT_ID || '1196927671' }}
         run: |
           if [[ -z "$TURSO_DATABASE_URL" || -z "$TURSO_AUTH_TOKEN" ]]; then
             echo "::warning::Turso secrets are not configured; scan skipped safely."
@@ -41,6 +43,78 @@ jobs:
           fi
           python -m crypto_super_radar.gem_hunter_v2 --scan > /tmp/gem-hunter-scan.json
           cat /tmp/gem-hunter-scan.json
+      - name: Send Telegram alerts for newly discovered Gem Hunter tokens
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.CSR_TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.CSR_TELEGRAM_CHAT_ID || '1196927671' }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import html
+          import json
+          import os
+          import sys
+          import requests
+
+          with open("/tmp/gem-hunter-scan.json", encoding="utf-8") as handle:
+              scan = json.load(handle)
+          if scan.get("status") == "SKIPPED":
+              print("Telegram alert skipped: Gem Hunter scan was safely skipped.")
+              raise SystemExit(0)
+          if scan.get("status") != "OK":
+              raise SystemExit("Gem Hunter scan did not complete successfully; no Telegram alert sent.")
+
+          fresh = [
+              item for item in scan.get("candidates", [])
+              if int(item.get("consecutive_scans") or 1) == 1
+              and item.get("status") != "REJECT"
+          ]
+          if not fresh:
+              print("No newly discovered non-rejected Gem Hunter tokens; no Telegram message needed.")
+              raise SystemExit(0)
+
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip() or "1196927671"
+          if not token:
+              raise SystemExit("New Gem Hunter candidates exist but Telegram bot token is missing; alert not delivered.")
+
+          session = requests.Session()
+          sent = 0
+          for item in fresh:
+              name = html.escape(str(item.get("token_name") or "Unknown token"))
+              symbol = html.escape(str(item.get("token_symbol") or "N/A"))
+              chain = html.escape(str(item.get("chain") or "N/A").upper())
+              address = html.escape(str(item.get("token_address") or "N/A"))
+              dex = html.escape(str(item.get("dex") or "N/A"))
+              status = html.escape(str(item.get("status") or "WATCH"))
+              score = item.get("score", "N/A")
+              price = item.get("price_usd")
+              liquidity = item.get("liquidity_usd")
+              pool_age = item.get("pool_age_hours")
+              def fmt(value, suffix=""):
+                  return "N/A" if value is None else f"{value}{suffix}"
+              message = (
+                  "🔎 <b>Gem Hunter — رمزارز جدید شناسایی شد</b>\n"
+                  f"<b>{name} ({symbol})</b>\n"
+                  f"شبکه: {chain} | وضعیت: {status} | امتیاز: {score}/100\n"
+                  f"قیمت: {fmt(price, ' USD')} | نقدینگی: {fmt(liquidity, ' USD')}\n"
+                  f"سن استخر: {fmt(pool_age, ' ساعت')} | DEX: {dex}\n"
+                  f"آدرس قرارداد: <code>{address}</code>\n"
+                  "بودجه هدف بررسی: 100 EUR (صرفاً معیار پژوهشی؛ بدون خرید یا سفارش)\n"
+                  "حالت: READ-ONLY / NO_TRADE"
+              )
+              response = session.post(
+                  f"https://api.telegram.org/bot{token}/sendMessage",
+                  json={"chat_id": chat_id, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True},
+                  timeout=20,
+              )
+              response.raise_for_status()
+              payload = response.json()
+              if not payload.get("ok"):
+                  raise RuntimeError("Telegram API rejected a Gem Hunter alert.")
+              sent += 1
+          print(f"Telegram delivered {sent} new-token alert(s); chat_id source is configured, token value not logged.")
+          PY
       - name: Sync Top 10 snapshot into Render-side Turso
         env:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
