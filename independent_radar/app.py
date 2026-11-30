@@ -4,8 +4,10 @@ import html, json, os, threading, time, logging
 from datetime import datetime, timezone
 import gradio as gr
 from independent_radar.engine import MARKET_IDS, RadarEngine
+from independent_radar.market_intelligence import MarketIntelligence
 
 ENGINE=RadarEngine()
+INTELLIGENCE=MarketIntelligence(session=ENGINE.session)
 _SCANNER_STARTED=False
 _SCANNER_LOCK=threading.Lock()
 _LAST_SCAN_STATUS="هنوز اسکن خودکار ثبت نشده است."
@@ -242,6 +244,40 @@ def do_news_scan():
     except Exception as exc:
         return "اسکن خبر ناموفق بود؛ خطای فنی: {}.".format(type(exc).__name__),dashboard_html()
 
+def do_market_intelligence(symbol,chain,address):
+    try:
+        symbol=str(symbol or "").strip().upper()
+        address=str(address or "").strip()
+        row=None
+        if address:
+            matches=ENGINE.search(address,limit=20)
+            row=next((item for item in matches if item.get("token_address","").lower()==address.lower()),None)
+            if row is None:
+                return "قرارداد در نتایج DexScreener تطبیق داده نشد؛ تحلیل متوقف شد.",dashboard_html(),""
+        elif not symbol:
+            return "نماد یا آدرس قرارداد لازم است.",dashboard_html(),""
+        if row and chain and row.get("chain_id") != chain:
+            return "شبکه انتخابی با شبکه قرارداد تطبیق ندارد؛ تحلیل متوقف شد.",dashboard_html(),""
+        report=INTELLIGENCE.analyze(row=row,symbol=symbol or (row or {}).get("token_symbol"))
+        news_items=ENGINE.news.get_recent_analysis(100)
+        related=[]
+        for item in news_items:
+            try: assets=json.loads(item.get("affected_assets_json") or "[]")
+            except (TypeError,ValueError): assets=[]
+            if report["asset"] in assets:
+                related.append(item)
+        report["related_news"]=related[:5]
+        result=INTELLIGENCE.send_telegram(report)
+        if result.get("status")=="SENT":
+            status=f"تحلیل چندعاملی انجام شد و تلگرام پیام را پذیرفت؛ شناسه پیام: {result.get('message_id') or 'نامشخص'}."
+        elif result.get("status")=="NOT_CONFIGURED":
+            status="تحلیل انجام شد، اما Secretهای مستقل تلگرام تنظیم نشده‌اند؛ پیام ارسال نشد."
+        else:
+            status="تحلیل انجام شد، اما ارسال تلگرام ناموفق بود: "+str(result.get("reason","UNKNOWN"))
+        return status,dashboard_html(),INTELLIGENCE.format_persian(report)
+    except Exception as exc:
+        return "تحلیل چندعاملی ناموفق بود: "+type(exc).__name__,dashboard_html(),""
+
 def do_sample_news():
     result=ENGINE.news.send_sample()
     if result.get("status")=="SENT":
@@ -290,6 +326,12 @@ def render_independent_radar_tab():
             alert_btn=gr.Button("ارسال هشدار به تلگرام · فقط واجد شرایط",variant="secondary")
             test_telegram_btn=gr.Button("تست پیام تلگرام",variant="secondary")
             refresh_btn=gr.Button("به‌روزرسانی",variant="secondary")
+        with gr.Row():
+            intel_symbol=gr.Textbox(label="نماد بازار",placeholder="BTC / ETH / SOL / XRP",scale=1)
+            intel_chain=gr.Dropdown(choices=["solana","ethereum","base","bsc","arbitrum","polygon","optimism","avalanche"],value="solana",label="شبکه قرارداد",scale=1)
+            intel_address=gr.Textbox(label="آدرس قرارداد (برای DEX)",placeholder="اختیاری برای BTC/ETH؛ لازم برای توکن DEX",scale=2)
+            intel_btn=gr.Button("تحلیل چندعاملی + ارسال تلگرام",variant="primary")
+        intel_report=gr.HTML("<div class='notice'>برای تحلیل یک نماد CEX یا آدرس قرارداد DEX از این بخش استفاده کن.</div>")
         with gr.Row(elem_id="ir-news-controls"):
             news_btn=gr.Button("📰 اسکن خبر و ارسال فارسی",variant="secondary")
             sample_news_btn=gr.Button("🧪 ارسال نمونه هشدار فارسی",variant="primary")
@@ -302,6 +344,7 @@ def render_independent_radar_tab():
         scan_btn.click(do_scan,outputs=[status,dashboard])
         alert_btn.click(do_alerts,outputs=[status,dashboard])
         test_telegram_btn.click(do_telegram_test,outputs=[status,dashboard])
+        intel_btn.click(do_market_intelligence,inputs=[intel_symbol,intel_chain,intel_address],outputs=[status,dashboard,intel_report])
         news_btn.click(do_news_scan,outputs=[status,dashboard])
         sample_news_btn.click(do_sample_news,outputs=[status,dashboard])
         refresh_btn.click(refresh_view,outputs=[status,dashboard])
