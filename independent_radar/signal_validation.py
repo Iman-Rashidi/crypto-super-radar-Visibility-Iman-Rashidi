@@ -185,6 +185,28 @@ class SignalValidator:
                         gaps += 1
         return {"resolved": resolved, "data_gaps": gaps}
 
+    def get_pending_assets(self, limit=40, now=None):
+        """Return assets that still need at least one future-horizon price snapshot."""
+        current = _utc(now)
+        pending = {}
+        with self.connect() as db:
+            signals = db.execute(
+                "SELECT id,chain_id,token_address,issued_at FROM ir_signal_validation_signals ORDER BY issued_at,id"
+            ).fetchall()
+            for signal in signals:
+                issued = _utc(signal["issued_at"])
+                for horizon, grace_hours in HORIZONS:
+                    outcome = db.execute(
+                        "SELECT 1 FROM ir_signal_validation_outcomes WHERE signal_id=? AND horizon_hours=?",
+                        (signal["id"], horizon),
+                    ).fetchone()
+                    deadline = issued + timedelta(hours=horizon + grace_hours)
+                    if not outcome and current <= deadline:
+                        key = (signal["chain_id"], signal["token_address"])
+                        pending[key] = {"chain_id": key[0], "token_address": key[1]}
+                        break
+        return list(pending.values())[:max(1, min(int(limit), 100))]
+
     def get_stats(self):
         stats = []
         with self.connect() as db:
