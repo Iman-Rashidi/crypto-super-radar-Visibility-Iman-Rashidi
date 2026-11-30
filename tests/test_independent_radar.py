@@ -45,6 +45,16 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn(row["token_address"],telegram)
 
 
+    def test_pending_signal_price_snapshot_uses_exact_token_and_chain(self):
+        pair=self.pair(address="TrackedToken123456")
+        engine=RadarEngine(self.db,session=FakeSession({"pairs":[pair]}))
+        row=engine.fetch_validation_snapshot("solana","TrackedToken123456")
+        self.assertEqual(row["token_address"],"TrackedToken123456")
+        self.assertEqual(row["chain_id"],"solana")
+        self.assertEqual(row["price_usd"],0.025)
+        self.assertEqual(row["source"],"SIGNAL_VALIDATION")
+        self.assertIsNone(engine.fetch_validation_snapshot("ethereum","TrackedToken123456"))
+
     def test_base_quote_target_matching_and_quote_price_orientation(self):
         engine=RadarEngine(self.db,session=FakeSession({}))
         pair=self.pair(address="BASEContract123456")
