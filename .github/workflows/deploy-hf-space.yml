@@ -38,6 +38,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          current_sha="$(gh api "repos/$GH_REPO/git/ref/heads/${GITHUB_REF_NAME}" --jq '.object.sha')"
+          if [[ "$current_sha" != "$TARGET_SHA" ]]; then
+            echo "This deployment commit is stale (target=$TARGET_SHA current=$current_sha); refusing to deploy an older Space revision."
+            exit 1
+          fi
           for attempt in $(seq 1 140); do
             runs="$(gh run list --repo "$GH_REPO" --workflow offline-tests.yml --commit "$TARGET_SHA" --limit 10 --json databaseId,headSha,status,conclusion)"
             run_id="$(printf '%s' "$runs" | jq -r --arg sha "$TARGET_SHA" '[.[] | select(.headSha == $sha)] | .[0].databaseId // empty')"
