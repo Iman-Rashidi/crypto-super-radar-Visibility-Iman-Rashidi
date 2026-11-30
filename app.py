@@ -374,12 +374,12 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 
 def build_app():
     import gradio as gr
-    from independent_radar.app import build_tab
+    from independent_radar.app import render_independent_radar_tab
 
     css = "body,.gradio-container{background:#0b1120!important;direction:rtl!important;text-align:right!important}.gradio-container{max-width:1440px!important;margin:auto!important}footer{display:none!important}"
     with gr.Blocks(title="CRYPTO SUPER RADAR — داشبورد + Independent Radar", css=css, theme=gr.themes.Base()) as demo:
         with gr.Tabs():
-            with gr.Tab("📊 داشبورد فعلی"):
+            with gr.Tab("📊 داشبورد نظارتی · Turso"):
                 status = gr.Markdown("در حال دریافت داده از Turso…")
                 dashboard = gr.HTML(value=_render_dashboard(render_panels({})), elem_id="csr-dashboard")
                 # Hidden, never auto-invoked event handler satisfies ZeroGPU startup scan.
@@ -400,7 +400,7 @@ def build_app():
                 demo.load(refresh_view, outputs=[status, dashboard])
                 refresh_timer = gr.Timer(60)
                 refresh_timer.tick(refresh_view, outputs=[status, dashboard])
-            build_tab()
+            render_independent_radar_tab()
     return demo
 
 
