@@ -1,0 +1,63 @@
+import os
+import tempfile
+import unittest
+from independent_radar.engine import RadarEngine, score_pair
+
+class FakeResponse:
+    def __init__(self,payload): self.payload=payload
+    def raise_for_status(self): return None
+    def json(self): return self.payload
+
+class FakeSession:
+    def __init__(self,payload): self.payload=payload; self.calls=[]
+    def get(self,url,**kwargs):
+        self.calls.append(("GET",url)); return FakeResponse(self.payload)
+    def post(self,url,**kwargs):
+        self.calls.append(("POST",url)); return FakeResponse({"ok":True,"result":{"message_id":7}})
+
+class IndependentRadarTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.db=os.path.join(self.temp.name,"independent.sqlite3")
+    def tearDown(self): self.temp.cleanup()
+    def pair(self,address="TokenAddress123456",liquidity=150000,volume=70000,change=12):
+        return {"chainId":"solana","pairAddress":"PairAddress123",
+            "url":"https://dexscreener.com/solana/PairAddress123",
+            "baseToken":{"address":address,"name":"Radar Token","symbol":"RAD"},
+            "priceUsd":"0.025","liquidity":{"usd":liquidity},"volume":{"h24":volume},
+            "priceChange":{"h1":1.2,"h24":change},"fdv":2500000,
+            "pairCreatedAt":1764000000000}
+    def test_scoring_flags_low_liquidity(self):
+        result=score_pair(self.pair(liquidity=1000,volume=300))
+        self.assertEqual(result["status"],"HIGH_RISK")
+        self.assertIn("LOW_LIQUIDITY",result["risk_flags"])
+    def test_manual_search_persists_to_separate_sqlite_and_watchlist(self):
+        session=FakeSession({"pairs":[self.pair()]})
+        engine=RadarEngine(self.db,session=session)
+        rows=engine.search("RAD")
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]["source"],"MANUAL_SEARCH")
+        engine.add_watchlist("solana","TokenAddress123456")
+        watch=engine.get_watchlist()
+        self.assertEqual(len(watch),1)
+        self.assertEqual(watch[0]["token_symbol"],"RAD")
+        self.assertEqual(engine.get_discoveries()[0]["token_address"],"TokenAddress123456")
+    def test_market_snapshot_uses_public_market_endpoint(self):
+        session=FakeSession({"bitcoin":{"usd":90000,"usd_24h_change":1.5}})
+        engine=RadarEngine(self.db,session=session)
+        result=engine.market_snapshot()
+        self.assertIn("bitcoin",result)
+        self.assertTrue(session.calls[0][1].startswith("https://api.coingecko.com/"))
+    def test_manual_search_rejects_empty_query(self):
+        engine=RadarEngine(self.db,session=FakeSession({"pairs":[]}))
+        with self.assertRaises(ValueError): engine.search(" ")
+    def test_no_render_database_or_exchange_dependencies(self):
+        import inspect
+        import independent_radar.engine as module
+        source=inspect.getsource(module)
+        self.assertNotIn("BloFin",source)
+        self.assertNotIn("Bybit",source)
+        self.assertNotIn("connect_database",source)
+        self.assertIn('TRADE_AUTHORIZATION = "NO_TRADE"',source)
+
+if __name__=="__main__": unittest.main()
