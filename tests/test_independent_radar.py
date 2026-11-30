@@ -131,6 +131,38 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertEqual(result["status"],"NOT_CONFIGURED")
         self.assertEqual(session.calls,[])
 
+    def test_news_fetch_uses_english_google_feed_and_parses_fallback_rss(self):
+        rss = b"""<?xml version="1.0"?><rss version="2.0"><channel>
+        <item><title>Crypto token launch announcement</title>
+        <link>https://example-news.test/story/1</link><guid>story-1</guid>
+        <pubDate>Mon, 30 Nov 2026 10:00:00 GMT</pubDate>
+        <description>New token launch details</description></item>
+        </channel></rss>"""
+        class RSSSession:
+            def __init__(self): self.calls=[]
+            def get(self,url,**kwargs):
+                self.calls.append((url,kwargs))
+                return FakeResponse({},rss)
+        session=RSSSession()
+        news=NewsRadar(self.db,session=session)
+        items=news.fetch()
+        self.assertGreaterEqual(len(items),1)
+        self.assertTrue(all(item["guid"]=="story-1" for item in items))
+        google_calls=[call for call in session.calls if "news.google.com" in call[0]]
+        self.assertTrue(google_calls)
+        self.assertEqual(google_calls[0][1]["params"]["hl"],"en-US")
+        self.assertEqual(google_calls[0][1]["params"]["ceid"],"DE:en")
+        self.assertGreaterEqual(news.last_fetch_diagnostics["fallback_feeds_ok"],1)
+
+    def test_news_fetch_reports_source_errors_instead_of_silent_zero(self):
+        class BrokenSession:
+            def get(self,url,**kwargs):
+                raise TimeoutError("feed timeout")
+        news=NewsRadar(self.db,session=BrokenSession())
+        self.assertEqual(news.fetch(),[])
+        self.assertTrue(news.last_fetch_diagnostics["errors"])
+        self.assertEqual(news.last_fetch_diagnostics["unique_fresh_items"],0)
+
     def test_news_category_marks_dump_risk(self):
         self.assertEqual(NewsRadar._category("Crypto liquidity drain and rug pull"),"RISK")
 
