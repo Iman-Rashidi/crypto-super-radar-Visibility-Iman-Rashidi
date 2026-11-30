@@ -2,6 +2,7 @@
 from __future__ import annotations
 import html, json, os, sqlite3
 from datetime import datetime, timezone
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -67,9 +68,18 @@ class RadarEngine:
         self.session=session or requests
         self.initialize()
 
+    @contextmanager
     def connect(self):
-        db=sqlite3.connect(self.db_path,timeout=20); db.row_factory=sqlite3.Row
-        return db
+        db=sqlite3.connect(self.db_path,timeout=20)
+        db.row_factory=sqlite3.Row
+        try:
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
     def initialize(self):
         with self.connect() as db:
