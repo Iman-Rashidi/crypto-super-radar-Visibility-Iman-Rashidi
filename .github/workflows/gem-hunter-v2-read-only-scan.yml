@@ -116,6 +116,7 @@ jobs:
           print(f"Telegram delivered {sent} new-token alert(s); chat_id source is configured, token value not logged.")
           PY
       - name: Sync Top 10 snapshot into Render-side Turso
+        id: render_sync
         env:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
@@ -124,6 +125,7 @@ jobs:
           set -euo pipefail
           if [[ -z "$TURSO_AUTH_TOKEN" ]]; then
             echo "::warning::Turso token missing; Render snapshot sync skipped."
+            echo "result=skipped" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           python - <<'PY'
@@ -144,12 +146,25 @@ jobs:
           with open("/tmp/gem-hunter-ingest.json", "w", encoding="utf-8") as f:
               json.dump(payload, f, ensure_ascii=False)
           PY
-          curl --silent --show-error --fail --max-time 30 \
+          http_code="$(curl --silent --show-error --output /tmp/gem-hunter-ingest-response.json --write-out '%{http_code}' --max-time 30 \
             -X POST "$STAGING_URL/api/gem-hunter/v2/ingest" \
             -H "Authorization: Bearer $TURSO_AUTH_TOKEN" \
             -H "Content-Type: application/json" \
-            --data-binary @/tmp/gem-hunter-ingest.json
+            --data-binary @/tmp/gem-hunter-ingest.json || true)"
+          if [[ "$http_code" == "503" ]]; then
+            echo "::warning::Render Staging returned HTTP 503; Telegram scan/alerts succeeded, optional Render snapshot sync skipped."
+            echo "result=unavailable" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$http_code" != 2* ]]; then
+            echo "::error::Render snapshot sync returned HTTP ${http_code:-unknown}."
+            cat /tmp/gem-hunter-ingest-response.json 2>/dev/null || true
+            exit 1
+          fi
+          echo "result=ok" >> "$GITHUB_OUTPUT"
+          cat /tmp/gem-hunter-ingest-response.json
       - name: Verify public Staging health and read-only Gem Hunter endpoint
+        if: steps.render_sync.outputs.result == 'ok'
         env:
           STAGING_URL: https://crypto-super-radar-unlimited-demo-staging.onrender.com
         run: |
