@@ -64,6 +64,12 @@ body,.gradio-container{background:#f8fafc!important;color:#0f172a!important;font
 #ir-shell .notice{background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:14px;padding:14px;font-size:12px;line-height:1.9}#ir-controls button,#ir-news-controls button{border-radius:12px!important;font-weight:800!important;min-height:48px!important}#ir-news-controls{display:flex!important;flex-wrap:wrap!important;gap:10px!important}#ir-news-controls button{flex:1 1 260px!important}#ir-status{border:1px solid #dbe4f0;border-radius:12px;padding:10px 14px;background:#f8fafc;color:#0f172a}#ir-dashboard{width:100%}
 @media(max-width:850px){#ir-shell .markets{grid-template-columns:repeat(2,minmax(0,1fr))}#ir-shell .cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){#ir-shell .hero{padding:14px;gap:10px}#ir-shell .radar-mark{width:56px;height:56px;flex-basis:56px}#ir-shell h1{font-size:20px}#ir-news-controls{display:flex!important;flex-direction:column!important;gap:8px!important}#ir-news-controls button{width:100%!important;flex:1 1 auto!important}}
+.token-reports{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;margin:12px 0}
+.token-report{background:#fff;border:1px solid #dbe4ee;border-radius:14px;padding:16px;line-height:1.9;overflow-wrap:anywhere}
+.token-report h3{font-size:17px;margin:0 0 8px;color:#0f172a}
+.token-report h4{font-size:14px;margin:14px 0 5px;color:#1e40af}
+.token-report p{margin:6px 0}.token-report ul{padding-right:22px;margin:6px 0}
+.token-report a{color:#0369a1;text-decoration:underline}
 """
 
 def esc(value):
@@ -108,6 +114,13 @@ def dashboard_html(engine=ENGINE):
             f"<td><b>{esc(row.get('score'))}/100</b></td><td>{tag(row.get('status'))}<div class='muted'>{esc(flags)}</div></td>"
             f"<td><a href='{esc(row.get('pair_url'))}' target='_blank' rel='noopener'>نمودار</a></td></tr>")
     rows_html="".join(rows) or "<tr><td colspan='8'>هنوز کشفی ثبت نشده است؛ جست‌وجوی دستی یا اسکن خودکار را اجرا کن.</td></tr>"
+    report_cards=[]
+    for row in discoveries[:12]:
+        try:
+            report_cards.append(engine.format_token_report_html(row))
+        except Exception as exc:
+            report_cards.append("<article class='token-report'><b>ساخت گزارش ناموفق:</b> "+esc(type(exc).__name__)+"</article>")
+    reports_html="".join(report_cards) or "<p>پس از نخستین کشف توکن، گزارش ساختاریافته در این بخش نمایش داده می‌شود.</p>"
     news_rows = []
     for item in engine.news.get_recent_analysis(15):
         try: assets = ", ".join(json.loads(item.get("affected_assets_json") or "[]"))
@@ -165,6 +178,7 @@ def dashboard_html(engine=ENGINE):
  <div class="section-title">نبض زنده بازارهای اصلی</div><div class="markets">{''.join(market_cards)}</div>
  <div class="section-title">کشف‌های جدید و رتبه‌بندی</div>
  <div class="table-wrap"><table><thead><tr><th>دارایی / شبکه</th><th>قیمت USD</th><th>نقدینگی</th><th>حجم ۲۴ساعته</th><th>تغییر ۲۴ساعت</th><th>امتیاز</th><th>وضعیت و ریسک</th><th>منبع</th></tr></thead><tbody>{rows_html}</tbody></table></div>
+ <div class="section-title">گزارش کامل توکن‌ها · هم‌ساختار با هشدار تلگرام</div><div class="token-reports">{reports_html}</div>
  <div class="section-title">تحلیلگر اخبار اثرگذار بر کریپتو و بورس</div>
  <div class="table-wrap"><table><thead><tr><th>رویداد و منبع</th><th>اولویت</th><th>جهت و امتیازها</th><th>دارایی‌های مرتبط</th><th>تحلیلگر</th><th>لینک</th></tr></thead><tbody>{news_rows_html}</tbody></table></div>
  <div class="section-title">واچ‌لیست شخصی</div><div class="table-wrap"><table><thead><tr><th>نام</th><th>نماد / قرارداد</th><th>شبکه</th><th>قیمت USD</th><th>وضعیت</th></tr></thead><tbody>{watch_html}</tbody></table></div>
