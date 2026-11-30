@@ -15,7 +15,7 @@ class FakeSession:
     def get(self,url,**kwargs):
         self.calls.append(("GET",url)); return FakeResponse(self.payload)
     def post(self,url,**kwargs):
-        self.calls.append(("POST",url)); return FakeResponse({"ok":True,"result":{"message_id":7}})
+        self.calls.append(("POST",url)); return FakeResponse({"ok":True,"result":{"message_id":self.payload.get("result",{}).get("message_id",7)}})
 
 class IndependentRadarTests(unittest.TestCase):
     def setUp(self):
