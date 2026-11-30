@@ -66,6 +66,17 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
         self.assertIn("zerogpu_probe_button.click(fn=_zerogpu_probe, inputs=None, outputs=None)", source)
         self.assertIn('except ImportError', source)
 
+    def test_modern_dashboard_html_is_rtl_dark_and_card_based(self):
+        panels = app.render_panels({})
+        rendered = app._render_dashboard(panels)
+        self.assertIn('dir="rtl" lang="fa"', rendered)
+        self.assertIn("#0b1120", rendered)
+        self.assertIn("grid-template-columns:repeat(4,minmax(0,1fr))", rendered)
+        self.assertIn("Win Rate", rendered)
+        self.assertIn("Net PnL", rendered)
+        self.assertIn("Gem Hunter", rendered)
+        self.assertIn("ARCHIVED", app._render_dashboard.__code__.co_consts[0] if False else (ROOT / "app.py").read_text(encoding="utf-8"))
+
     def test_mocked_turso_snapshot_is_read_only_and_renders_four_panels(self):
         connection = FakeConnection()
         panels = app.load_panels(lambda: connection)
