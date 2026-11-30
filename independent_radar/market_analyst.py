@@ -75,7 +75,8 @@ def analyze_news(title, description="", source_domain="", corroborating_sources=
     rationale = "از متن خبر، رابطه مستقیم و قابل اتکایی با یک دارایی مشخص استخراج نشد."
     if event_type == "MONETARY_POLICY":
         assets = ["BTC", "ETH", "NASDAQ", "S&P 500", "GOLD", "USD"]
-        if any(w in text for w in ("rate hike", "hawkish", "higher for longer", "raises rates")):
+        if any(w in text for w in ("rate hike", "hawkish", "higher for longer", "higher interest rates for longer",
+            "higher rates for longer", "rates higher for longer", "interest rates remain high for longer", "raises rates")):
             direction, rationale = "RISK_OFF", "سیاست پولی انقباضی معمولاً هزینه سرمایه را بالا می‌برد و بر دارایی‌های ریسکی فشار می‌آورد."
         elif any(w in text for w in ("rate cut", "dovish", "cuts rates", "easing")):
             direction, rationale = "RISK_ON", "سیاست پولی انبساطی می‌تواند هزینه سرمایه را کاهش دهد و از دارایی‌های ریسکی حمایت کند."
