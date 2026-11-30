@@ -269,7 +269,9 @@ def build_app():
                 return message, "داده در دسترس نیست؛ مقدار ساختگی نمایش داده نمی‌شود.", message, message
 
         refresh.click(refresh_view, outputs=[status, cycle, trades, markets, gems])
-        demo.load(refresh_view, outputs=[status, cycle, trades, markets, gems], every=60)
+        demo.load(refresh_view, outputs=[status, cycle, trades, markets, gems])
+        refresh_timer = gr.Timer(60)
+        refresh_timer.tick(refresh_view, outputs=[status, cycle, trades, markets, gems])
     return demo
 
 
