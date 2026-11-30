@@ -221,6 +221,14 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn("BTC", tickers)
         self.assertIn("WLFI", tickers)
 
+    def test_news_translation_accepts_persian_unicode_output(self):
+        class TranslationSession:
+            def get(self,url,**kwargs):
+                return FakeResponse([[["بیت‌کوین و بازار رمزارز","Bitcoin and crypto market",None,None]]])
+        news=NewsRadar(self.db,session=TranslationSession())
+        self.assertIn("بیت‌کوین",news._translate("Bitcoin and crypto market"))
+
+
     def test_news_category_marks_dump_risk(self):
         self.assertEqual(NewsRadar._category("Crypto liquidity drain and rug pull"),"RISK")
 
