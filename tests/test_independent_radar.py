@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 from independent_radar.engine import RadarEngine, score_pair
 
 class FakeResponse:
@@ -61,7 +62,6 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn("gr.Timer(600)", source)
         self.assertIn("جست‌وجوی رادار", source)
 
-
     def test_default_database_filename_is_independent_radar_db(self):
         from unittest.mock import patch
         with patch.dict(os.environ, {"INDEPENDENT_RADAR_DATA_DIR": self.temp.name}, clear=True):
@@ -73,12 +73,27 @@ class IndependentRadarTests(unittest.TestCase):
         from pathlib import Path
         host = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
         self.assertIn('with gr.Tabs():', host)
-        self.assertIn('with gr.Tab("📊 داشبورد فعلی"):', host)
-        self.assertIn('build_tab()', host)
+        self.assertIn('with gr.Tab("📊 داشبورد نظارتی · Turso"):', host)
+        self.assertIn('build_app()', host)
         self.assertIn('from crypto_super_radar.database import connect_database', host)
         radar = (Path(__file__).resolve().parents[1] / "independent_radar" / "app.py").read_text(encoding="utf-8")
-        self.assertIn('with gr.Tab("📡 Independent Radar"):', radar)
+        self.assertIn('with gr.Tab("📡 Independent Radar (رادار مستقل)"):', radar)
         self.assertIn('independent_radar.db', (Path(__file__).resolve().parents[1] / "independent_radar" / "engine.py").read_text(encoding="utf-8"))
+
+    def test_background_scan_never_sends_telegram_alerts(self):
+        import independent_radar.app as radar_app
+
+        class StopLoop(Exception):
+            pass
+
+        with patch.object(radar_app, "ENGINE") as engine, patch.object(
+            radar_app.time, "sleep", side_effect=StopLoop
+        ):
+            with self.assertRaises(StopLoop):
+                radar_app._background_scan_loop()
+
+        engine.scan_latest.assert_called_once_with(send_alerts=False)
+        engine.scan_latest.return_value = {"alerts": []}
 
     def test_no_render_database_or_exchange_dependencies(self):
         import inspect
