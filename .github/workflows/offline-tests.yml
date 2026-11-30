@@ -40,9 +40,17 @@ jobs:
           python-version: "3.14"
       - run: python -m pip install --upgrade pip
       - run: python -m pip install numpy pandas requests gradio==5.9.1
-      - run: python -m compileall -q crypto_super_radar independent_radar tests
-      - run: python scripts/rebuild_source_archive.py
+      - name: Compile legacy engines and test suite
+        if: github.ref_name != 'independent-radar/2026-11-30'
+        run: python -m compileall -q crypto_super_radar independent_radar tests
+      - name: Compile Independent Radar only
+        if: github.ref_name == 'independent-radar/2026-11-30'
+        run: python -m compileall -q independent_radar tests/test_independent_radar.py tests/test_independent_radar_signal_validation.py
+      - name: Rebuild legacy source archive
+        if: github.ref_name != 'independent-radar/2026-11-30'
+        run: python scripts/rebuild_source_archive.py
       - name: Verify Render overlay build and HTTP startup
+        if: github.ref_name != 'independent-radar/2026-11-30'
         shell: bash
         run: |
           set -euo pipefail
@@ -73,6 +81,7 @@ jobs:
           curl --connect-timeout 2 -fsS 'http://127.0.0.1:18765/history?asset=cex%3ABTCUSDT' > /tmp/csr-render/history.json
           grep -q 'LOCAL_SQLITE' /tmp/csr-render/history.json
       - name: Repeat Challenge 1 architecture regression suite three times
+        if: github.ref_name != 'independent-radar/2026-11-30'
         shell: bash
         run: |
           set -euo pipefail
@@ -97,7 +106,20 @@ jobs:
               python -m unittest discover -s tests -p "${test_file}" -v
             done
           done
+      - name: Run Independent Radar isolated tests and app smoke
+        if: github.ref_name == 'independent-radar/2026-11-30'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONTRACEMALLOC=5 python -W always::ResourceWarning -m unittest discover -s tests -p 'test_independent_radar*.py' -v
+          python - <<'PY'
+          from independent_radar.app import build_app
+          app = build_app()
+          assert app is not None
+          print("Independent Radar Gradio app constructed successfully.")
+          PY
       - name: Verify extracted full source bundle
+        if: github.ref_name != 'independent-radar/2026-11-30'
         run: |
           mkdir -p /tmp/csr-bundle
           tar -xJf dist/crypto-super-radar-source.tar.xz -C /tmp/csr-bundle
@@ -111,6 +133,7 @@ jobs:
           python -m crypto_super_radar.order_flow_service --help
           python scripts/paper_trading_bot.py --help
       - name: Publish refreshed Render source archive
+        if: github.event_name == 'push' && github.ref_name != 'independent-radar/2026-11-30'
         if: github.event_name == 'push'
         shell: bash
         run: |
@@ -135,12 +158,14 @@ jobs:
             exit 0
           fi
       - uses: actions/upload-artifact@v4
+        if: github.ref_name != 'independent-radar/2026-11-30'
         with:
           name: crypto-super-radar-source-bundle
           path: dist/crypto-super-radar-source.tar.xz
           if-no-files-found: error
 
   streamlit-smoke:
+    if: github.ref_name != 'independent-radar/2026-11-30'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
