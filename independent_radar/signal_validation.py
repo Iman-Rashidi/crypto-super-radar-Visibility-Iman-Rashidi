@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import math
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 
@@ -48,10 +49,18 @@ class SignalValidator:
         self.round_trip_cost_bps = max(0.0, float(round_trip_cost_bps))
         self.initialize()
 
+    @contextmanager
     def connect(self):
         db = sqlite3.connect(self.db_path, timeout=20)
         db.row_factory = sqlite3.Row
-        return db
+        try:
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
     def initialize(self):
         with self.connect() as db:
@@ -102,7 +111,7 @@ class SignalValidator:
                 if signal_spec is None:
                     continue
                 signal_type, direction = signal_spec
-                cutoff = _iso(now - timedelta(hours=24))
+                cutoff = _iso(now - timedelta(hours=36))
                 recent = db.execute(
                     """SELECT id FROM ir_signal_validation_signals
                        WHERE chain_id=? AND token_address=? AND source_status=? AND issued_at>=?
