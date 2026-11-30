@@ -490,4 +490,30 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn("do_market_intelligence",source)
         self.assertIn("related_news",source)
 
+
+    def test_dex_symbol_does_not_borrow_unrelated_cex_derivatives(self):
+        intelligence=MarketIntelligence(session=FakeSession({}))
+        with patch.object(intelligence,"_technical",return_value=({},[])), \\
+             patch.object(intelligence,"_solana_holders",return_value={"status":"PARTIAL"}), \\
+             patch.object(intelligence,"_fear_greed",return_value={"status":"UNAVAILABLE"}), \\
+             patch.object(intelligence,"_derivatives",side_effect=AssertionError("wrong CEX mapping")):
+            report=intelligence.analyze(row={"chain_id":"solana","token_address":"mint",
+                "token_symbol":"SOL","pair_address":"dex-pool"},symbol="SOL")
+        self.assertEqual(report["derivatives"]["status"],"NOT_APPLICABLE")
+
+    def test_market_intelligence_report_includes_related_asset_news(self):
+        report={"asset":"BTC","chain":"CEX","snapshot_at":"2026-11-30T00:00:00Z",
+            "multi_timeframe_bias":"BULLISH","technical":{},
+            "derivatives":{"status":"NOT_APPLICABLE"},
+            "holders":{"status":"UNAVAILABLE","holder_count":None},
+            "whale":{"status":"UNAVAILABLE","note":"wallet data unavailable"},
+            "market_psychology":{"status":"AVAILABLE","value":35,"classification":"Fear"},
+            "related_news":[{"title_fa":"ورود سرمایه به ETF بیت‌کوین","priority":"HIGH",
+                "published_at":"2026-11-30T00:00:00Z"}],
+            "trade_authorization":"NO_TRADE"}
+        message=MarketIntelligence.format_persian(report)
+        self.assertIn("اخبار مرتبط با دارایی",message)
+        self.assertIn("ورود سرمایه به ETF بیت‌کوین",message)
+        self.assertIn("Fear",message)
+
 if __name__=="__main__": unittest.main()
