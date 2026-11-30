@@ -281,15 +281,33 @@ def _render_dashboard(panels):
     progress = min(100, int(match_count.group()) * 2) if match_count else 0
     market_items = []
     for line in markets.splitlines():
-        if any(symbol in line for symbol in SYMBOLS):
-            market_items.append('<div class="market">' + safe(line) + '</div>')
+        match = re.search(r"\\*\\*(BTC|ETH|SOL|XRP|LINK)\\*\\*\\s*[—:-]?\\s*(.*)", line)
+        if not match:
+            continue
+        symbol, detail = match.groups()
+        decision = next((name for name in ("LONG", "SHORT", "NO_TRADE") if name in detail.upper()), "NO_TRADE")
+        tone = "green" if decision == "LONG" else ("red" if decision == "SHORT" else "yellow")
+        label = "بدون معامله" if decision == "NO_TRADE" else decision
+        market_items.append('<article class="market"><div class="market-head"><bdi dir="ltr">' + safe(symbol) + '</bdi><span class="badge ' + tone + '">' + label + '</span></div><p>' + safe(detail) + '</p></article>')
     if not market_items:
         market_items.append('<div class="market">داده بازارها موجود نیست.</div>')
-    gem_items = []
-    for line in gems.splitlines():
-        if line.strip():
-            gem_items.append('<tr><td>' + safe(line) + '</td></tr>')
-    gem_table = '<table><tbody>' + ''.join(gem_items[:30]) + '</tbody></table>' if gem_items else '<div class="empty">رکوردی ثبت نشده است.</div>'
+    active_rows, archived_rows = [], []
+    budget_line = gems.splitlines()[0] if gems.splitlines() else ""
+    for line in gems.splitlines()[1:]:
+        match = re.search(r"- \\*\\*(.*?)\\*\\* · امتیاز: (.*?) · وضعیت: (.*?) · جدول:", line)
+        if not match:
+            continue
+        name, score, state = match.groups()
+        row_html = '<tr><td><strong>' + safe(name) + '</strong></td><td><bdi dir="ltr">' + safe(score) + '</bdi></td><td>' + safe(state) + '</td></tr>'
+        if "ARCHIVED" in state.upper():
+            archived_rows.append(row_html)
+        else:
+            active_rows.append(row_html)
+    table_head = '<table><thead><tr><th>نام دارایی</th><th>امتیاز / تغییر قیمت</th><th>وضعیت</th></tr></thead><tbody>'
+    active_table = table_head + ''.join(active_rows[:50]) + '</tbody></table>' if active_rows else '<div class="empty">نامزد ACTIVE یا جدید ثبت نشده است.</div>'
+    archived_table = table_head + ''.join(archived_rows[:100]) + '</tbody></table>' if archived_rows else '<div class="empty">مورد ARCHIVED ثبت نشده است.</div>'
+    gem_table = '<div class="sub">' + safe(budget_line) + '</div>' + active_table + '<details style="margin-top:12px"><summary>موارد ARCHIVED (' + str(len(archived_rows)) + ')</summary>' + archived_table + '</details>'
+    pnl_tone = "green" if net.startswith("+") else ("red" if net.startswith("-") else "muted")
     cycle_label = "نیازمند بررسی" if "موفقیت تأیید نشده" in cycle or "نامشخص" in cycle else "چرخه ثبت شده"
     cycle_tone = "yellow" if cycle_label == "نیازمند بررسی" else "green"
     page = '''
@@ -301,7 +319,7 @@ h1{font-size:22px;margin:0}.sub{color:#94a3b8;font-size:12px}.section{font-size:
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.card{background:linear-gradient(145deg,#142139,#101a2d);border:1px solid #1e293b;border-radius:15px;padding:16px;min-width:0;overflow-wrap:anywhere}
 .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.stat{background:#111d33;border:1px solid #263449;border-radius:14px;padding:14px;min-width:0}.label{font-size:11px;color:#94a3b8}.value{font-size:17px;font-weight:800;margin-top:6px;overflow-wrap:anywhere}
 .progress{height:8px;background:#29384f;border-radius:20px;margin-top:12px;overflow:hidden;direction:ltr}.bar{height:100%;background:linear-gradient(90deg,#06b6d4,#22c55e)}
-.badge{font-size:10px;border-radius:30px;padding:3px 9px;font-weight:700}.green{color:#4ade80}.yellow{color:#fbbf24}
+.badge{font-size:10px;border-radius:30px;padding:3px 9px;font-weight:700}.green{color:#4ade80}.red{color:#fb7185}.yellow{color:#fbbf24}.muted{color:#94a3b8}.badge.green{background:#052e24;border:1px solid #166534}.badge.red{background:#3b101b;border:1px solid #9f1239}.badge.yellow{background:#3a2a08;border:1px solid #854d0e}.market-head{display:flex;justify-content:space-between;align-items:center;gap:8px}.market p{color:#cbd5e1;font-size:11px;overflow-wrap:anywhere;min-height:42px}
 .markets{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}.market{background:#111d33;border:1px solid #263449;border-radius:13px;padding:12px;font-size:12px;overflow-wrap:anywhere}
 table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px solid #263449;font-size:12px;color:#cbd5e1}
 .empty{padding:14px;color:#94a3b8;text-align:center}.foot{margin-top:18px;border-top:1px solid #1e293b;padding-top:12px;color:#64748b;font-size:10px}
@@ -315,7 +333,7 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 <div class="stats">
 <div class="stat"><div class="label">معاملات بسته‌شده از هدف ۵۰</div><div class="value">__COUNT__</div><div class="progress"><div class="bar" style="width:__PROGRESS__%"></div></div></div>
 <div class="stat"><div class="label">Win Rate</div><div class="value">__WIN__</div></div>
-<div class="stat"><div class="label">Net PnL</div><div class="value">__NET__</div></div>
+<div class="stat"><div class="label">Net PnL</div><div class="value __PNL_TONE__">__NET__</div></div>
 <div class="stat"><div class="label">Groq Vetoed</div><div class="value">__VETO__</div></div>
 </div>
 <div class="section">تحلیل پنج بازار اصلی</div><div class="markets">__MARKETS__</div>
@@ -331,6 +349,7 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
         "__PROGRESS__": str(progress),
         "__WIN__": win,
         "__NET__": net,
+        "__PNL_TONE__": pnl_tone,
         "__VETO__": veto,
         "__MARKETS__": "".join(market_items),
         "__GEMS__": gem_table,
