@@ -1,6 +1,6 @@
 """Standalone public-market discovery engine. No Render, exchange or order code."""
 from __future__ import annotations
-import json, os, sqlite3
+import html, json, os, sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -138,9 +138,19 @@ class RadarEngine:
         return self._save_pairs(pairs[:max(1,min(limit,40))],"MANUAL_SEARCH")
 
     def scan_latest(self,limit=12,send_alerts=True):
-        profiles=self._get_json(f"{DEX}/token-profiles/latest/v1")
-        profiles=profiles if isinstance(profiles,list) else []
-        candidates=[]; errors=[]
+        profiles=[]; errors=[]
+        for endpoint in ("token-profiles/latest/v1","token-boosts/latest/v1"):
+            try:
+                payload=self._get_json(f"{DEX}/{endpoint}")
+                if isinstance(payload,list): profiles.extend(payload)
+            except Exception as exc:
+                errors.append(type(exc).__name__)
+        deduped={}
+        for profile in profiles:
+            key=(str(profile.get("chainId") or "").lower(),str(profile.get("tokenAddress") or "").strip())
+            if key[0] and key[1]: deduped[key]=profile
+        profiles=list(deduped.values())
+        candidates=[]
         for profile in profiles[:max(1,min(limit,20))]:
             chain=str(profile.get("chainId") or "").lower(); address=str(profile.get("tokenAddress") or "").strip()
             if chain not in SUPPORTED_CHAINS or not address: continue
