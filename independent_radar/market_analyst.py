@@ -9,6 +9,19 @@ MARKET_TICKERS = {
     "BTC": "BTC-USD", "ETH": "ETH-USD", "SOL": "SOL-USD", "XRP": "XRP-USD",
     "NASDAQ": "^IXIC", "S&P 500": "^GSPC", "DAX": "^GDAXI",
     "GOLD": "GC=F", "OIL": "CL=F", "USD": "DX-Y.NYB", "EUR/USD": "EURUSD=X",
+    "NVDA": "NVDA", "AAPL": "AAPL", "MSFT": "MSFT", "AMZN": "AMZN",
+    "GOOGL": "GOOGL", "META": "META", "TSLA": "TSLA", "COIN": "COIN",
+    "MSTR": "MSTR", "AVGO": "AVGO", "AMD": "AMD", "NFLX": "NFLX",
+    "JPM": "JPM", "BAC": "BAC", "WMT": "WMT", "ORCL": "ORCL",
+}
+COMPANY_TICKERS = {
+    "nvidia": "NVDA", "apple": "AAPL", "microsoft": "MSFT",
+    "amazon": "AMZN", "alphabet": "GOOGL", "google": "GOOGL",
+    "meta platforms": "META", "facebook": "META", "tesla": "TSLA",
+    "coinbase": "COIN", "microstrategy": "MSTR", "strategy inc": "MSTR",
+    "broadcom": "AVGO", "advanced micro devices": "AMD", "amd": "AMD",
+    "netflix": "NFLX", "jpmorgan": "JPM", "bank of america": "BAC",
+    "walmart": "WMT", "oracle": "ORCL",
 }
 OFFICIAL_DOMAINS = (
     "federalreserve.gov", "ecb.europa.eu", "sec.gov", "bls.gov", "bea.gov",
@@ -107,6 +120,18 @@ def analyze_news(title, description="", source_domain="", corroborating_sources=
     elif event_type == "CRYPTO_ADOPTION":
         assets = ["BTC", "ETH"]
         direction, rationale = "POSITIVE", "پذیرش یا دسترسی تازه می‌تواند تقاضا را تقویت کند؛ اندازه اثر به اعتبار اعلامیه و مقیاس رویداد وابسته است."
+
+    # Map explicitly named listed issuers and unambiguous cashtags to their equity.
+    # This supplements index-level exposure; it does not infer a stock from generic words.
+    for company, ticker in COMPANY_TICKERS.items():
+        if re.search(r"\\b" + re.escape(company) + r"\\b", text):
+            assets.append(ticker)
+    for ticker in MARKET_TICKERS:
+        if ticker in {"BTC", "ETH", "SOL", "XRP"}:
+            continue
+        if re.search(r"\\$" + re.escape(ticker) + r"\\b", text):
+            assets.append(ticker)
+    assets = list(dict.fromkeys(asset for asset in assets if asset in MARKET_TICKERS))
 
     quality = source_quality(source_domain, corroborating_sources)
     impact = max(0, min(100, base_score + (8 if len(set(corroborating_sources or [])) >= 2 else 0)))
