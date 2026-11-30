@@ -39,7 +39,7 @@ jobs:
         with:
           python-version: "3.14"
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install numpy pandas requests
+      - run: python -m pip install numpy pandas requests gradio==5.9.1
       - run: python -m compileall -q crypto_super_radar independent_radar tests
       - run: python scripts/rebuild_source_archive.py
       - name: Verify Render overlay build and HTTP startup
