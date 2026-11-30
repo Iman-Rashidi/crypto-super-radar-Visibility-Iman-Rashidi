@@ -257,8 +257,9 @@ class RadarEngine:
         age=_number(row.get("age_hours"))
         change1=_number(row.get("change_1h_pct"))
         change24=_number(row.get("change_24h_pct"))
-        symbol=str(row.get("token_symbol") or "?")
-        name=str(row.get("token_name") or "نامشخص")
+        symbol=str(row.get("token_symbol") or "?").strip() or "?"
+        name_raw=str(row.get("token_name") or "").strip()
+        name=("نام ثبت‌نشده" if name_raw.casefold() in {"coin + coin","coin","unknown","n/a","none","null",""} else name_raw)
         chain=str(row.get("chain_id") or "نامشخص").lower()
         address=str(row.get("token_address") or "")
         def format_token_price(value):
