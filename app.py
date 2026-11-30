@@ -80,7 +80,7 @@ def _records(snapshot, keywords):
 
 
 def _format_cycle(snapshot):
-    candidates = _records(snapshot, ("cycle", "run", "autopilot", "heartbeat", "worker"))
+    candidates = _records(snapshot, ("cycle", "run", "autopilot", "heartbeat", "worker", "audit", "outbox"))
     best = None
     for table, row in candidates:
         stamp = _key(row, "completed_at", "finished_at", "updated_at", "created_at", "timestamp", "started_at")
@@ -89,7 +89,7 @@ def _format_cycle(snapshot):
     if not best:
         return "زمان آخرین چرخه موفق در جداول قابل‌شناسایی پیدا نشد. وضعیت: **نامشخص**"
     table, stamp, row = best
-    status = _key(row, "status", "state", "conclusion", "result") or "ثبت‌نشده"
+    status = _key(row, "status", "state", "conclusion", "result", "event_key", "phase") or "ثبت‌نشده"
     success = str(status).lower() in {"success", "succeeded", "completed", "ok", "healthy"}
     return (f"آخرین زمان ثبت‌شده: **{_text(stamp)}**\n\n"
             f"جدول: `{table}` · وضعیت خام: **{_text(status)}**\n\n"
@@ -136,21 +136,38 @@ def _format_trades(snapshot):
             f"تعداد رخدادهای Groq veto قابل‌شناسایی در Audit: {vetoed}." )
 
 def _format_markets(snapshot):
-    candidates = _records(snapshot, ("signal", "analysis", "market", "decision", "scan"))
+    candidates = _records(snapshot, ("signal", "analysis", "market", "decision", "scan", "audit"))
     lines = []
     for symbol in SYMBOLS:
         matched = []
         for table, row in candidates:
-            row_symbol = str(_key(row, "symbol", "ticker", "instrument", "market") or "").upper()
+            source = dict(row)
+            raw = row.get("payload_json")
+            if raw:
+                try:
+                    payload = json.loads(raw) if isinstance(raw, str) else raw
+                    if isinstance(payload, dict):
+                        source.update(payload)
+                        details = payload.get("details")
+                        if isinstance(details, str):
+                            try:
+                                details = json.loads(details)
+                            except ValueError:
+                                details = {}
+                        if isinstance(details, dict):
+                            source.update(details)
+                except (TypeError, ValueError):
+                    pass
+            row_symbol = str(_key(source, "symbol", "ticker", "instrument", "market", "instrument_id") or "").upper()
             if symbol in row_symbol:
-                matched.append((table, row))
+                matched.append((table, source))
         if not matched:
             lines.append(f"- **{symbol}**: داده تحلیلی در جداول شناسایی‌شده موجود نیست.")
             continue
         table, row = matched[-1]
-        decision = _key(row, "decision", "signal", "action", "recommendation", "status") or "ثبت‌نشده"
+        decision = _key(row, "decision", "signal", "action", "recommendation", "status", "ai_decision", "event_key") or "ثبت‌نشده"
         reason = _key(row, "reason_fa", "reason", "message", "explanation", "reason_en") or "دلیل ثبت نشده"
-        lines.append(f"- **{symbol}** — { _text(decision) } · {_text(reason)} · منبع: `{table}`")
+        lines.append(f"- **{symbol}** — {_text(decision)} · {_text(reason)} · منبع: `{table}`")
     return "\n".join(lines)
 
 
@@ -162,9 +179,15 @@ def _format_gems(snapshot):
     budget = None
     for table, row in candidates:
         budget = budget or _key(row, "budget_eur", "watchlist_budget_eur", "capital_eur", "budget")
-        name = _key(row, "symbol", "token", "name", "project", "mint")
+        name = _key(row, "token_name", "token_symbol", "symbol", "token", "name", "project", "mint")
         score = _key(row, "score", "risk_score", "opportunity_rank", "rank")
-        phase = _key(row, "phase", "qualification", "status", "classification")
+        if score is None:
+            try:
+                initial, latest = float(row.get("initial_price_usd")), float(row.get("latest_price_usd"))
+                score = f"{(latest / initial - 1) * 100:.2f}% تغییر قیمت از زمان شناسایی" if initial else None
+            except (TypeError, ValueError):
+                score = None
+        phase = _key(row, "phase", "qualification", "status", "classification", "price_status")
         if name is not None:
             lines.append(f"- **{_text(name)}** · امتیاز: {_text(score)} · وضعیت: {_text(phase)} · جدول: `{table}`")
     budget_text = f"{_text(budget)} یورو (ثبت‌شده در DB)" if budget is not None else "۱۰۰ یورو (هدف نمایشی؛ مقدار تخصیص‌یافته از DB تأیید نشده)"
@@ -184,7 +207,7 @@ def render_panels(snapshot, now=None):
 
 
 def _latest_cycle(snapshot):
-    candidates = _records(snapshot, ("cycle", "run", "autopilot", "heartbeat", "worker"))
+    candidates = _records(snapshot, ("cycle", "run", "autopilot", "heartbeat", "worker", "audit", "outbox"))
     valid = []
     for table, row in candidates:
         stamp = _key(row, "completed_at", "finished_at", "updated_at", "created_at", "timestamp", "started_at")
