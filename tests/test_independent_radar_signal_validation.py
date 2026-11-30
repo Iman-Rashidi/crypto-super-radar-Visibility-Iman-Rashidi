@@ -34,7 +34,7 @@ class SignalValidatorTests(unittest.TestCase):
         self.assertEqual(signals[0]["signal_type"], "BULLISH_RESEARCH")
         self.assertEqual(signals[0]["expected_direction"], 1)
 
-    def test_duplicate_status_is_not_reissued_within_24_hours(self):
+    def test_duplicate_status_is_not_reissued_within_36_hours(self):
         now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
         first = self.validator.record_discoveries([self.row()], observed_at=now)
         second = self.validator.record_discoveries(
