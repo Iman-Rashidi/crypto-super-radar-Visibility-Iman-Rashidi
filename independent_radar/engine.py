@@ -64,7 +64,7 @@ class RadarEngine:
     def __init__(self,db_path=None,session=None):
         data_dir=Path(os.getenv("INDEPENDENT_RADAR_DATA_DIR","./independent_radar_data"))
         data_dir.mkdir(parents=True,exist_ok=True)
-        self.db_path=str(db_path or os.getenv("INDEPENDENT_RADAR_DB_PATH",str(data_dir/"independent_radar.sqlite3")))
+        self.db_path=str(db_path or os.getenv("INDEPENDENT_RADAR_DB_PATH",str(data_dir/"independent_radar.db")))
         self.session=session or requests
         self.initialize()
 
