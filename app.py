@@ -306,7 +306,7 @@ def _render_dashboard(panels):
     active_rows, archived_rows = [], []
     budget_line = gems.splitlines()[0] if gems.splitlines() else ""
     for line in gems.splitlines()[1:]:
-        match = re.search(r"- \\*\\*(.*?)\\*\\* · تغییر قیمت: (.*?) · امتیاز: (.*?) · وضعیت: (.*?) · جدول:", line)
+        match = re.search(r"- \*\*(.*?)\*\* · تغییر قیمت: (.*?) · امتیاز: (.*?) · وضعیت: (.*?) · جدول:", line)
         if not match:
             continue
         name, change, score, state = match.groups()
