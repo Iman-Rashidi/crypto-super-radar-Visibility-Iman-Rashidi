@@ -1,16 +1,21 @@
 """Persian crypto news radar. RSS discovery is not treated as proof of official endorsement."""
 from __future__ import annotations
+
 import html
 import os
 import sqlite3
 import xml.etree.ElementTree as ET
-from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
-from urllib.parse import quote
+from email.utils import parsedate_to_datetime
+from urllib.parse import urlparse
 
 import requests
 
 GOOGLE_NEWS = "https://news.google.com/rss/search"
+FALLBACK_FEEDS = (
+    ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
+    ("Cointelegraph", "https://cointelegraph.com/rss"),
+)
 QUERIES = (
     '"Elon Musk" (Dogecoin OR crypto OR token)',
     '(crypto token OR memecoin) (launch OR announcement) CEO',
@@ -19,6 +24,7 @@ QUERIES = (
     'crypto project official partnership token announcement',
 )
 TRUSTED_DOMAINS = ("sec.gov", "blog.ethereum.org", "binance.com", "coinbase.com", "blog.kraken.com")
+MAX_AGE_HOURS = 72
 
 
 def _utc():
@@ -27,6 +33,17 @@ def _utc():
 
 def _clean(value):
     return " ".join(html.unescape(str(value or "")).split())
+
+
+def _domain(value):
+    try:
+        return (urlparse(value).hostname or "").lower().removeprefix("www.")
+    except Exception:
+        return ""
+
+
+def _is_trusted(domain):
+    return any(domain == host or domain.endswith("." + host) for host in TRUSTED_DOMAINS)
 
 
 class NewsRadar:
@@ -47,7 +64,7 @@ class NewsRadar:
         try:
             response = self.session.get(
                 "https://translate.googleapis.com/translate_a/single",
-                params={"client":"gtx","sl":"auto","tl":"fa","dt":"t","q":text},
+                params={"client": "gtx", "sl": "auto", "tl": "fa", "dt": "t", "q": text},
                 timeout=10,
             )
             response.raise_for_status()
@@ -55,71 +72,117 @@ class NewsRadar:
             translated = "".join(part[0] for part in (payload[0] or []) if part and part[0])
             return translated or text
         except Exception:
-            # Preserve the source text rather than inventing a translation.
             return text
 
     @staticmethod
     def _category(title):
         text = title.lower()
-        if any(word in text for word in ("rug pull","liquidity drain","dump","sell-off","exploit","hack")):
+        if any(word in text for word in ("rug pull", "liquidity drain", "dump", "sell-off", "exploit", "hack", "crash")):
             return "RISK"
-        if any(word in text for word in ("elon musk","dogecoin","ceo","founder","launch","memecoin","token")):
+        if any(word in text for word in ("elon musk", "dogecoin", "ceo", "founder", "launch", "memecoin", "token")):
             return "INFLUENCER_OR_TOKEN"
         return "MARKET_NEWS"
 
+    @staticmethod
+    def _published_is_fresh(published):
+        if not published:
+            return True
+        try:
+            published_dt = parsedate_to_datetime(published)
+            if published_dt.tzinfo is None:
+                published_dt = published_dt.replace(tzinfo=timezone.utc)
+            age = (datetime.now(timezone.utc) - published_dt.astimezone(timezone.utc)).total_seconds()
+            return age <= MAX_AGE_HOURS * 3600
+        except (TypeError, ValueError, OverflowError):
+            return True
+
+    def _parse_feed(self, content, source_hint=""):
+        root = ET.fromstring(content)
+        items = {}
+        for node in root.findall(".//item"):
+            title = _clean(node.findtext("title"))
+            url = _clean(node.findtext("link"))
+            guid = _clean(node.findtext("guid")) or url
+            source_node = node.find("source")
+            source = _clean(source_node.text if source_node is not None else "") or source_hint
+            source_url = _clean(source_node.attrib.get("url", "") if source_node is not None else "")
+            published = _clean(node.findtext("pubDate"))
+            description = _clean(node.findtext("description"))
+            if not title or not url or not guid or not self._published_is_fresh(published):
+                continue
+            domain = _domain(source_url) or _domain(url)
+            items[guid] = {
+                "guid": guid,
+                "title": title,
+                "url": url,
+                "source": source or domain or "RSS",
+                "source_domain": domain,
+                "source_tier": "OFFICIAL_SOURCE" if _is_trusted(domain) else "MEDIA_OR_UNVERIFIED",
+                "published_at": published,
+                "category": self._category(title),
+                "description": description,
+            }
+        return items
+
     def fetch(self, limit_per_query=12):
         items = {}
+        errors = []
+        source_stats = {"google_news_queries_ok": 0, "google_news_items": 0,
+                        "fallback_feeds_ok": 0, "fallback_items": 0}
+        headers = {"User-Agent": "Mozilla/5.0 (compatible; IndependentRadar/1.1; +https://news.google.com/)"}
+
+        # Google News is queried in English; Persian translation happens after discovery.
         for query in QUERIES:
             try:
                 response = self.session.get(
                     GOOGLE_NEWS,
-                    params={"q":query,"hl":"fa","gl":"DE","ceid":"DE:fa"},
-                    timeout=15,
-                    headers={"User-Agent":"IndependentRadar/1.0"},
+                    params={"q": query, "hl": "en-US", "gl": "DE", "ceid": "DE:en"},
+                    timeout=20,
+                    headers=headers,
                 )
                 response.raise_for_status()
-                root = ET.fromstring(response.content)
-                for node in root.findall(".//item")[:limit_per_query]:
-                    title = _clean(node.findtext("title"))
-                    url = _clean(node.findtext("link"))
-                    guid = _clean(node.findtext("guid")) or url
-                    source_node = node.find("source")
-                    source = _clean(source_node.text if source_node is not None else "")
-                    domain = _clean(source_node.attrib.get("url","") if source_node is not None else "")
-                    published = _clean(node.findtext("pubDate"))
-                    description = _clean(node.findtext("description"))
-                    if not title or not url or not guid:
-                        continue
-                    if published:
-                        try:
-                            published_dt=parsedate_to_datetime(published)
-                            if published_dt.tzinfo is None:
-                                published_dt=published_dt.replace(tzinfo=timezone.utc)
-                            if (datetime.now(timezone.utc)-published_dt.astimezone(timezone.utc)).total_seconds()>72*3600:
-                                continue
-                        except (TypeError,ValueError,OverflowError):
-                            pass
-                    tier = "OFFICIAL_SOURCE" if any(host in domain.lower() for host in TRUSTED_DOMAINS) else "MEDIA_OR_UNVERIFIED"
-                    items[guid] = {
-                        "guid":guid,"title":title,"url":url,"source":source or "Google News",
-                        "source_domain":domain,"source_tier":tier,"published_at":published,
-                        "category":self._category(title),"description":description,
-                    }
-            except Exception:
-                continue
+                parsed = self._parse_feed(response.content, "Google News")
+                source_stats["google_news_queries_ok"] += 1
+                source_stats["google_news_items"] += len(parsed)
+                items.update(parsed)
+            except Exception as exc:
+                errors.append("Google News: " + type(exc).__name__)
+
+        # Independent RSS sources provide resilience when Google News returns an empty feed.
+        for source_name, feed_url in FALLBACK_FEEDS:
+            try:
+                response = self.session.get(feed_url, timeout=20, headers=headers)
+                response.raise_for_status()
+                parsed = self._parse_feed(response.content, source_name)
+                source_stats["fallback_feeds_ok"] += 1
+                source_stats["fallback_items"] += len(parsed)
+                items.update(parsed)
+            except Exception as exc:
+                errors.append(source_name + ": " + type(exc).__name__)
+
         def sort_key(item):
-            try: return parsedate_to_datetime(item["published_at"]).timestamp()
-            except Exception: return 0
-        return sorted(items.values(),key=sort_key,reverse=True)
+            try:
+                return parsedate_to_datetime(item["published_at"]).timestamp()
+            except Exception:
+                return 0
+
+        result = sorted(items.values(), key=sort_key, reverse=True)
+        self.last_fetch_diagnostics = {
+            **source_stats,
+            "unique_fresh_items": len(result),
+            "errors": errors[:8],
+        }
+        return result
 
     def scan_and_notify(self, send_alerts=True, limit=5):
         found = self.fetch()
-        new_items, sent, errors = 0, 0, []
-        token = os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN","").strip()
-        chat = os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID","").strip()
-        for item in found[:max(1,min(limit,60))]:
+        new_items, sent = 0, 0
+        errors = list(getattr(self, "last_fetch_diagnostics", {}).get("errors", []))
+        token = os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN", "").strip()
+        chat = os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID", "").strip()
+        for item in found[:max(1, min(limit, 60))]:
             with sqlite3.connect(self.db_path, timeout=20) as db:
-                exists = db.execute("SELECT alerted_at FROM news_items WHERE guid=?",(item["guid"],)).fetchone()
+                exists = db.execute("SELECT alerted_at FROM news_items WHERE guid=?", (item["guid"],)).fetchone()
                 if exists and exists[0]:
                     continue
                 if not exists:
@@ -129,14 +192,14 @@ class NewsRadar:
                 db.execute("""INSERT OR IGNORE INTO news_items(
                     guid,title,title_fa,summary_fa,url,source,source_domain,source_tier,
                     published_at,category,first_seen_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                    (item["guid"],item["title"],title_fa,summary_fa,item["url"],item["source"],
-                     item["source_domain"],item["source_tier"],item["published_at"],item["category"],_utc()))
+                    (item["guid"], item["title"], title_fa, summary_fa, item["url"], item["source"],
+                     item["source_domain"], item["source_tier"], item["published_at"], item["category"], _utc()))
             if not send_alerts or not token or not chat:
                 continue
             try:
-                tier_fa = "منبع رسمیِ شناسایی‌شده؛ بازبینی لینک لازم است" if item["source_tier"]=="OFFICIAL_SOURCE" else "رسانه‌ای/تأییدنشده؛ تأیید رسمی نشده"
-                category_fa = {"RISK":"⚠️ ریسک/دامپ","INFLUENCER_OR_TOKEN":"🔎 شخصیت اثرگذار/توکن","MARKET_NEWS":"📰 خبر بازار"}.get(item["category"],"📰 خبر")
-                esc = lambda value: html.escape(str(value or "—"),quote=True)
+                tier_fa = "منبع رسمیِ شناسایی‌شده؛ بازبینی لینک لازم است" if item["source_tier"] == "OFFICIAL_SOURCE" else "رسانه‌ای/تأییدنشده؛ تأیید رسمی نشده"
+                category_fa = {"RISK": "⚠️ ریسک/دامپ", "INFLUENCER_OR_TOKEN": "🔎 شخصیت اثرگذار/توکن", "MARKET_NEWS": "📰 خبر بازار"}.get(item["category"], "📰 خبر")
+                esc = lambda value: html.escape(str(value or "—"), quote=True)
                 message = (
                     f"🇮🇷 <b>رادار اخبار کریپتو · {category_fa}</b>\n"
                     f"<b>{esc(title_fa)}</b>\n\n"
@@ -146,28 +209,32 @@ class NewsRadar:
                     f"لینک منبع: {esc(item['url'])}\n"
                     "⚠️ خبر به‌تنهایی سیگنال خرید نیست. ادعای حمایت افراد مشهور باید از منبع رسمی تأیید شود. NO_TRADE."
                 )
-                response=self.session.post(
+                response = self.session.post(
                     f"https://api.telegram.org/bot{token}/sendMessage",
-                    json={"chat_id":chat,"text":message,"parse_mode":"HTML","disable_web_page_preview":True},
+                    json={"chat_id": chat, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True},
                     timeout=15,
                 )
                 response.raise_for_status()
-                payload=response.json()
+                payload = response.json()
                 if not payload.get("ok"):
                     raise RuntimeError("Telegram API rejected message")
-                with sqlite3.connect(self.db_path,timeout=20) as db:
-                    db.execute("UPDATE news_items SET alerted_at=? WHERE guid=?",(_utc(),item["guid"]))
+                with sqlite3.connect(self.db_path, timeout=20) as db:
+                    db.execute("UPDATE news_items SET alerted_at=? WHERE guid=?", (_utc(), item["guid"]))
                 sent += 1
             except Exception as exc:
-                errors.append(type(exc).__name__)
-        return {"found":len(found),"new":new_items,"sent":sent,"errors":errors[:5]}
+                errors.append("Telegram: " + type(exc).__name__)
+        diagnostics = getattr(self, "last_fetch_diagnostics", {})
+        return {
+            "found": len(found), "new": new_items, "sent": sent,
+            "errors": errors[:8], "sources": diagnostics,
+        }
 
     def send_sample(self):
-        token=os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN","").strip()
-        chat=os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID","").strip()
+        token = os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN", "").strip()
+        chat = os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID", "").strip()
         if not token or not chat:
-            return {"status":"NOT_CONFIGURED"}
-        message=(
+            return {"status": "NOT_CONFIGURED"}
+        message = (
             "🧪 <b>نمونه آزمایشی هشدار فارسی · Independent Radar</b>\n"
             "نوع: 🔎 خبر شخصیت اثرگذار / توکن\n"
             "عنوان نمونه: «ادعای معرفی یک توکن جدید توسط یک چهره مشهور»\n"
@@ -178,13 +245,13 @@ class NewsRadar:
             "NO_TRADE · هیچ سفارش معاملاتی ارسال نمی‌شود."
         )
         try:
-            response=self.session.post(
+            response = self.session.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
-                json={"chat_id":chat,"text":message,"parse_mode":"HTML","disable_web_page_preview":True},
+                json={"chat_id": chat, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True},
                 timeout=15,
             )
             response.raise_for_status()
-            payload=response.json()
-            return {"status":"SENT","message_id":(payload.get("result") or {}).get("message_id")} if payload.get("ok") else {"status":"FAILED","reason":"API_REJECTED"}
+            payload = response.json()
+            return {"status": "SENT", "message_id": (payload.get("result") or {}).get("message_id")} if payload.get("ok") else {"status": "FAILED", "reason": "API_REJECTED"}
         except Exception as exc:
-            return {"status":"FAILED","reason":type(exc).__name__}
+            return {"status": "FAILED", "reason": type(exc).__name__}
