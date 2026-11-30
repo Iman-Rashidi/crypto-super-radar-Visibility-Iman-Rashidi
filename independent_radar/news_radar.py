@@ -105,7 +105,7 @@ class NewsRadar:
             response.raise_for_status()
             payload = response.json()
             translated = _clean("".join(part[0] for part in (payload[0] or []) if part and part[0]))
-            if len(re.findall(r"[\\u0600-\\u06FF]", translated)) < 3:
+            if len(re.findall(r"[\u0600-\u06FF]", translated)) < 3:
                 return ""
             return translated
         except Exception:
@@ -125,13 +125,13 @@ class NewsRadar:
         text = _clean(title) + " " + _clean(description)
         known = {"BITCOIN":"BTC","BTC":"BTC","ETHEREUM":"ETH","ETHER":"ETH","ETH":"ETH",
                  "SOLANA":"SOL","SOL":"SOL","RIPPLE":"XRP","XRP":"XRP","DOGECOIN":"DOGE","DOGE":"DOGE"}
-        found = {known[w] for w in re.findall(r"\\b[A-Z][A-Z0-9]{1,9}\\b", text) if w in known}
+        found = {known[w] for w in re.findall(r"\b[A-Z][A-Z0-9]{1,9}\b", text) if w in known}
         lowered = text.lower()
         for phrase, ticker in (("bitcoin","BTC"),("ethereum","ETH"),("ether","ETH"),
                                ("solana","SOL"),("ripple","XRP"),("dogecoin","DOGE")):
-            if re.search(r"\\b" + phrase + r"\\b", lowered):
+            if re.search(r"\b" + phrase + r"\b", lowered):
                 found.add(ticker)
-        found.update(re.findall(r"\\$([A-Z][A-Z0-9]{1,9})\\b", text))
+        found.update(re.findall(r"\$([A-Z][A-Z0-9]{1,9})\b", text))
         return sorted(t for t in found if t not in {"SEC","ETF","CEO","CFTC","FOMC","CPI","PCE","GDP","USD","DAX","FED"})
 
     def _hunt_news_tokens(self, tickers):
