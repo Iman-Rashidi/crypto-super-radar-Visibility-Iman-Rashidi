@@ -1,0 +1,152 @@
+name: Deploy Independent Radar to Hugging Face Space
+
+on:
+  push:
+    branches:
+      - independent-radar/2026-11-30
+    paths:
+      - independent_radar/**
+      - tests/test_independent_radar.py
+      - independent-radar-requirements.txt
+      - independent-radar-README.md
+      - .github/workflows/deploy-independent-radar.yml
+      - .github/workflows/offline-tests.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: independent-radar-hf-space
+  cancel-in-progress: false
+
+jobs:
+  wait-for-offline-ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Wait for Offline CI on this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 160); do
+            runs="$(gh run list --repo "$GH_REPO" --workflow offline-tests.yml --commit "$TARGET_SHA" --limit 10 --json databaseId,headSha,status,conclusion)"
+            run_id="$(printf '%s' "$runs" | jq -r --arg sha "$TARGET_SHA" '[.[] | select(.headSha == $sha)] | .[0].databaseId // empty')"
+            if [[ -n "$run_id" ]]; then
+              state="$(gh run view "$run_id" --repo "$GH_REPO" --json status,conclusion)"
+              status="$(printf '%s' "$state" | jq -r '.status')"
+              conclusion="$(printf '%s' "$state" | jq -r '.conclusion // ""')"
+              echo "Offline CI run $run_id: status=$status conclusion=$conclusion"
+              if [[ "$status" == "completed" ]]; then
+                [[ "$conclusion" == "success" ]] || { echo "Offline CI failed; deployment blocked."; exit 1; }
+                exit 0
+              fi
+            fi
+            sleep 15
+          done
+          echo "Timed out waiting for Offline CI on $TARGET_SHA."
+          exit 1
+
+  deploy:
+    needs: wait-for-offline-ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Hugging Face deployment client
+        run: python -m pip install --disable-pip-version-check "huggingface_hub>=0.26"
+      - name: Create or update the separate Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GITHUB_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$HF_TOKEN" || { echo "HF_TOKEN is missing; no Space changes were made."; exit 1; }
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          repo_id = "Iman121/independent-radar"
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          api.create_repo(repo_id=repo_id, repo_type="space", space_sdk="gradio", exist_ok=True)
+          api.upload_file(
+              path_or_fileobj="independent_radar/app.py",
+              path_in_repo="app.py",
+              repo_id=repo_id,
+              repo_type="space",
+              commit_message="Deploy Independent Radar app " + os.environ["GITHUB_SHA"],
+          )
+          api.upload_folder(
+              folder_path="independent_radar",
+              path_in_repo="independent_radar",
+              repo_id=repo_id,
+              repo_type="space",
+              allow_patterns=["engine.py", "__init__.py"],
+              commit_message="Deploy isolated discovery engine",
+          )
+          api.upload_file(
+              path_or_fileobj="independent-radar-requirements.txt",
+              path_in_repo="requirements.txt",
+              repo_id=repo_id,
+              repo_type="space",
+              commit_message="Install Independent Radar dependencies",
+          )
+          api.upload_file(
+              path_or_fileobj="independent-radar-README.md",
+              path_in_repo="README.md",
+              repo_id=repo_id,
+              repo_type="space",
+              commit_message="Document Independent Radar isolation and Telegram setup",
+          )
+          print("Separate Space source uploaded; no Render, Turso, exchange, or order secrets synchronized.")
+          print("Only dedicated INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN and INDEPENDENT_RADAR_TELEGRAM_CHAT_ID may be configured in Space settings.")
+          PY
+      - name: Verify the independent Space runtime and HTTP page
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SPACE_URL: https://iman121-independent-radar.hf.space
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import time
+          from huggingface_hub import HfApi
+
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          repo_id = "Iman121/independent-radar"
+          for attempt in range(60):
+              runtime = api.get_space_runtime(repo_id=repo_id)
+              stage = str(getattr(runtime.stage, "value", runtime.stage)).upper().split(".")[-1]
+              print(f"Independent Radar Space runtime: {stage}")
+              if stage == "RUNNING":
+                  break
+              if stage in {"CONFIG_ERROR", "BUILD_ERROR", "RUNTIME_ERROR"}:
+                  raise SystemExit(f"Independent Radar Space entered {stage}.")
+              time.sleep(15)
+          else:
+              raise SystemExit("Timed out waiting for Independent Radar Space.")
+          PY
+          for attempt in $(seq 1 30); do
+            code="$(curl --silent --show-error --output /tmp/independent-radar.html --write-out '%{http_code}' "$SPACE_URL/" || true)"
+            if [[ "$code" == "200" ]] && grep -qi 'INDEPENDENT RADAR' /tmp/independent-radar.html; then
+              echo "Independent Radar returned HTTP 200."
+              exit 0
+            fi
+            echo "HTTP ${code:-unknown}; retrying."
+            sleep 10
+          done
+          echo "Independent Radar did not return HTTP 200."
+          cat /tmp/independent-radar.html 2>/dev/null || true
+          exit 1
