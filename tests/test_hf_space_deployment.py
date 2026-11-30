@@ -27,11 +27,12 @@ class FakeConnection:
         if not sql.lstrip().lower().startswith("select"):
             raise AssertionError("non-SELECT statement attempted")
         if "sqlite_master" in sql:
-            return FakeCursor(["name"], [("cycle_runs",), ("demo_trades",), ("market_signals",), ("gem_hunter_watchlist",)])
+            return FakeCursor(["name"], [("cycle_runs",), ("csr_notion_event_outbox",), ("market_signals",), ("gem_hunter_watchlist",)])
         if '"cycle_runs"' in sql:
             return FakeCursor(["completed_at", "status"], [("2026-11-30T00:00:00+00:00", "success")])
-        if '"demo_trades"' in sql:
-            return FakeCursor(["status", "net_pnl", "groq_vetoed"], [("closed", 12.5, 0), ("closed", -2.0, 1)])
+        if '"csr_notion_event_outbox"' in sql:
+            payload = '{"actor":"BloFin Demo","event_type":"POSITION_CLOSED","details":{"realizedPnl":12.5}}'
+            return FakeCursor(["payload_json"], [(payload,)])
         if '"market_signals"' in sql:
             return FakeCursor(["symbol", "decision", "reason"], [("BTCUSDT", "NO_TRADE", "risk gate")])
         if '"gem_hunter_watchlist"' in sql:
@@ -70,7 +71,7 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
         panels = app.render_panels({})
         self.assertIn("نامشخص", panels[0])
         self.assertIn("رکورد POSITION_CLOSED", panels[1])
-        self.assertIn("پیدا نشد", panels[2])
+        self.assertIn("موجود نیست", panels[2])
         self.assertIn("پیدا نشد", panels[3])
 
 
