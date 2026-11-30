@@ -105,6 +105,23 @@ class SignalValidatorTests(unittest.TestCase):
         self.assertEqual(result["signals_created"], 0)
         self.assertEqual(self.validator.get_recent_signals(), [])
 
+    def test_pending_assets_remain_sampled_until_all_horizons_resolve(self):
+        start = datetime(2026, 11, 30, 0, 0, tzinfo=timezone.utc)
+        self.validator.record_discoveries([self.row(price=100)], observed_at=start)
+        pending = self.validator.get_pending_assets(now=start + timedelta(minutes=10))
+        self.assertEqual(pending, [{"chain_id": "solana", "token_address": "TokenAddress123"}])
+
+        self.validator.record_discoveries(
+            [self.row(price=102)],
+            observed_at=start + timedelta(hours=1, minutes=5),
+        )
+        pending = self.validator.get_pending_assets(now=start + timedelta(hours=2))
+        self.assertEqual(len(pending), 1)
+
+        self.validator.evaluate_due(now=start + timedelta(hours=37))
+        pending = self.validator.get_pending_assets(now=start + timedelta(hours=37))
+        self.assertEqual(pending, [])
+
     def test_dashboard_discloses_cost_assumption_and_no_tp_sl_simulation(self):
         page = self.validator.dashboard_html()
         self.assertIn("TP/SL", page)
