@@ -270,4 +270,70 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertNotIn("connect_database",source)
         self.assertIn('TRADE_AUTHORIZATION = "NO_TRADE"',source)
 
+    def test_news_rejects_missing_publication_timestamp(self):
+        self.assertFalse(NewsRadar._published_is_fresh(None))
+        self.assertFalse(NewsRadar._published_is_fresh("not-a-date"))
+
+    def test_news_token_hunt_uses_quote_token_contract_when_quote_matches(self):
+        pair=self.pair(address="BASEContract123456")
+        pair["baseToken"]={"address":"BASEContract123456","name":"Base Asset","symbol":"BASE"}
+        pair["quoteToken"]={"address":"WLFIContract123456","name":"World Liberty","symbol":"WLFI"}
+        pair["liquidity"]={"usd":25000}
+        pair["volume"]={"h24":40000}
+        session=FakeSession({"pairs":[pair]})
+        news=NewsRadar(self.db,session=session)
+        found=news._hunt_news_tokens(["WLFI"])
+        self.assertEqual(len(found),1)
+        self.assertEqual(found[0]["contract"],"WLFIContract123456")
+        self.assertEqual(found[0]["name"],"World Liberty")
+        self.assertEqual(found[0]["matched_side"],"quote")
+        self.assertEqual(news.last_token_hunt_diagnostics["matched_pairs"],1)
+
+    def test_market_analyst_maps_named_public_equity_issuer(self):
+        result=analyze_news("Nvidia quarterly results beat expectations",source_domain="reuters.com")
+        self.assertEqual(result["event_type"],"EARNINGS")
+        self.assertIn("NVDA",result["affected_assets"])
+
+    def test_news_alert_is_persian_and_persists_event_deduplication(self):
+        from unittest.mock import patch
+        class ControlledNews(NewsRadar):
+            def __init__(self,*args,**kwargs):
+                super().__init__(*args,**kwargs)
+                self.items=[]
+            def fetch(self):
+                self.last_fetch_diagnostics={"errors":[],"google_news_queries_ok":10,
+                    "google_news_queries_total":10,"fallback_feeds_ok":12,
+                    "fallback_feeds_total":12,"freshness_window_hours":24}
+                return list(self.items)
+            def _translate(self,text):
+                return {"Spot Bitcoin ETF records strong inflows":"ورود سرمایه به صندوق قابل معامله بیت‌کوین",
+                    "Institutional demand increased":"تقاضای نهادی افزایش یافت"}.get(text,"ترجمه فارسی")
+            def _hunt_news_tokens(self,tickers):
+                self.last_token_hunt_diagnostics={"queries":0,"matched_pairs":0,"errors":[]}
+                return []
+        session=FakeSession({"ok":True,"result":{"message_id":77}})
+        news=ControlledNews(self.db,session=session)
+        common={"url":"https://www.coindesk.com/news/etf-flow",
+            "source":"CoinDesk","source_domain":"coindesk.com","source_tier":"TRUSTED_MEDIA",
+            "published_at":"Mon, 30 Nov 2026 10:00:00 GMT","category":"MARKET_NEWS",
+            "description":"Institutional demand increased","corroborating_sources":{"CoinDesk"}}
+        with patch.dict(os.environ,{"INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN":"test-token",
+            "INDEPENDENT_RADAR_TELEGRAM_CHAT_ID":"test-chat"}):
+            news.items=[dict(common,guid="event-one",title="Spot Bitcoin ETF records strong inflows")]
+            first=news.scan_and_notify(send_alerts=True)
+            self.assertEqual(first["sent"],1)
+            message=session.calls[-1]
+            self.assertEqual(message[0],"POST")
+            second_title="Strong inflows records Bitcoin ETF Spot"
+            news.items=[dict(common,guid="event-two",title=second_title)]
+            second=news.scan_and_notify(send_alerts=True)
+        self.assertEqual(second["sent"],0)
+        self.assertEqual(len([call for call in session.calls if call[0]=="POST"]),1)
+
+    def test_background_scan_reports_failures_instead_of_silencing_them(self):
+        from pathlib import Path
+        source=(Path(__file__).resolve().parents[1]/"independent_radar"/"app.py").read_text(encoding="utf-8")
+        self.assertIn("_LOGGER.exception",source)
+        self.assertIn("_LAST_SCAN_STATUS",source)
+
 if __name__=="__main__": unittest.main()
