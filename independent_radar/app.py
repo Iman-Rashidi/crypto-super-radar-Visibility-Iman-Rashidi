@@ -13,7 +13,7 @@ def _background_scan_loop():
     while True:
         try:
             with _SCANNER_LOCK:
-                ENGINE.scan_latest()
+                ENGINE.scan_latest(send_alerts=False)
         except Exception:
             pass
         time.sleep(600)
