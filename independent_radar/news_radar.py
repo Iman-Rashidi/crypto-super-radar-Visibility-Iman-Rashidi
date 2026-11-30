@@ -314,10 +314,10 @@ class NewsRadar:
                     duplicate = existing
                     break
             if duplicate:
-                duplicate.setdefault("corroborating_sources", set()).add(item["source"])
-                duplicate["corroborating_sources"].add(duplicate["source"])
+                duplicate.setdefault("corroborating_sources", set()).add(item.get("source_domain") or item["source"])
+                duplicate["corroborating_sources"].add(duplicate.get("source_domain") or duplicate["source"])
             else:
-                item["corroborating_sources"] = {item["source"]}
+                item["corroborating_sources"] = {item.get("source_domain") or item["source"]}
                 deduped.append(item)
         result = deduped
         self.last_fetch_diagnostics = {
