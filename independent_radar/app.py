@@ -240,7 +240,7 @@ def do_alerts():
     """Explicitly scan eligible discoveries and send only research alerts to Telegram."""
     try:
         result=ENGINE.scan_latest(send_alerts=True)
-        SIGNAL_VALIDATOR.record_discoveries(result.get("items", []))
+        capture_validation_snapshots(result.get("items", []))
         sent=sum(x.get("status")=="SENT" for x in result["alerts"])
         pending=sum(x.get("status")=="NOT_CONFIGURED" for x in result["alerts"])
         status=f"ارسال هشدار تلگرام: {sent} پیام با تأیید API ارسال شد."
