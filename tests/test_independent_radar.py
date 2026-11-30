@@ -18,7 +18,7 @@ class FakeSession:
 class IndependentRadarTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
-        self.db=os.path.join(self.temp.name,"independent.sqlite3")
+        self.db=os.path.join(self.temp.name,"independent_radar.db")
     def tearDown(self): self.temp.cleanup()
     def pair(self,address="TokenAddress123456",liquidity=150000,volume=70000,change=12):
         return {"chainId":"solana","pairAddress":"PairAddress123",
@@ -60,6 +60,26 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn("aircraft radar", source)
         self.assertIn("gr.Timer(600)", source)
         self.assertIn("جست‌وجوی رادار", source)
+
+
+    def test_default_database_filename_is_independent_radar_db(self):
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"INDEPENDENT_RADAR_DATA_DIR": self.temp.name}, clear=False):
+            os.environ.pop("INDEPENDENT_RADAR_DB_PATH", None)
+            engine = RadarEngine(session=FakeSession({"pairs": []}))
+        self.assertEqual(os.path.basename(engine.db_path), "independent_radar.db")
+        self.assertTrue(os.path.isfile(engine.db_path))
+
+    def test_host_app_mounts_two_sibling_tabs_and_keeps_old_dashboard(self):
+        from pathlib import Path
+        host = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+        self.assertIn('with gr.Tabs():', host)
+        self.assertIn('with gr.Tab("📊 داشبورد فعلی"):', host)
+        self.assertIn('build_tab()', host)
+        self.assertIn('from crypto_super_radar.database import connect_database', host)
+        radar = (Path(__file__).resolve().parents[1] / "independent_radar" / "app.py").read_text(encoding="utf-8")
+        self.assertIn('with gr.Tab("📡 Independent Radar"):', radar)
+        self.assertIn('independent_radar.db', (Path(__file__).resolve().parents[1] / "independent_radar" / "engine.py").read_text(encoding="utf-8"))
 
     def test_no_render_database_or_exchange_dependencies(self):
         import inspect
