@@ -227,7 +227,8 @@ class RadarEngine:
             last=rec["alerted_at"] if rec else None
             if last:
                 try:
-                    if (now-datetime.fromisoformat(last)).total_seconds()<ALERT_COOLDOWN_HOURS*3600: return None
+                    cooldown_hours=1 if row.get("status")=="POSSIBLE_DUMP" else ALERT_COOLDOWN_HOURS
+                    if (now-datetime.fromisoformat(last)).total_seconds()<cooldown_hours*3600: return None
                 except ValueError: pass
         safe=lambda value: html.escape(str(value if value is not None else "—"),quote=True)
         message=("📡 <b>INDEPENDENT RADAR · کشف پژوهشی جدید</b>\n"
