@@ -436,7 +436,7 @@ class NewsRadar:
                     "RISK_OFF":"ریسک‌گریزی","MIXED":"ترکیبی/نامشخص"}.get(analysis["direction"],"نامشخص")
                 tier_fa = {"OFFICIAL_SOURCE":"منبع رسمی","TRUSTED_MEDIA":"رسانه معتبر",
                     "UNVERIFIED_SOURCE":"منبع تأییدنشده"}.get(item["source_tier"],"منبع نامشخص")
-                corroboration_fa = (("تأیید چندمنبعی: " + str(len(corroborating)) + " منبع")
+                corroboration_fa = (("هم‌پوشانی رسانه‌ای: " + str(len(corroborating)) + " منبع")
                     if len(corroborating) > 1 else "تأیید مستقل دوم موجود نیست")
                 message = (
                     f"🌍 <b>رادار مستقل · تحلیل رویداد بازار</b>\n"
