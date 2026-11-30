@@ -100,14 +100,63 @@ class NewsRadar:
             response = self.session.get(
                 "https://translate.googleapis.com/translate_a/single",
                 params={"client": "gtx", "sl": "auto", "tl": "fa", "dt": "t", "q": text},
-                timeout=10,
+                timeout=12,
             )
             response.raise_for_status()
             payload = response.json()
-            translated = "".join(part[0] for part in (payload[0] or []) if part and part[0])
-            return translated or text
+            translated = _clean("".join(part[0] for part in (payload[0] or []) if part and part[0]))
+            if len(re.findall(r"[\\u0600-\\u06FF]", translated)) < 3:
+                return ""
+            return translated
         except Exception:
-            return text
+            return ""
+
+    @staticmethod
+    def _is_low_value_content(title, description=""):
+        text = (_clean(title) + " " + _clean(description)).lower()
+        return any(term in text for term in (
+            "defi basics", "defi 101", "what is defi", "what is bitcoin",
+            "beginner guide", "beginners guide", "basics of", "tutorial",
+            "how to use", "learn about", "explained for beginners",
+        ))
+
+    @staticmethod
+    def _extract_tickers(title, description=""):
+        text = _clean(title) + " " + _clean(description)
+        known = {"BITCOIN":"BTC","BTC":"BTC","ETHEREUM":"ETH","ETHER":"ETH","ETH":"ETH",
+                 "SOLANA":"SOL","SOL":"SOL","RIPPLE":"XRP","XRP":"XRP","DOGECOIN":"DOGE","DOGE":"DOGE"}
+        found = {known[w] for w in re.findall(r"\\b[A-Z][A-Z0-9]{1,9}\\b", text) if w in known}
+        found.update(re.findall(r"\\$([A-Z][A-Z0-9]{1,9})\\b", text))
+        return sorted(t for t in found if t not in {"SEC","ETF","CEO","CFTC","FOMC","CPI","PCE","GDP","USD","DAX","FED"})
+
+    def _hunt_news_tokens(self, tickers):
+        results = []
+        for ticker in tickers:
+            if ticker in {"BTC","ETH","SOL","XRP","DOGE"}:
+                continue
+            try:
+                response = self.session.get("https://api.dexscreener.com/latest/dex/search",
+                    params={"q":ticker}, timeout=10,
+                    headers={"User-Agent":"Mozilla/5.0 IndependentRadar/1.1"})
+                response.raise_for_status()
+                pairs = (response.json() or {}).get("pairs") or []
+                matches = []
+                for pair in pairs:
+                    base, quote_token = pair.get("baseToken") or {}, pair.get("quoteToken") or {}
+                    if str(base.get("symbol","")).upper()!=ticker and str(quote_token.get("symbol","")).upper()!=ticker:
+                        continue
+                    liquidity=float((pair.get("liquidity") or {}).get("usd") or 0)
+                    volume=float((pair.get("volume") or {}).get("h24") or 0)
+                    if liquidity < 5000 or volume < 5000:
+                        continue
+                    matches.append({"symbol":ticker,"name":base.get("name") or ticker,
+                        "chain":pair.get("chainId"),"contract":base.get("address"),
+                        "liquidity_usd":round(liquidity),"volume_24h_usd":round(volume),
+                        "change_24h_pct":(pair.get("priceChange") or {}).get("h24"),"url":pair.get("url")})
+                results.extend(matches[:2])
+            except Exception:
+                continue
+        return results[:6]
 
     @staticmethod
     def _category(title):
@@ -273,7 +322,11 @@ class NewsRadar:
         token = os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN", "").strip()
         chat = os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID", "").strip()
         market_cache = {}
+        filtered_out = 0
         for item in found[:max(1, min(limit, 40))]:
+            if self._is_low_value_content(item["title"], item.get("description", "")):
+                filtered_out += 1
+                continue
             corroborating = sorted(item.get("corroborating_sources") or {item["source"]})
             analysis = analyze_news(item["title"], item.get("description", ""), item.get("source_domain", ""), corroborating)
             event_key = sha1(re.sub(r"[^a-z0-9]+", " ", item["title"].lower()).strip().encode("utf-8")).hexdigest()
@@ -295,6 +348,16 @@ class NewsRadar:
                     new_items += 1
                 title_fa = self._translate(item["title"])
                 summary_fa = self._translate(item["description"][:900]) if item["description"] else "خلاصه مستقل در خوراک خبری موجود نیست."
+                if not title_fa or (item.get("description") and not summary_fa):
+                    errors.append("ترجمه فارسی ناموفق؛ خبر برای جلوگیری از ارسال متن انگلیسی کنار گذاشته شد.")
+                    continue
+                tickers = self._extract_tickers(item["title"], item.get("description", ""))
+                token_hunt = self._hunt_news_tokens(tickers)
+                direction = analysis["direction"]
+                signal_fa = ("صعودیِ پژوهشی" if direction in ("POSITIVE", "RISK_ON") else
+                             ("نزولی/هشدار ریسک" if direction in ("NEGATIVE", "RISK_OFF") else "خنثی یا بدون سیگنال"))
+                if not analysis["affected_assets"] and not token_hunt:
+                    signal_fa = "بدون سیگنال؛ دارایی مرتبط با اطمینان کافی شناسایی نشد"
                 db.execute("""INSERT OR IGNORE INTO news_items(
                     guid,title,title_fa,summary_fa,url,source,source_domain,source_tier,
                     published_at,category,first_seen_at,event_key,event_type,priority,
@@ -314,6 +377,7 @@ class NewsRadar:
                 "title_fa": title_fa, "summary_fa": summary_fa, "source": item["source"],
                 "source_domain": item["source_domain"], "url": item["url"], "published_at": item["published_at"],
                 **analysis, "market_reactions": reactions, "corroborating_sources": corroborating,
+                "signal_fa": signal_fa, "news_token_candidates": token_hunt,
             })
             if not send_alerts or not token or not chat or analysis["priority"] == "LOW":
                 continue
@@ -330,10 +394,12 @@ class NewsRadar:
                     f"جهت احتمالی: <b>{esc(analysis['direction'])}</b>\n"
                     f"شدت اثر: <b>{analysis['impact_score']}/100</b> · اطمینان: <b>{analysis['confidence_score']}/100</b>\n"
                     f"اعتبار منبع: {analysis['source_quality']}/100 · منابع هم‌پوشان: {esc(', '.join(corroborating[:5]))}\n\n"
+                    f"<b>سیگنال خبری:</b> {esc(signal_fa)}\n"
                     f"<b>تحلیل:</b> {esc(analysis['analysis_fa'])}\n"
                     f"<b>سناریوی مثبت:</b> {esc(analysis['bull_case_fa'])}\n"
                     f"<b>سناریوی منفی:</b> {esc(analysis['bear_case_fa'])}\n"
                     f"<b>واکنش قیمت:</b> {esc(analysis['market_reaction_fa'])}\n"
+                    f"<b>شکار توکن مرتبط:</b> {esc('; '.join(str(x.get('symbol')) + ' / ' + str(x.get('chain')) + ' / نقدینگی ' + str(x.get('liquidity_usd')) + ' دلار' for x in token_hunt) if token_hunt else 'نماد جدید قابل جست‌وجو پیدا نشد')}\n"
                     f"خلاصه خبر: {esc(summary_fa)}\n"
                     f"منبع: {esc(item['source'])} · {esc(item['source_tier'])}\n"
                     f"زمان: {esc(item['published_at'])}\n"
