@@ -273,7 +273,7 @@ def load_panels(connection_factory=None):
             close()
 
 
-def _render_dashboard(panels):
+def _render_dashboard(panels, db_status="UNKNOWN"):
     cycle, trades, markets, gems = panels
     def safe(value):
         return html.escape(str(value), quote=True)
@@ -321,8 +321,12 @@ def _render_dashboard(panels):
     archived_table = table_head + ''.join(archived_rows[:100]) + '</tbody></table>' if archived_rows else '<div class="empty">مورد ARCHIVED ثبت نشده است.</div>'
     gem_table = '<div class="sub">' + safe(budget_line) + '</div>' + active_table + '<details style="margin-top:12px"><summary>موارد ARCHIVED (' + str(len(archived_rows)) + ')</summary>' + archived_table + '</details>'
     pnl_tone = "green" if net.startswith("+") else ("red" if net.startswith("-") else "muted")
-    cycle_label = "نیازمند بررسی" if "موفقیت تأیید نشده" in cycle or "نامشخص" in cycle else "چرخه ثبت شده"
-    cycle_tone = "yellow" if cycle_label == "نیازمند بررسی" else "green"
+    cycle_ok = "تفسیر: **موفق**" in cycle
+    cycle_label = "چرخه موفق" if cycle_ok else "نیازمند بررسی"
+    cycle_tone = "green" if cycle_ok else "yellow"
+    db_state = str(db_status or "UNKNOWN").upper()
+    db_tone = "green" if db_state == "CONNECTED" else ("red" if db_state == "DISCONNECTED" else "yellow")
+    db_label = {"CONNECTED": "● TURSO CONNECTED", "DISCONNECTED": "● TURSO DISCONNECTED"}.get(db_state, "● TURSO: در حال بررسی")
     page = '''
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap');
@@ -357,7 +361,7 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 @media(max-width:560px){.csr .section{font-size:15px!important}.csr .value{font-size:16px!important}}
 </style>
 <div class="csr" dir="rtl" lang="fa">
-<div class="head"><div><h1>◈ CRYPTO SUPER RADAR</h1><div class="sub">داشبورد نظارتی زنده · فقط‌خواندنی · Turso Cloud</div></div><span class="green">● TURSO CONNECTED</span></div>
+<div class="head"><div><h1>◈ CRYPTO SUPER RADAR</h1><div class="sub">داشبورد نظارتی زنده · فقط‌خواندنی · Turso Cloud</div></div><span class="" + db_tone + "">" + db_label + "</span></div>
 <div class="section">وضعیت چرخه و سلامت ربات</div><div class="grid"><div class="card"><span class="badge __CYCLE_TONE__">__CYCLE_LABEL__</span><p class="sub">وضعیت چرخه از رکورد دیتابیس</p></div><div class="card">__CYCLE__</div></div>
 <div class="section">کارنامه BloFin Demo · CHALLENGE_1_V2</div>
 <div class="stats">
@@ -398,7 +402,7 @@ def build_app():
         with gr.Tabs():
             with gr.Tab("📊 داشبورد نظارتی · Turso"):
                 status = gr.Markdown("در حال دریافت داده از Turso…")
-                dashboard = gr.HTML(value=_render_dashboard(render_panels({})), elem_id="csr-dashboard")
+                dashboard = gr.HTML(value=_render_dashboard(render_panels({}), "CONNECTING"), elem_id="csr-dashboard")
                 # Hidden, never auto-invoked event handler satisfies ZeroGPU startup scan.
                 zerogpu_probe_button = gr.Button("ZeroGPU probe", visible=False)
                 zerogpu_probe_button.click(fn=_zerogpu_probe, inputs=None, outputs=None)
@@ -408,10 +412,10 @@ def build_app():
                     try:
                         panels = load_panels()
                         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-                        return f"**Turso Cloud** · آخرین دریافت: {stamp} · فقط‌خواندنی", _render_dashboard(panels)
+                        return f"**Turso Cloud: CONNECTED** · آخرین دریافت: {stamp} · فقط‌خواندنی", _render_dashboard(panels, "CONNECTED")
                     except Exception as exc:
                         message = f"اتصال یا خواندن Turso ناموفق است: {type(exc).__name__}: {exc}"
-                        return message, _render_dashboard(render_panels({}))
+                        return message, _render_dashboard(render_panels({}), "DISCONNECTED")
 
                 refresh.click(refresh_view, outputs=[status, dashboard])
                 demo.load(refresh_view, outputs=[status, dashboard])
