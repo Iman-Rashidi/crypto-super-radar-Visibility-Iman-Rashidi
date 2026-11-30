@@ -6,7 +6,7 @@ from independent_radar.engine import RadarEngine, score_pair
 from independent_radar.news_radar import NewsRadar
 
 class FakeResponse:
-    def __init__(self,payload): self.payload=payload
+    def __init__(self,payload,content=b""): self.payload=payload; self.content=content
     def raise_for_status(self): return None
     def json(self): return self.payload
 
@@ -89,7 +89,7 @@ class IndependentRadarTests(unittest.TestCase):
         }):
             result=engine.telegram_test()
         self.assertEqual(result["status"],"SENT")
-        self.assertEqual(result["message_id"],7)
+        self.assertEqual(result["message_id"],123)
         self.assertEqual(len(session.calls),1)
         self.assertEqual(session.calls[0][0],"POST")
         self.assertIn("/sendMessage",session.calls[0][1])
@@ -119,7 +119,7 @@ class IndependentRadarTests(unittest.TestCase):
         }):
             result=news.send_sample()
         self.assertEqual(result["status"],"SENT")
-        self.assertEqual(result["message_id"],7)
+        self.assertEqual(result["message_id"],88)
         self.assertEqual(len(session.calls),1)
         self.assertIn("/sendMessage",session.calls[0][1])
 
@@ -153,6 +153,8 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertEqual(google_calls[0][1]["params"]["hl"],"en-US")
         self.assertEqual(google_calls[0][1]["params"]["ceid"],"DE:en")
         self.assertGreaterEqual(news.last_fetch_diagnostics["fallback_feeds_ok"],1)
+        self.assertEqual(news.last_fetch_diagnostics["freshness_window_hours"],24)
+        self.assertEqual(news.last_fetch_diagnostics["fallback_feeds_total"],6)
 
     def test_news_fetch_reports_source_errors_instead_of_silent_zero(self):
         class BrokenSession:

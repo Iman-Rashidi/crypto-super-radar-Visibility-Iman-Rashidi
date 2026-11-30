@@ -177,8 +177,16 @@ def do_alerts():
 def do_news_scan():
     try:
         result=ENGINE.news.scan_and_notify(send_alerts=True)
-        status="رادار خبر: {} مورد پیدا شد؛ {} خبر جدید؛ {} پیام تلگرام ارسال شد.".format(result["found"],result["new"],result["sent"])
-        if result["errors"]: status+=" خطاهای محدود: "+", ".join(result["errors"])
+        sources=result.get("sources") or {}
+        status=("رادار خبر: {} مورد پیدا شد؛ {} خبر جدید؛ {} پیام تلگرام ارسال شد. "
+            "Google News: {}/{} جست‌وجو و {} خبر؛ RSS: {}/{} منبع و {} خبر؛ پنجره تازگی: {} ساعت."
+        ).format(
+            result["found"],result["new"],result["sent"],
+            sources.get("google_news_queries_ok",0),sources.get("google_news_queries_total",0),
+            sources.get("google_news_items",0),sources.get("fallback_feeds_ok",0),
+            sources.get("fallback_feeds_total",0),sources.get("fallback_items",0),
+            sources.get("freshness_window_hours",24))
+        if result["errors"]: status+=" خطاهای منابع/تلگرام: "+", ".join(result["errors"])
         return status,dashboard_html()
     except Exception as exc:
         return "اسکن خبر ناموفق بود؛ خطای فنی: {}.".format(type(exc).__name__),dashboard_html()

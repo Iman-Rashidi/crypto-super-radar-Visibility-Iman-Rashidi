@@ -15,6 +15,10 @@ GOOGLE_NEWS = "https://news.google.com/rss/search"
 FALLBACK_FEEDS = (
     ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
     ("Cointelegraph", "https://cointelegraph.com/rss"),
+    ("The Block", "https://www.theblock.co/rss.xml"),
+    ("Decrypt", "https://decrypt.co/feed"),
+    ("CryptoSlate", "https://cryptoslate.com/feed/"),
+    ("Ethereum Foundation", "https://blog.ethereum.org/en/feed.xml"),
 )
 QUERIES = (
     '"Elon Musk" (Dogecoin OR crypto OR token)',
@@ -24,7 +28,7 @@ QUERIES = (
     'crypto project official partnership token announcement',
 )
 TRUSTED_DOMAINS = ("sec.gov", "blog.ethereum.org", "binance.com", "coinbase.com", "blog.kraken.com")
-MAX_AGE_HOURS = 72
+MAX_AGE_HOURS = 24
 
 
 def _utc():
@@ -137,7 +141,7 @@ class NewsRadar:
                 response = self.session.get(
                     GOOGLE_NEWS,
                     params={"q": query, "hl": "en-US", "gl": "DE", "ceid": "DE:en"},
-                    timeout=20,
+                    timeout=12,
                     headers=headers,
                 )
                 response.raise_for_status()
@@ -169,7 +173,10 @@ class NewsRadar:
         result = sorted(items.values(), key=sort_key, reverse=True)
         self.last_fetch_diagnostics = {
             **source_stats,
+            "google_news_queries_total": len(QUERIES),
+            "fallback_feeds_total": len(FALLBACK_FEEDS),
             "unique_fresh_items": len(result),
+            "freshness_window_hours": MAX_AGE_HOURS,
             "errors": errors[:8],
         }
         return result
