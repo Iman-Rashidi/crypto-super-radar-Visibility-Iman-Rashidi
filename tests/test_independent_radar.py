@@ -323,7 +323,14 @@ class IndependentRadarTests(unittest.TestCase):
             def _hunt_news_tokens(self,tickers):
                 self.last_token_hunt_diagnostics={"queries":0,"matched_pairs":0,"errors":[]}
                 return []
-        session=FakeSession({"ok":True,"result":{"message_id":77}})
+        class RecordingSession(FakeSession):
+            def __init__(self,payload):
+                super().__init__(payload)
+                self.messages=[]
+            def post(self,url,**kwargs):
+                self.messages.append(kwargs.get("json",{}).get("text",""))
+                return super().post(url,**kwargs)
+        session=RecordingSession({"ok":True,"result":{"message_id":77}})
         news=ControlledNews(self.db,session=session)
         common={"url":"https://www.coindesk.com/news/etf-flow",
             "source":"CoinDesk","source_domain":"coindesk.com","source_tier":"TRUSTED_MEDIA",
@@ -334,8 +341,12 @@ class IndependentRadarTests(unittest.TestCase):
             news.items=[dict(common,guid="event-one",title="Spot Bitcoin ETF records strong inflows")]
             first=news.scan_and_notify(send_alerts=True)
             self.assertEqual(first["sent"],1)
-            message=session.calls[-1]
-            self.assertEqual(message[0],"POST")
+            message=session.messages[-1]
+            self.assertIn("اولویت:",message)
+            self.assertIn("مثبت",message)
+            self.assertIn("تحلیل:",message)
+            self.assertNotIn("POSITIVE",message)
+            self.assertNotIn("HIGH",message)
             second_title="Strong inflows records Bitcoin ETF Spot"
             news.items=[dict(common,guid="event-two",title=second_title)]
             second=news.scan_and_notify(send_alerts=True)
