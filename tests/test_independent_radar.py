@@ -51,6 +51,16 @@ class IndependentRadarTests(unittest.TestCase):
     def test_manual_search_rejects_empty_query(self):
         engine=RadarEngine(self.db,session=FakeSession({"pairs":[]}))
         with self.assertRaises(ValueError): engine.search(" ")
+    def test_light_dashboard_and_aircraft_radar_branding(self):
+        from pathlib import Path
+        source = (Path(__file__).resolve().parents[1] / "independent_radar" / "app.py").read_text(encoding="utf-8")
+        self.assertIn("#f8fafc", source)
+        self.assertIn("#e2e8f0", source)
+        self.assertIn("INDEPENDENT RADAR", source)
+        self.assertIn("aircraft radar", source)
+        self.assertIn("gr.Timer(600)", source)
+        self.assertIn("جست‌وجوی رادار", source)
+
     def test_no_render_database_or_exchange_dependencies(self):
         import inspect
         import independent_radar.engine as module
