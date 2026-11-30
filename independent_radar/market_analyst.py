@@ -31,6 +31,7 @@ RULES = (
     ("M_AND_A", ("acquisition", "merger", "takeover", "buyout", "acquires"), 60, "ادغام، تملک یا خرید شرکت"),
     ("GEOPOLITICS_TRADE", ("new sanctions", "sanctions imposed", "sanctions announced", "sanctions lifted", "tariff", "trade war", "military escalation", "geopolitical", "war breaks out", "export ban"), 68, "ریسک ژئوپلیتیک، تحریم یا تجارت"),
     ("ENERGY_SUPPLY", ("opec", "oil production cut", "oil supply", "crude inventory", "natural gas supply", "pipeline disruption"), 58, "شوک عرضه انرژی و کالا"),
+    ("MARKET_COMMENTARY", ("bitcoin has probably bottomed", "ceo says bitcoin", "bitcoin bottomed", "market outlook", "analyst says bitcoin"), 52, "اظهارنظر یا ارزیابی اثرگذار درباره روند بازار"),
     ("CRYPTO_ADOPTION", ("institutional adoption", "corporate bitcoin", "bitcoin reserve", "crypto partnership", "token listing", "exchange listing"), 48, "پذیرش نهادی یا رویداد پروژه/صرافی"),
 )
 
@@ -100,6 +101,9 @@ def analyze_news(title, description="", source_domain="", corroborating_sources=
     elif event_type == "ENERGY_SUPPLY":
         assets = ["OIL", "GOLD", "USD", "S&P 500"]
         rationale = "شوک عرضه می‌تواند قیمت انرژی را بالا ببرد، اما اثر آن بر سهام به تورم و تقاضا وابسته است."
+    elif event_type == "MARKET_COMMENTARY":
+        assets = ["BTC"] if "bitcoin" in text else []
+        direction, rationale = "MIXED", "این خبر بازتاب دیدگاه یک مدیر یا تحلیلگر درباره بازار است، نه رویداد بنیادی قطعی؛ برای تبدیل آن به سیگنال باید حجم و رفتار قیمت تأییدکننده باشد."
     elif event_type == "CRYPTO_ADOPTION":
         assets = ["BTC", "ETH"]
         direction, rationale = "POSITIVE", "پذیرش یا دسترسی تازه می‌تواند تقاضا را تقویت کند؛ اندازه اثر به اعتبار اعلامیه و مقیاس رویداد وابسته است."
