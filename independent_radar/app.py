@@ -168,7 +168,7 @@ def build_app():
         scan_btn.click(do_scan,outputs=[status,dashboard])
         refresh_btn.click(refresh_view,outputs=[status,dashboard])
         add_btn.click(add_watch,inputs=[chain,address],outputs=[status,dashboard])
-        demo.load(refresh_view,outputs=[status,dashboard])
+        demo.load(do_scan,outputs=[status,dashboard])
         timer=gr.Timer(600)
         timer.tick(do_scan,outputs=[status,dashboard])
     return demo
