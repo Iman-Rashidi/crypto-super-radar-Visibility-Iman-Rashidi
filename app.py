@@ -281,7 +281,7 @@ def _render_dashboard(panels):
     progress = min(100, int(match_count.group()) * 2) if match_count else 0
     market_items = []
     for line in markets.splitlines():
-        match = re.search(r"\\*\\*(BTC|ETH|SOL|XRP|LINK)\\*\\*\\s*[—:-]?\\s*(.*)", line)
+        match = re.search(r"\*\*(BTC|ETH|SOL|XRP|LINK)\*\*\s*[—:-]?\s*(.*)", line)
         if not match:
             continue
         symbol, detail = match.groups()
@@ -294,7 +294,7 @@ def _render_dashboard(panels):
     active_rows, archived_rows = [], []
     budget_line = gems.splitlines()[0] if gems.splitlines() else ""
     for line in gems.splitlines()[1:]:
-        match = re.search(r"- \\*\\*(.*?)\\*\\* · امتیاز: (.*?) · وضعیت: (.*?) · جدول:", line)
+        match = re.search(r"- \*\*(.*?)\*\* · امتیاز: (.*?) · وضعیت: (.*?) · جدول:", line)
         if not match:
             continue
         name, score, state = match.groups()
