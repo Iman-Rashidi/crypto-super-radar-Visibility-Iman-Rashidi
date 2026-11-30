@@ -126,6 +126,11 @@ class NewsRadar:
         known = {"BITCOIN":"BTC","BTC":"BTC","ETHEREUM":"ETH","ETHER":"ETH","ETH":"ETH",
                  "SOLANA":"SOL","SOL":"SOL","RIPPLE":"XRP","XRP":"XRP","DOGECOIN":"DOGE","DOGE":"DOGE"}
         found = {known[w] for w in re.findall(r"\\b[A-Z][A-Z0-9]{1,9}\\b", text) if w in known}
+        lowered = text.lower()
+        for phrase, ticker in (("bitcoin","BTC"),("ethereum","ETH"),("ether","ETH"),
+                               ("solana","SOL"),("ripple","XRP"),("dogecoin","DOGE")):
+            if re.search(r"\\b" + phrase + r"\\b", lowered):
+                found.add(ticker)
         found.update(re.findall(r"\\$([A-Z][A-Z0-9]{1,9})\\b", text))
         return sorted(t for t in found if t not in {"SEC","ETF","CEO","CFTC","FOMC","CPI","PCE","GDP","USD","DAX","FED"})
 
