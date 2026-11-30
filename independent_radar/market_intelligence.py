@@ -286,15 +286,27 @@ class MarketIntelligence:
         trends = [v.get("trend") for v in technical.values() if v.get("status") == "AVAILABLE"]
         bullish = trends.count("BULLISH")
         bearish = trends.count("BEARISH")
-        divergence = "MIXED" if bullish and bearish else ("BULLISH" if bullish else ("BEARISH" if bearish else "UNKNOWN"))
-        whale = {"status": "UNAVAILABLE", "note":
-            "خرید/فروش کیف پول‌های نهنگ هنوز از منبع ایندکس‌شده قابل تأیید نیست؛ حجم خرید/فروش DEX معادل ردیابی آدرس کیف پول نیست."}
+        coverage_pct = len(trends) / len(TIMEFRAMES) * 100
+        if len(trends) < 3:
+            divergence = "UNKNOWN"
+        elif bullish >= 3 and bearish == 0:
+            divergence = "BULLISH"
+        elif bearish >= 3 and bullish == 0:
+            divergence = "BEARISH"
+        else:
+            divergence = "MIXED"
+        wallet_samples = holders.get("wallet_activity") or []
+        whale = {"status": "PARTIAL" if wallet_samples else "UNAVAILABLE", "note":
+            ("نمونه فعالیت مالکان ۵ حساب بزرگ توکن بررسی شده؛ تغییر موجودی به‌تنهایی خرید یا فروش قطعی نیست."
+             if wallet_samples else
+             "خرید/فروش کیف پول‌های نهنگ از داده فعلی قابل تأیید نیست؛ حجم خرید/فروش DEX معادل ردیابی آدرس کیف پول نیست.")}
         return {
             "asset": ticker or row.get("token_symbol") or "UNKNOWN",
             "chain": row.get("chain_id") or "CEX",
             "contract": row.get("token_address") or "",
             "snapshot_at": datetime.now(timezone.utc).isoformat(),
             "technical": technical, "multi_timeframe_bias": divergence,
+            "timeframe_coverage_pct": coverage_pct,
             "derivatives": derivatives, "holders": holders, "whale": whale,
             "market_psychology": sentiment, "errors": errors,
             "research_only": True, "trade_authorization": "NO_TRADE",
@@ -306,17 +318,19 @@ class MarketIntelligence:
             "📡 <b>INDEPENDENT RADAR | تحلیل چندعاملی بازار</b>",
             f"دارایی: <b>{html.escape(str(report.get('asset')))}</b> · شبکه: {html.escape(str(report.get('chain')))}",
             f"زمان Snapshot: {html.escape(str(report.get('snapshot_at')))}",
-            f"جهت چندتایم‌فریمی: <b>{html.escape(str(report.get('multi_timeframe_bias')))}</b>",
+            f"جهت چندتایم‌فریمی: <b>{html.escape(str(report.get('multi_timeframe_bias')))}</b> · پوشش داده: {report.get('timeframe_coverage_pct', 0):.0f}%",
             "", "📊 <b>تحلیل تکنیکال چندبازه‌ای</b>",
         ]
         for timeframe, data in report.get("technical", {}).items():
             if data.get("status") != "AVAILABLE":
                 lines.append(f"{timeframe}: داده در دسترس نیست ({html.escape(str(data.get('reason') or data.get('status')))})")
                 continue
+            rsi_value = data.get("rsi14")
+            atr_value = data.get("atr_pct")
             lines.append(
-                f"{timeframe}: روند {data.get('trend')} · RSI14 {data.get('rsi14', 0):.1f} · "
+                f"{timeframe}: روند {data.get('trend')} · RSI14 {f'{rsi_value:.1f}' if rsi_value is not None else 'ناموجود'} · "
                 f"EMA20 {data.get('ema20', 0):.8g} · EMA50 {data.get('ema50', 0):.8g} · "
-                f"MACD {data.get('macd', 0):.8g} · ATR% {data.get('atr_pct', 0):.2f} · "
+                f"MACD {data.get('macd', 0):.8g} · ATR% {f'{atr_value:.2f}' if atr_value is not None else 'ناموجود'} · "
                 f"الگوی کندل {data.get('candlestick_pattern')} · "
                 f"حجم نسبی {data.get('volume_ratio') if data.get('volume_ratio') is not None else 'ناموجود'} · "
                 f"سقف/کف ۲۰ کندل {data.get('recent_high_20', 0):.8g}/{data.get('recent_low_20', 0):.8g}"
