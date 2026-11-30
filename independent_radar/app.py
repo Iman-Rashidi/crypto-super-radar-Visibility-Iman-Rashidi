@@ -13,7 +13,8 @@ def _background_scan_loop():
     while True:
         try:
             with _SCANNER_LOCK:
-                ENGINE.scan_latest(send_alerts=False)
+                ENGINE.scan_latest(send_alerts=True)
+                ENGINE.news.scan_and_notify(send_alerts=True)
         except Exception:
             pass
         time.sleep(600)
@@ -173,6 +174,25 @@ def do_alerts():
     except Exception as exc:
         return f"ارسال هشدار ناموفق بود؛ خطای فنی: {type(exc).__name__}.",dashboard_html()
 
+def do_news_scan():
+    try:
+        result=ENGINE.news.scan_and_notify(send_alerts=True)
+        status="رادار خبر: {} مورد پیدا شد؛ {} خبر جدید؛ {} پیام تلگرام ارسال شد.".format(result["found"],result["new"],result["sent"])
+        if result["errors"]: status+=" خطاهای محدود: "+", ".join(result["errors"])
+        return status,dashboard_html()
+    except Exception as exc:
+        return "اسکن خبر ناموفق بود؛ خطای فنی: {}.".format(type(exc).__name__),dashboard_html()
+
+def do_sample_news():
+    result=ENGINE.news.send_sample()
+    if result.get("status")=="SENT":
+        status="نمونه هشدار فارسی به تلگرام ارسال شد؛ شناسه پیام: {}. متن نمونه ساختگی و با برچسب آزمایشی است.".format(result.get("message_id") or "ثبت‌نشده")
+    elif result.get("status")=="NOT_CONFIGURED":
+        status="ارسال نمونه ممکن نشد؛ Secretهای مستقل تلگرام تنظیم نشده‌اند."
+    else:
+        status="ارسال نمونه ناموفق بود؛ کد خطا: {}".format(result.get("reason","UNKNOWN"))
+    return status,dashboard_html()
+
 def do_telegram_test():
     try:
         result=ENGINE.telegram_test()
@@ -210,6 +230,8 @@ def render_independent_radar_tab():
             scan_btn=gr.Button("اسکن خودکار DexScreener")
             alert_btn=gr.Button("ارسال هشدار به تلگرام · فقط واجد شرایط",variant="secondary")
             test_telegram_btn=gr.Button("تست پیام تلگرام",variant="secondary")
+            news_btn=gr.Button("اسکن خبر و ارسال فارسی",variant="secondary")
+            sample_news_btn=gr.Button("ارسال نمونه هشدار فارسی",variant="secondary")
             refresh_btn=gr.Button("به‌روزرسانی",variant="secondary")
         with gr.Row():
             chain=gr.Dropdown(choices=sorted(["solana","ethereum","base","bsc","arbitrum","polygon","optimism","avalanche","sui","ton"]),value="solana",label="شبکه واچ‌لیست")
@@ -220,6 +242,8 @@ def render_independent_radar_tab():
         scan_btn.click(do_scan,outputs=[status,dashboard])
         alert_btn.click(do_alerts,outputs=[status,dashboard])
         test_telegram_btn.click(do_telegram_test,outputs=[status,dashboard])
+        news_btn.click(do_news_scan,outputs=[status,dashboard])
+        sample_news_btn.click(do_sample_news,outputs=[status,dashboard])
         refresh_btn.click(refresh_view,outputs=[status,dashboard])
         add_btn.click(add_watch,inputs=[chain,address],outputs=[status,dashboard])
         timer=gr.Timer(600)
