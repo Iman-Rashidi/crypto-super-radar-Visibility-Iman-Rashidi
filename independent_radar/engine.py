@@ -261,10 +261,20 @@ class RadarEngine:
         name=str(row.get("token_name") or "نامشخص")
         chain=str(row.get("chain_id") or "نامشخص").lower()
         address=str(row.get("token_address") or "")
-        fmt=lambda n, d=6: ("—" if n is None else f"{n:,.{d}f}")
+        def format_token_price(value):
+            if value is None:
+                return "قیمت معتبر موجود نیست"
+            if value <= 0:
+                return "قیمت صفر/نامعتبر؛ منبع داده باید بررسی شود"
+            if value >= 0.01:
+                return f"${value:,.2f}"
+            import math
+            decimals=min(16,max(2,4-math.floor(math.log10(abs(value)))))
+            rendered=f"${value:,.{decimals}f}"
+            return rendered.rstrip("0").rstrip(".")
         usd=lambda n: ("داده موجود نیست" if n is None else f"${n:,.2f}")
         buy_amount=(f"حدود {100/price:,.0f} توکن" if price and price>0 else "قابل محاسبه نیست؛ قیمت معتبر موجود نیست")
-        price_text=usd(price)
+        price_text=format_token_price(price)
         volume_text=usd(volume24)
         liquidity_text=usd(liquidity)
         if buys is None or sells is None or total==0:
