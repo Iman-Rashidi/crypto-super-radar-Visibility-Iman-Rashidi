@@ -116,10 +116,16 @@ def dashboard_html(engine=ENGINE):
         badge_class = "bad" if priority in {"بحرانی", "زیاد"} else ("warn" if priority == "متوسط" else "")
         direction = {"POSITIVE":"مثبت","NEGATIVE":"منفی","RISK_ON":"ریسک‌پذیری بیشتر",
             "RISK_OFF":"ریسک‌گریزی","MIXED":"ترکیبی/نامشخص"}.get(item.get("direction"),"نامشخص")
+        event_label = {"MONETARY_POLICY":"سیاست پولی","INFLATION":"تورم","EMPLOYMENT":"اشتغال",
+            "ETF_FLOWS":"جریان صندوق‌های قابل معامله","CRYPTO_REGULATION":"مقررات رمزارز",
+            "SECURITY_INCIDENT":"رخداد امنیتی","BANKRUPTCY":"ورشکستگی/نکول","EARNINGS":"گزارش درآمد",
+            "M_AND_A":"ادغام و تملک","GEOPOLITICS_TRADE":"ژئوپلیتیک و تجارت","ENERGY_SUPPLY":"عرضه انرژی",
+            "MARKET_COMMENTARY":"اظهارنظر بازار","CRYPTO_ADOPTION":"پذیرش رمزارز","GENERAL":"خبر عمومی"
+            }.get(item.get("event_type"),"رویداد بازار")
         news_rows.append(
             "<tr>" +
             f"<td><b>{esc(item.get('title_fa') or item.get('event_type'))}</b><div class='muted'>{esc(item.get('source'))} · {esc(item.get('published_at'))}</div></td>" +
-            f"<td><span class='tag {badge_class}'>{esc(priority)}</span><div class='muted'>{esc(item.get('event_type'))}</div></td>" +
+            f"<td><span class='tag {badge_class}'>{esc(priority)}</span><div class='muted'>{esc(event_label)}</div></td>" +
             f"<td>{esc(direction)}<div class='muted'>اثر {esc(item.get('impact_score'))}/100 · اطمینان {esc(item.get('confidence_score'))}/100</div></td>" +
             f"<td>{esc(assets)}</td><td>{esc(item.get('analysis_fa'))}</td>" +
             f"<td><a href='{esc(item.get('url'))}' target='_blank' rel='noopener'>منبع</a></td></tr>"
