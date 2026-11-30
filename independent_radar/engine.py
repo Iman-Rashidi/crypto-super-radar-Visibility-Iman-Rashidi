@@ -136,15 +136,32 @@ class RadarEngine:
         return response.json()
 
     @staticmethod
-    def _candidate(pair,source):
+    def _candidate(pair,source,target_address=None):
         chain=str(pair.get("chainId") or "").lower()
         base=pair.get("baseToken") or {}
-        address=str(base.get("address") or "").strip()
+        quote_token=pair.get("quoteToken") or {}
+        target=str(target_address or "").strip().lower()
+        base_address=str(base.get("address") or "").strip()
+        quote_address=str(quote_token.get("address") or "").strip()
+        if target and base_address.lower()==target:
+            token=base
+            price_usd=_number(pair.get("priceUsd"))
+        elif target and quote_address.lower()==target:
+            token=quote_token
+            base_price=_number(pair.get("priceUsd"))
+            price_native=_number(pair.get("priceNative"))
+            price_usd=base_price/price_native if base_price is not None and price_native and price_native>0 else None
+        elif target:
+            return None
+        else:
+            token=base
+            price_usd=_number(pair.get("priceUsd"))
+        address=str(token.get("address") or "").strip()
         if not chain or not address: return None
         metrics=score_pair(pair); changes=pair.get("priceChange") or {}
-        return {"chain_id":chain,"token_address":address,"token_name":str(base.get("name") or "Unknown"),
-            "token_symbol":str(base.get("symbol") or "?"),"pair_address":str(pair.get("pairAddress") or ""),
-            "pair_url":str(pair.get("url") or ""),"price_usd":_number(pair.get("priceUsd")),
+        return {"chain_id":chain,"token_address":address,"token_name":str(token.get("name") or "Unknown"),
+            "token_symbol":str(token.get("symbol") or "?"),"pair_address":str(pair.get("pairAddress") or ""),
+            "pair_url":str(pair.get("url") or ""),"price_usd":price_usd,
             "liquidity_usd":_number((pair.get("liquidity") or {}).get("usd")),
             "volume_24h_usd":_number((pair.get("volume") or {}).get("h24")),
             "change_1h_pct":_number(changes.get("h1")),"change_24h_pct":_number(changes.get("h24")),
@@ -153,7 +170,7 @@ class RadarEngine:
             "volume_1h_usd":metrics["volume_1h_usd"],"buy_ratio_1h":metrics["buy_ratio_1h"],
             "volume_acceleration_1h":metrics["volume_acceleration_1h"],
             "risk_flags_json":json.dumps(metrics["risk_flags"]),"source":source,
-            "raw_json":json.dumps(pair,ensure_ascii=False,default=str)}
+            "last_seen_at":utc_now(),"raw_json":json.dumps(pair,ensure_ascii=False,default=str)}
 
     def _upsert(self,row):
         now=utc_now()
@@ -166,10 +183,10 @@ class RadarEngine:
                 ",".join(f"{key}=excluded.{key}" for key in fields[2:])+",last_seen_at=excluded.last_seen_at",
                 [row.get(k) for k in fields]+[now,now])
 
-    def _save_pairs(self,pairs,source):
+    def _save_pairs(self,pairs,source,target_address=None):
         best={}
         for pair in pairs:
-            row=self._candidate(pair,source)
+            row=self._candidate(pair,source,target_address=target_address)
             if not row: continue
             key=(row["chain_id"],row["token_address"])
             if key not in best or (row["liquidity_usd"] or 0)>(best[key]["liquidity_usd"] or 0): best[key]=row
@@ -203,7 +220,7 @@ class RadarEngine:
             try:
                 payload=self._get_json(f"{DEX}/latest/dex/tokens/{quote(address,safe='')}")
                 pairs=[p for p in (payload.get("pairs") or []) if str(p.get("chainId") or "").lower()==chain]
-                candidates.extend(self._save_pairs(pairs,"AUTO_DISCOVERY"))
+                candidates.extend(self._save_pairs(pairs,"AUTO_DISCOVERY",target_address=address))
             except Exception as exc: errors.append(type(exc).__name__)
         unique={(r["chain_id"],r["token_address"]):r for r in candidates}
         rows=sorted(unique.values(),key=lambda x:x["score"],reverse=True)
@@ -211,7 +228,10 @@ class RadarEngine:
         if send_alerts:
             for row in rows:
                 if row["status"] in {"QUALIFIED_RESEARCH","EARLY_SIGNAL","STRONG_SETUP","POSSIBLE_DUMP"}:
-                    result=self._notify_if_due(row)
+                    try:
+                        result=self._notify_if_due(row)
+                    except Exception as exc:
+                        result={"status":"FAILED","symbol":row.get("token_symbol","?"),"reason":type(exc).__name__}
                     if result: alerts.append(result)
         return {"found":len(rows),"qualified":sum(r["status"]=="QUALIFIED_RESEARCH" for r in rows),
                 "alerts":alerts,"errors":errors[:8],"items":rows}
@@ -257,21 +277,18 @@ class RadarEngine:
             age_text="سن استخر از داده موجود قابل تعیین نیست."
         else:
             age_text=f"از ایجاد استخر تا بررسی: حدود {age:.2f} ساعت."
-        if change1 is not None and change1>0:
-            phase="فاز ۲: حرکت مثبت یک‌ساعته (طبقه‌بندی تقریبی)"
-        elif change1 is not None and change1<0:
-            phase="فاز اصلاح/نزولی یک‌ساعته؛ ورود به موج صعودی تأیید نشده"
-        else:
-            phase="فاز موج نامشخص؛ داده تغییر یک‌ساعته کافی نیست"
-        invalidation=(price*0.82 if price is not None else None)
-        invalidation_text=(f"${invalidation:.10g} · سطح هشدار محاسباتی ۱۸٪ پایین‌تر از قیمت فعلی؛ حمایت تکنیکال یا حدضرر معتبر نیست."
-                           if invalidation is not None else "قابل محاسبه نیست؛ قیمت معتبر موجود نیست.")
+        phase="فاز موج نامشخص؛ داده کندلی، ساختار سقف/کف و Swing معتبر برای طبقه‌بندی در دسترس نیست."
+        invalidation_text="سطح ابطال معتبر موجود نیست؛ Swing Low یا حمایت ساختاری قابل‌تأیید در داده فعلی وجود ندارد."
         score=int(row.get("score") or 0)
         status=str(row.get("status") or "UNKNOWN")
         category="دسته‌بندی روایی از نام/نماد/DEX به‌تنهایی قابل تأیید نیست."
+        volume_liquidity_ratio=(volume24/liquidity if volume24 is not None and liquidity is not None and liquidity>0 else None)
+        pool_depth_text=(usd(liquidity)+" (نقدینگی کل استخر؛ عمق قابل معامله از این داده به‌تنهایی معلوم نیست)")
+        ratio_text=(f"{volume_liquidity_ratio:.2f}x" if volume_liquidity_ratio is not None else "قابل محاسبه نیست")
         strengths=[]
-        if price is not None and price<0.05: strengths.append("قیمت اسمی کمتر از ۰٫۰۵ دلار است؛ این موضوع به‌تنهایی مزیت سرمایه‌گذاری نیست.")
         if liquidity is not None and liquidity>=25000: strengths.append("نقدینگی گزارش‌شده حداقل ۲۵٬۰۰۰ دلار است.")
+        if volume_liquidity_ratio is not None: strengths.append(f"نسبت حجم ۲۴ساعته به نقدینگی: {ratio_text}.")
+        if liquidity is not None: strengths.append(f"عمق/نقدینگی کل استخر: {pool_depth_text}.")
         if volume24 is not None and volume24>=100000: strengths.append("حجم ۲۴ساعته گزارش‌شده بیش از ۱۰۰٬۰۰۰ دلار است.")
         if not strengths: strengths.append("مزیت کمی با آستانه‌های پایه فعلی تأیید نشد.")
         risks=[]
@@ -285,6 +302,17 @@ class RadarEngine:
             growth=f"FDV گزارش‌شده {usd(fdv)} است؛ سناریوهای صرفاً حسابی ۲x و ۵x به‌ترتیب قیمت تقریبی ${price*2:.10g} و ${price*5:.10g} هستند؛ پیش‌بینی یا احتمال تحقق نیست."
         else:
             growth="FDV/ارزش بازار معتبر در Snapshot موجود نیست؛ سناریوی ۲x تا ۵x محاسبه نمی‌شود و عددی حدس زده نخواهد شد."
+        snapshot=row.get("last_seen_at") or row.get("first_seen_at") or ""
+        freshness="زمان Snapshot در رکورد موجود نیست."
+        if snapshot:
+            try:
+                snapshot_dt=datetime.fromisoformat(str(snapshot).replace("Z","+00:00"))
+                if snapshot_dt.tzinfo is None: snapshot_dt=snapshot_dt.replace(tzinfo=timezone.utc)
+                age_minutes=max(0.0,(datetime.now(timezone.utc)-snapshot_dt.astimezone(timezone.utc)).total_seconds()/60)
+                freshness=("تازه (کمتر از ۱۵ دقیقه)" if age_minutes<15 else
+                    "با تأخیر (۱۵ تا ۶۰ دقیقه)" if age_minutes<60 else "قدیمی (بیش از ۶۰ دقیقه)")
+            except (TypeError,ValueError):
+                freshness="زمان Snapshot نامعتبر است."
         dex=str(row.get("pair_url") or raw.get("url") or "")
         if chain=="solana":
             swap="https://jup.ag/swap/SOL-"+address if address else "https://jup.ag/"
@@ -299,6 +327,8 @@ class RadarEngine:
             "volume24":volume_text,"flow":flow_text,"whale":whale_text,
             "phase":phase,"age":age_text,"invalidation":invalidation_text,
             "category":category,"strengths":strengths,"risks":risks,
+            "snapshot_at":snapshot or "ناموجود","freshness":freshness,
+            "volume_liquidity_ratio":ratio_text,"pool_depth":pool_depth_text,
             "growth":growth,"wallet":wallet,"swap":swap,"dex":dex,
             "change1":("—" if change1 is None else f"{change1:+.2f}%"),
             "change24":("—" if change24 is None else f"{change24:+.2f}%"),
@@ -323,13 +353,15 @@ class RadarEngine:
             f"مقدار قابل خرید با ۱۰۰ دلار: {e(r['buy_amount'])} (تخمینی؛ بدون کارمزد و لغزش)\n"
             f"نقدینگی استخر: {e(r['liquidity'])} · حجم ۲۴ساعته: {e(r['volume24'])}\n"
             f"تغییر قیمت: یک‌ساعته {e(r['change1'])} · ۲۴ساعته {e(r['change24'])}\n"
+            f"Snapshot: {e(r['snapshot_at'])} · تازگی داده: {e(r['freshness'])}\n"
+            f"نسبت حجم ۲۴ساعته/نقدینگی: {e(r['volume_liquidity_ratio'])} · عمق استخر: {e(r['pool_depth'])}\n"
             f"آدرس قرارداد: <code>{e(r['address'])}</code>\n\n"
             f"🐋 <b>جریان نهنگ‌ها در یک ساعت اخیر</b>\n{e(r['whale'])}\n{e(r['flow'])}\n\n"
             f"🚀 <b>بخش پامپ/دامپ و خط قرمز ریسک</b>\n"
             f"دسته‌بندی: {e(r['category'])}\nفاز موج: {e(r['phase'])}\n{e(r['age'])}\n"
-            f"سطح ابطال/هشدار ریسک: {e(r['invalidation'])}\n"
+            f"سطح ابطال: {e(r['invalidation'])}\n"
             f"امتیاز غربال پژوهشی: {r['score']}/100 · وضعیت: {e(r['status_fa'])}\n\n"
-            f"🧠 <b>روانشناسی روایت و جریان بازار</b>\n"
+            f"🧠 <b>روایت و احساسات بازار (داده مستقل موجود نیست)</b>\n"
             f"روایت اجتماعی مستقلاً راستی‌آزمایی نشده است؛ نسبت معاملات به‌تنهایی احساسات بازار یا فعالیت نهنگ‌ها را ثابت نمی‌کند.\n"
             f"نقاط قوت:\n{strengths}\nنقاط ضعف و هشدارها:\n{risks}\n"
             f"سناریوی رشد و افق پیگیری (پژوهشی): {e(r['growth'])}\n\n"
@@ -353,10 +385,12 @@ class RadarEngine:
             f"<p>شبکه: {e(r['chain'])} · قیمت: {e(r['price'])}<br>مقدار تقریبی با ۱۰۰ دلار: {e(r['buy_amount'])}<br>"
             f"نقدینگی: {e(r['liquidity'])} · حجم ۲۴ساعته: {e(r['volume24'])}<br>"
             f"تغییر یک‌ساعته: {e(r['change1'])} · ۲۴ساعته: {e(r['change24'])}<br>"
+            f"Snapshot: {e(r['snapshot_at'])} · تازگی: {e(r['freshness'])}<br>"
+            f"نسبت حجم/نقدینگی: {e(r['volume_liquidity_ratio'])} · عمق استخر: {e(r['pool_depth'])}<br>"
             f"قرارداد: <code dir='ltr'>{e(r['address'])}</code></p>"
             f"<h4>🐋 جریان نهنگ‌ها</h4><p>{e(r['whale'])}<br>{e(r['flow'])}</p>"
             f"<h4>🚀 پامپ/دامپ و ریسک</h4><p>{e(r['category'])}<br>{e(r['phase'])}<br>{e(r['age'])}<br>{e(r['invalidation'])}</p>"
-            f"<h4>🧠 روایت و تحلیل</h4><ul>{list_html(r['strengths'])}{list_html(r['risks'])}</ul><p>{e(r['growth'])}</p>"
+            f"<h4>🧠 روایت و احساسات بازار (داده مستقل موجود نیست)</h4><ul>{list_html(r['strengths'])}{list_html(r['risks'])}</ul><p>{e(r['growth'])}</p>"
             f"<h4>🛡️ راهنمای کیف پول</h4><p>{e(r['wallet'])}<br><a href='{e(r['swap'])}' target='_blank' rel='noopener'>بازکردن بازار / Swap</a><br>"
             f"<a href='{e(r['dex'])}' target='_blank' rel='noopener'>نمودار DexScreener</a></p>"
             f"<h4>📡 بخش ۴ | داشبورد زنده</h4><p>پژوهشی · NO_TRADE · بدون سفارش‌گذاری</p></article>")
@@ -376,10 +410,22 @@ class RadarEngine:
                     if (now-datetime.fromisoformat(last)).total_seconds()<cooldown_hours*3600: return None
                 except ValueError: pass
         message=self.format_token_report_telegram(row)
-        response=self.session.post(f"https://api.telegram.org/bot{token}/sendMessage",
-            json={"chat_id":chat,"text":message,"parse_mode":"HTML","disable_web_page_preview":True},timeout=15)
-        response.raise_for_status(); payload=response.json()
-        if not payload.get("ok"): raise RuntimeError("Telegram API did not confirm delivery")
+        if len(message.encode("utf-16-le"))//2 > 4096:
+            plain=html.unescape(message)
+            plain=__import__("re").sub(r"<[^>]*>", "", plain)
+            message=plain[:4000]+"\n… گزارش برای رعایت سقف تلگرام کوتاه شد."
+        if len(message.encode("utf-16-le"))//2 > 4096:
+            return {"status":"FAILED","symbol":row.get("token_symbol","?"),"reason":"MESSAGE_TOO_LONG"}
+        try:
+            response=self.session.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id":chat,"text":message,
+                      **({"parse_mode":"HTML"} if "<b>" in message or "<code>" in message else {}),
+                      "disable_web_page_preview":True},timeout=15)
+            response.raise_for_status(); payload=response.json()
+            if not payload.get("ok"):
+                return {"status":"FAILED","symbol":row.get("token_symbol","?"),"reason":"TELEGRAM_API_REJECTED"}
+        except Exception as exc:
+            return {"status":"FAILED","symbol":row.get("token_symbol","?"),"reason":type(exc).__name__}
         with self.connect() as db:
             db.execute("UPDATE discoveries SET alerted_at=? WHERE chain_id=? AND token_address=?",
                 (utc_now(),row["chain_id"],row["token_address"]))

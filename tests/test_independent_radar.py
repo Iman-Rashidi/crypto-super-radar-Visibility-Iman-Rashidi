@@ -43,6 +43,59 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn("token-report",dashboard)
         self.assertIn(row["token_address"],telegram)
 
+
+    def test_base_quote_target_matching_and_quote_price_orientation(self):
+        engine=RadarEngine(self.db,session=FakeSession({}))
+        pair=self.pair(address="BASEContract123456")
+        pair["priceUsd"]="2"; pair["priceNative"]="4"
+        pair["quoteToken"]={"address":"TARGETQuote123456","name":"Target Quote","symbol":"TQ"}
+        base=engine._candidate(pair,"TEST",target_address="BASEContract123456")
+        quote=engine._candidate(pair,"TEST",target_address="targetquote123456")
+        self.assertEqual(base["token_address"],"BASEContract123456")
+        self.assertEqual(quote["token_address"],"TARGETQuote123456")
+        self.assertEqual(quote["price_usd"],0.5)
+        self.assertIsNone(engine._candidate(pair,"TEST",target_address="not-a-match"))
+
+    def test_report_marks_phase_unknown_and_has_no_fixed_invalidation(self):
+        engine=RadarEngine(self.db,session=FakeSession({}))
+        row=engine._candidate(self.pair(),"TEST")
+        row["last_seen_at"]="2026-11-30T10:00:00+00:00"
+        report=engine.build_token_report(row)
+        self.assertIn("فاز موج نامشخص",report["phase"])
+        self.assertNotIn("۱۸٪",report["invalidation"])
+        self.assertIn("Swing Low",report["invalidation"])
+        self.assertEqual(report["snapshot_at"],row["last_seen_at"])
+
+    def test_report_uses_volume_liquidity_and_depth_instead_of_low_price(self):
+        engine=RadarEngine(self.db,session=FakeSession({}))
+        report=engine.build_token_report(engine._candidate(self.pair(liquidity=50000,volume=100000),"TEST"))
+        self.assertFalse(any("۰٫۰۵" in item for item in report["strengths"]))
+        self.assertEqual(report["volume_liquidity_ratio"],"2.00x")
+        self.assertIn("50,000.00",report["pool_depth"])
+
+    def test_telegram_failure_does_not_mark_alerted(self):
+        class FailedSession:
+            def post(self,*args,**kwargs): raise TimeoutError("network timeout")
+        engine=RadarEngine(self.db,session=FailedSession())
+        row=engine._candidate(self.pair(),"TEST"); engine._upsert(row)
+        with patch.dict(os.environ,{"INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN":"test-token","INDEPENDENT_RADAR_TELEGRAM_CHAT_ID":"test-chat"}):
+            result=engine._notify_if_due(row)
+        self.assertEqual(result["status"],"FAILED")
+        self.assertIsNone(engine.get_discoveries()[0]["alerted_at"])
+
+    def test_telegram_message_is_capped_at_4096_utf16_units(self):
+        class RecordingSession:
+            def __init__(self): self.messages=[]
+            def post(self,url,**kwargs):
+                self.messages.append(kwargs["json"]["text"])
+                return FakeResponse({"ok":True,"result":{"message_id":1}})
+        session=RecordingSession(); engine=RadarEngine(self.db,session=session)
+        row=engine._candidate(self.pair(),"TEST")
+        with patch.object(engine,"format_token_report_telegram",return_value="😀"*5000), patch.dict(os.environ,{"INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN":"test-token","INDEPENDENT_RADAR_TELEGRAM_CHAT_ID":"test-chat"}):
+            result=engine._notify_if_due(row)
+        self.assertLessEqual(len(session.messages[0].encode("utf-16-le"))//2,4096)
+        self.assertEqual(result["status"],"SENT")
+
     def test_scoring_detects_early_momentum_from_h1_volume_and_buy_ratio(self):
         pair=self.pair(liquidity=80000,volume=120000,change=20)
         pair["volume"]["h1"]=25000
