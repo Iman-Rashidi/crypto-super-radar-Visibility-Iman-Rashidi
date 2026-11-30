@@ -7,6 +7,7 @@ on:
       - feature/blofin-demo-learning-memory
       - fix/ch01-analysis-independent-readiness
       - staging/challenge1-integration-2026-11-16
+      - independent-radar/2026-11-30
       - feature/github-actions-demo-runner-2026-11-16
       - feature/unified-pattern-intelligence-v3
     paths-ignore:
