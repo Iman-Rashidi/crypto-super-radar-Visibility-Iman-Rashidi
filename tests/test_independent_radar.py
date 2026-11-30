@@ -155,7 +155,7 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertEqual(google_calls[0][1]["params"]["ceid"],"DE:en")
         self.assertGreaterEqual(news.last_fetch_diagnostics["fallback_feeds_ok"],1)
         self.assertEqual(news.last_fetch_diagnostics["freshness_window_hours"],24)
-        self.assertEqual(news.last_fetch_diagnostics["fallback_feeds_total"],6)
+        self.assertEqual(news.last_fetch_diagnostics["fallback_feeds_total"],12)
 
     def test_news_parser_supports_atom_feeds_and_iso_dates(self):
         atom = b"""<?xml version="1.0" encoding="utf-8"?>
@@ -207,6 +207,10 @@ class IndependentRadarTests(unittest.TestCase):
     def test_source_quality_distinguishes_official_from_media(self):
         self.assertGreater(source_quality("sec.gov"), source_quality("decrypt.co"))
         self.assertGreater(source_quality("decrypt.co"), source_quality("unknown.example"))
+
+    def test_news_clean_strips_html_markup(self):
+        from independent_radar.news_radar import _clean
+        self.assertEqual(_clean("<p>Market <b>shock</b></p>"), "Market shock")
 
     def test_news_category_marks_dump_risk(self):
         self.assertEqual(NewsRadar._category("Crypto liquidity drain and rug pull"),"RISK")

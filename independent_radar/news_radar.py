@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 import sqlite3
+from difflib import SequenceMatcher
 import xml.etree.ElementTree as ET
 from hashlib import sha1
 from datetime import datetime, timezone
