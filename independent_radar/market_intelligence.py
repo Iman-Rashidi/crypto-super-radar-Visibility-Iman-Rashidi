@@ -1,0 +1,294 @@
+"""Evidence-labelled multi-factor crypto market intelligence. Research-only; never places orders."""
+from __future__ import annotations
+
+import html
+import math
+import os
+from datetime import datetime, timedelta, timezone
+
+import requests
+
+BINANCE_SPOT = "https://api.binance.com"
+BINANCE_FUTURES = "https://fapi.binance.com"
+GECKO = "https://api.geckoterminal.com/api/v2"
+SOLANA_RPC = os.getenv("INDEPENDENT_RADAR_SOLANA_RPC", "https://api.mainnet-beta.solana.com")
+TIMEFRAMES = ("5m", "15m", "1h", "4h", "1d")
+GECKO_NETWORKS = {
+    "solana": "solana", "ethereum": "eth", "base": "base",
+    "bsc": "bsc", "arbitrum": "arbitrum", "polygon": "polygon_pos",
+    "optimism": "optimism", "avalanche": "avax",
+}
+SYMBOLS = {"BTC": "BTCUSDT", "ETH": "ETHUSDT", "SOL": "SOLUSDT",
+           "XRP": "XRPUSDT", "LINK": "LINKUSDT", "DOGE": "DOGEUSDT",
+           "BNB": "BNBUSDT"}
+
+
+def _num(value):
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _ema(values, period):
+    if len(values) < period:
+        return None
+    alpha = 2.0 / (period + 1.0)
+    result = sum(values[:period]) / period
+    for value in values[period:]:
+        result = value * alpha + result * (1.0 - alpha)
+    return result
+
+
+def _rsi(values, period=14):
+    if len(values) <= period:
+        return None
+    changes = [values[i] - values[i - 1] for i in range(1, len(values))]
+    gains = [max(change, 0.0) for change in changes[-period:]]
+    losses = [max(-change, 0.0) for change in changes[-period:]]
+    avg_gain, avg_loss = sum(gains) / period, sum(losses) / period
+    if avg_loss == 0:
+        return 100.0 if avg_gain else 50.0
+    return 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+
+
+def analyze_candles(candles):
+    """Candles are chronological dicts with open/high/low/close/volume."""
+    valid = [c for c in candles if all(_num(c.get(k)) is not None for k in ("open","high","low","close","volume"))]
+    if len(valid) < 30:
+        return {"status": "INSUFFICIENT_HISTORY", "candles": len(valid)}
+    closes = [float(c["close"]) for c in valid]
+    highs = [float(c["high"]) for c in valid]
+    lows = [float(c["low"]) for c in valid]
+    volumes = [float(c["volume"]) for c in valid]
+    last = closes[-1]
+    ema20, ema50 = _ema(closes, 20), _ema(closes, 50)
+    rsi = _rsi(closes)
+    macd_fast, macd_slow = _ema(closes, 12), _ema(closes, 26)
+    macd = macd_fast - macd_slow if macd_fast is not None and macd_slow is not None else None
+    true_ranges = []
+    for i in range(1, len(valid)):
+        true_ranges.append(max(highs[i] - lows[i], abs(highs[i] - closes[i-1]), abs(lows[i] - closes[i-1])))
+    atr = sum(true_ranges[-14:]) / 14 if len(true_ranges) >= 14 else None
+    base_volume = sum(volumes[-21:-1]) / 20 if len(volumes) >= 21 else None
+    volume_ratio = volumes[-1] / base_volume if base_volume and base_volume > 0 else None
+    returns = {}
+    for count, label in ((2, "1bar"), (4, "4bar"), (12, "12bar"), (24, "24bar")):
+        if len(closes) > count and closes[-count-1] > 0:
+            returns[label] = (last / closes[-count-1] - 1) * 100
+    trend = "BULLISH" if ema20 and ema50 and last > ema20 > ema50 else (
+        "BEARISH" if ema20 and ema50 and last < ema20 < ema50 else "MIXED")
+    momentum = "OVERBOUGHT" if rsi is not None and rsi >= 70 else (
+        "OVERSOLD" if rsi is not None and rsi <= 30 else "NEUTRAL")
+    recent_high, recent_low = max(highs[-20:]), min(lows[-20:])
+    return {
+        "status": "AVAILABLE", "candles": len(valid), "close": last,
+        "ema20": ema20, "ema50": ema50, "rsi14": rsi, "macd": macd,
+        "atr14": atr, "atr_pct": (atr / last * 100) if atr and last else None,
+        "volume_ratio": volume_ratio, "trend": trend, "momentum": momentum,
+        "recent_high_20": recent_high, "recent_low_20": recent_low,
+        "returns_pct": returns,
+    }
+
+
+class MarketIntelligence:
+    """Combines public candles, derivatives, sentiment and partial on-chain evidence."""
+
+    def __init__(self, session=None):
+        self.session = session or requests
+
+    def _get_json(self, url, params=None, headers=None, timeout=12):
+        response = self.session.get(url, params=params, headers=headers or {
+            "User-Agent": "IndependentRadar/2.0"}, timeout=timeout)
+        response.raise_for_status()
+        return response.json()
+
+    def _rpc(self, method, params):
+        response = self.session.post(SOLANA_RPC, json={
+            "jsonrpc": "2.0", "id": 1, "method": method, "params": params
+        }, timeout=15)
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("error"):
+            raise RuntimeError("SOLANA_RPC_ERROR")
+        return payload.get("result")
+
+    def _binance_candles(self, symbol, interval):
+        payload = self._get_json(BINANCE_SPOT + "/api/v3/klines",
+                                 {"symbol": symbol, "interval": interval, "limit": 100})
+        return [{"open": r[1], "high": r[2], "low": r[3], "close": r[4],
+                 "volume": r[5], "timestamp": r[0]} for r in payload]
+
+    def _gecko_candles(self, chain, pool, timeframe):
+        network = GECKO_NETWORKS.get(chain)
+        if not network or not pool:
+            return []
+        unit, aggregate = ("minute", 5) if timeframe == "5m" else (
+            ("minute", 15) if timeframe == "15m" else (
+            ("hour", 1) if timeframe == "1h" else (
+            ("hour", 4) if timeframe == "4h" else ("day", 1))))
+        url = f"{GECKO}/networks/{network}/pools/{pool}/ohlcv/{unit}"
+        payload = self._get_json(url, {"aggregate": aggregate, "limit": 100, "currency": "usd"})
+        rows = ((payload.get("data") or {}).get("attributes") or {}).get("ohlcv_list") or []
+        return [{"timestamp": r[0], "open": r[1], "high": r[2], "low": r[3],
+                 "close": r[4], "volume": r[5]} for r in reversed(rows)]
+
+    def _technical(self, row, symbol):
+        result, errors = {}, []
+        dex = bool(row and row.get("pair_address"))
+        for timeframe in TIMEFRAMES:
+            try:
+                candles = (self._gecko_candles(str(row.get("chain_id")), row.get("pair_address"), timeframe)
+                           if dex else self._binance_candles(symbol, timeframe))
+                result[timeframe] = analyze_candles(candles)
+            except Exception as exc:
+                result[timeframe] = {"status": "UNAVAILABLE", "reason": type(exc).__name__}
+                errors.append(f"{timeframe}:{type(exc).__name__}")
+        return result, errors
+
+    def _derivatives(self, symbol):
+        if not symbol:
+            return {"status": "NOT_APPLICABLE", "note": "این دارایی جفت دائمی بایننس ندارد یا نماد آن مشخص نیست."}
+        result, errors = {}, []
+        calls = {
+            "open_interest": ("/fapi/v1/openInterest", {"symbol": symbol}),
+            "funding": ("/fapi/v1/premiumIndex", {"symbol": symbol}),
+            "long_short": ("/futures/data/globalLongShortAccountRatio", {"symbol": symbol, "period": "1h", "limit": 1}),
+            "taker_flow": ("/futures/data/takerlongshortRatio", {"symbol": symbol, "period": "1h", "limit": 1}),
+        }
+        for key, (path, params) in calls.items():
+            try:
+                data = self._get_json(BINANCE_FUTURES + path, params)
+                result[key] = data[-1] if isinstance(data, list) and data else data
+            except Exception as exc:
+                result[key] = {"status": "UNAVAILABLE", "reason": type(exc).__name__}
+                errors.append(key)
+        try:
+            end = int(datetime.now(timezone.utc).timestamp() * 1000)
+            start = end - 24 * 60 * 60 * 1000
+            liquidations = self._get_json(BINANCE_FUTURES + "/fapi/v1/allForceOrders",
+                {"symbol": symbol, "startTime": start, "endTime": end, "limit": 1000})
+            buys = sum(_num(x.get("origQty")) or 0 for x in liquidations if x.get("side") == "BUY")
+            sells = sum(_num(x.get("origQty")) or 0 for x in liquidations if x.get("side") == "SELL")
+            result["liquidations_24h"] = {"status": "AVAILABLE", "events": len(liquidations),
+                "buy_side_qty": buys, "sell_side_qty": sells,
+                "note": "BUY/SELL سمت سفارش اجباری است؛ جهت پوزیشن لیکوییدشده باید با قرارداد و معنای endpoint تفسیر شود."}
+        except Exception as exc:
+            result["liquidations_24h"] = {"status": "UNAVAILABLE", "reason": type(exc).__name__}
+            errors.append("liquidations")
+        result["status"] = "PARTIAL" if errors else "AVAILABLE"
+        result["errors"] = errors
+        return result
+
+    def _solana_holders(self, mint):
+        if not mint:
+            return {"status": "NOT_APPLICABLE"}
+        try:
+            supply = self._rpc("getTokenSupply", [mint, {"commitment": "confirmed"}])
+            largest = self._rpc("getTokenLargestAccounts", [mint, {"commitment": "confirmed"}])
+            amount = _num(((supply or {}).get("value") or {}).get("uiAmount"))
+            accounts = ((largest or {}).get("value") or [])
+            top_amount = sum(_num(x.get("uiAmount")) or 0 for x in accounts[:10])
+            return {"status": "PARTIAL", "top_token_accounts_sampled": len(accounts[:10]),
+                    "top10_account_concentration_pct": (top_amount / amount * 100) if amount else None,
+                    "holder_count": None,
+                    "note": "تعداد کل هولدرها از RPC عمومی قابل تأیید نیست؛ حساب‌های توکن با کیف پول مالک یکی نیستند و این فقط نمونه ۱۰ حساب بزرگ است."}
+        except Exception as exc:
+            return {"status": "UNAVAILABLE", "reason": type(exc).__name__,
+                    "note": "داده هولدر/تمرکز از RPC عمومی دریافت نشد."}
+
+    def _fear_greed(self):
+        try:
+            payload = self._get_json("https://api.alternative.me/fng/", {"limit": 1})
+            item = (payload.get("data") or [])[0]
+            return {"status": "AVAILABLE", "value": int(item["value"]), "classification": item["value_classification"]}
+        except Exception as exc:
+            return {"status": "UNAVAILABLE", "reason": type(exc).__name__}
+
+    def analyze(self, row=None, symbol=None):
+        row = row or {}
+        ticker = str(symbol or row.get("token_symbol") or "").upper().replace("/", "")
+        cex_symbol = SYMBOLS.get(ticker) or (ticker if ticker.endswith("USDT") else None)
+        technical, errors = self._technical(row, cex_symbol) if row.get("pair_address") or cex_symbol else ({}, ["NO_MARKET_SYMBOL"])
+        derivatives = self._derivatives(cex_symbol) if cex_symbol else {
+            "status": "NOT_APPLICABLE", "note": "داده مشتقات برای این توکن از منبع پشتیبانی‌شده در دسترس نیست."}
+        holders = self._solana_holders(row.get("token_address")) if row.get("chain_id") == "solana" else {
+            "status": "UNAVAILABLE", "holder_count": None,
+            "note": "شمارش هولدر این شبکه در منبع رایگان متصل موجود نیست."}
+        sentiment = self._fear_greed()
+        trends = [v.get("trend") for v in technical.values() if v.get("status") == "AVAILABLE"]
+        bullish = trends.count("BULLISH")
+        bearish = trends.count("BEARISH")
+        divergence = "MIXED" if bullish and bearish else ("BULLISH" if bullish else ("BEARISH" if bearish else "UNKNOWN"))
+        whale = {"status": "UNAVAILABLE", "note":
+            "خرید/فروش کیف پول‌های نهنگ هنوز از منبع ایندکس‌شده قابل تأیید نیست؛ حجم خرید/فروش DEX معادل ردیابی آدرس کیف پول نیست."}
+        return {
+            "asset": ticker or row.get("token_symbol") or "UNKNOWN",
+            "chain": row.get("chain_id") or "CEX",
+            "contract": row.get("token_address") or "",
+            "snapshot_at": datetime.now(timezone.utc).isoformat(),
+            "technical": technical, "multi_timeframe_bias": divergence,
+            "derivatives": derivatives, "holders": holders, "whale": whale,
+            "market_psychology": sentiment, "errors": errors,
+            "research_only": True, "trade_authorization": "NO_TRADE",
+        }
+
+    @staticmethod
+    def format_persian(report):
+        lines = [
+            "📡 <b>INDEPENDENT RADAR | تحلیل چندعاملی بازار</b>",
+            f"دارایی: <b>{html.escape(str(report.get('asset')))}</b> · شبکه: {html.escape(str(report.get('chain')))}",
+            f"زمان Snapshot: {html.escape(str(report.get('snapshot_at')))}",
+            f"جهت چندتایم‌فریمی: <b>{html.escape(str(report.get('multi_timeframe_bias')))}</b>",
+            "", "📊 <b>تحلیل تکنیکال چندبازه‌ای</b>",
+        ]
+        for timeframe, data in report.get("technical", {}).items():
+            if data.get("status") != "AVAILABLE":
+                lines.append(f"{timeframe}: داده در دسترس نیست ({html.escape(str(data.get('reason') or data.get('status')))})")
+                continue
+            lines.append(
+                f"{timeframe}: روند {data.get('trend')} · RSI14 {data.get('rsi14', 0):.1f} · "
+                f"EMA20 {data.get('ema20', 0):.8g} · EMA50 {data.get('ema50', 0):.8g} · "
+                f"نسبت حجم {data.get('volume_ratio') if data.get('volume_ratio') is not None else 'ناموجود'}"
+            )
+        deriv = report.get("derivatives") or {}
+        lines += ["", "⚖️ <b>مشتقات و لیکوییدیشن</b>"]
+        if deriv.get("status") in ("AVAILABLE", "PARTIAL"):
+            oi = deriv.get("open_interest") or {}
+            fund = deriv.get("funding") or {}
+            liq = deriv.get("liquidations_24h") or {}
+            lines.append(f"Open Interest: {oi.get('openInterest', 'ناموجود')} · Funding: {fund.get('lastFundingRate', 'ناموجود')}")
+            lines.append(f"رویداد لیکوییدیشن ۲۴ساعته: {liq.get('events', 'ناموجود')} · وضعیت: {liq.get('status', 'ناموجود')}")
+        else:
+            lines.append("داده مشتقات/لیکوییدیشن معتبر موجود نیست.")
+        holders = report.get("holders") or {}
+        lines += ["", "👥 <b>هولدرها و تمرکز عرضه</b>",
+                  f"تعداد هولدرها: {holders.get('holder_count') if holders.get('holder_count') is not None else 'در منبع فعلی موجود نیست'}",
+                  f"تمرکز ۱۰ حساب بزرگ: {holders.get('top10_account_concentration_pct') if holders.get('top10_account_concentration_pct') is not None else 'نامشخص'}"]
+        whale = report.get("whale") or {}
+        lines += ["", "🐋 <b>رفتار نهنگ‌ها</b>", html.escape(whale.get("note", "داده موجود نیست"))]
+        mood = report.get("market_psychology") or {}
+        lines += ["", "🧠 <b>روان‌شناسی بازار</b>"]
+        lines.append(f"Fear & Greed: {mood.get('value', 'ناموجود')} · {mood.get('classification', mood.get('status'))}")
+        lines += ["", "⚠️ این گزارش پژوهشی است؛ داده ناقص سیگنال قطعی تولید نمی‌کند. وضعیت: <b>NO_TRADE</b>"]
+        return "\n".join(lines)
+
+    def send_telegram(self, report):
+        token = os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN", "").strip()
+        chat = os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID", "").strip()
+        if not token or not chat:
+            return {"status": "NOT_CONFIGURED"}
+        message = self.format_persian(report)
+        if len(message.encode("utf-16-le")) // 2 > 4096:
+            return {"status": "FAILED", "reason": "MESSAGE_TOO_LONG"}
+        try:
+            response = self.session.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id": chat, "text": message, "parse_mode": "HTML",
+                      "disable_web_page_preview": True}, timeout=15)
+            response.raise_for_status()
+            payload = response.json()
+            return {"status": "SENT", "message_id": (payload.get("result") or {}).get("message_id")} if payload.get("ok") else {"status": "FAILED", "reason": "TELEGRAM_API_REJECTED"}
+        except Exception as exc:
+            return {"status": "FAILED", "reason": type(exc).__name__}
