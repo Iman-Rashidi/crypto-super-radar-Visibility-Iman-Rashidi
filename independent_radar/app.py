@@ -1,11 +1,29 @@
 """Hugging Face Gradio dashboard for the independent, research-only radar."""
 from __future__ import annotations
-import html, json, os
+import html, json, os, threading, time
 from datetime import datetime, timezone
 import gradio as gr
 from independent_radar.engine import MARKET_IDS, RadarEngine
 
 ENGINE=RadarEngine()
+_SCANNER_STARTED=False
+_SCANNER_LOCK=threading.Lock()
+
+def _background_scan_loop():
+    while True:
+        try:
+            with _SCANNER_LOCK:
+                ENGINE.scan_latest()
+        except Exception:
+            pass
+        time.sleep(600)
+
+def start_background_scanner():
+    global _SCANNER_STARTED
+    if not _SCANNER_STARTED:
+        _SCANNER_STARTED=True
+        threading.Thread(target=_background_scan_loop,name="independent-radar-scan",daemon=True).start()
+
 CSS="""
 @import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap');
 :root{color-scheme:light}
@@ -151,6 +169,7 @@ def add_watch(chain,address):
         return f"افزودن ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
 
 def build_app():
+    start_background_scanner()
     with gr.Blocks(title="Independent Radar — Crypto Discovery",css=CSS,
         theme=gr.themes.Soft(primary_hue="blue",secondary_hue="slate",neutral_hue="slate")) as demo:
         status=gr.Markdown("آماده؛ موتور مستقل و بدون اتصال معاملاتی.")
@@ -168,9 +187,9 @@ def build_app():
         scan_btn.click(do_scan,outputs=[status,dashboard])
         refresh_btn.click(refresh_view,outputs=[status,dashboard])
         add_btn.click(add_watch,inputs=[chain,address],outputs=[status,dashboard])
-        demo.load(do_scan,outputs=[status,dashboard])
+        demo.load(refresh_view,outputs=[status,dashboard])
         timer=gr.Timer(600)
-        timer.tick(do_scan,outputs=[status,dashboard])
+        timer.tick(refresh_view,outputs=[status,dashboard])
     return demo
 
 if __name__=="__main__":
