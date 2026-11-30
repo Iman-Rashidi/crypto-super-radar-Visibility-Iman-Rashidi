@@ -29,6 +29,14 @@ In Hugging Face Space Settings → Variables and secrets, add:
 
 The app does not read `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, Turso credentials, or exchange credentials. Use a dedicated bot and destination for this system.
 
+## Signal validation
+
+The independent radar stores directional research hypotheses for `EARLY_SIGNAL`, `STRONG_SETUP`, and `POSSIBLE_DUMP` in its own SQLite validation tables. It records later public-price snapshots and evaluates direction at 1h, 4h, and 24h. Repeated same-status alerts for one token are deduplicated for 24 hours.
+
+This is forward snapshot validation, not a historical backtest and not simulated execution. It does not claim TP/SL hits, exchange fills, or realized PnL. The dashboard shows gross market movement translated into directional return and subtracts an explicit 1.00% round-trip cost assumption for sensitivity only; this is not a measured fee or slippage quote. Missing snapshots are marked as data gaps and excluded from win-rate calculations. Only validated horizons enter the accuracy and average-return statistics.
+
+Background discovery runs every 10 minutes while the Space process is alive. Complete 24-hour results therefore require at least 24 hours of observation after a signal, and gaps can occur if the process is stopped or market data is unavailable.
+
 ## Data retention
 
 SQLite is stored in the Space filesystem. On a free Space without persistent storage, local watchlist/discovery data may be lost after a rebuild or container replacement. Public data is fetched again during subsequent scans. A durable independent database can be added later without connecting to Render.
