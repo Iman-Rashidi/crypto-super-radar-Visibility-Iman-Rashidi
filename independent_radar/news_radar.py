@@ -14,7 +14,7 @@ from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
 
 import requests
-from independent_radar.market_analyst import analyze_news, fetch_market_reaction
+from independent_radar.market_analyst import OFFICIAL_DOMAINS, TRUSTED_MEDIA, analyze_news, fetch_market_reaction
 
 GOOGLE_NEWS = "https://news.google.com/rss/search"
 FALLBACK_FEEDS = (
@@ -43,7 +43,7 @@ QUERIES = (
     'tariffs geopolitical shock oil gold stock market',
     'Nasdaq S&P 500 DAX market moving financial news',
 )
-TRUSTED_DOMAINS = ("sec.gov", "blog.ethereum.org", "binance.com", "coinbase.com", "blog.kraken.com")
+TRUSTED_DOMAINS = OFFICIAL_DOMAINS
 MAX_AGE_HOURS = 24
 
 
@@ -177,7 +177,9 @@ class NewsRadar:
                 "url": url,
                 "source": source or domain or "RSS",
                 "source_domain": domain,
-                "source_tier": "OFFICIAL_SOURCE" if _is_trusted(domain) else "MEDIA_OR_UNVERIFIED",
+                "source_tier": ("OFFICIAL_SOURCE" if _is_trusted(domain) else
+                                ("TRUSTED_MEDIA" if any(domain == host or domain.endswith("." + host) for host in TRUSTED_MEDIA)
+                                 else "UNVERIFIED_SOURCE")),
                 "published_at": published,
                 "category": self._category(title),
                 "description": description,
