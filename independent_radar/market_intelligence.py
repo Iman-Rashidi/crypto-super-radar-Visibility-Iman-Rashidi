@@ -271,6 +271,16 @@ class MarketIntelligence:
         mood = report.get("market_psychology") or {}
         lines += ["", "🧠 <b>روان‌شناسی بازار</b>"]
         lines.append(f"Fear & Greed: {mood.get('value', 'ناموجود')} · {mood.get('classification', mood.get('status'))}")
+        news = report.get("related_news") or []
+        lines += ["", "📰 <b>اخبار مرتبط با دارایی</b>"]
+        if news:
+            for item in news[:5]:
+                title = item.get("title_fa") or item.get("title") or "عنوان ناموجود"
+                lines.append("• " + html.escape(str(title)) + " · " +
+                    html.escape(str(item.get("priority") or "اولویت نامشخص")) + " · " +
+                    html.escape(str(item.get("published_at") or "زمان ناموجود")))
+        else:
+            lines.append("در پایگاه خبر فعلی، خبر تازه و دارای برچسب مرتبط با این دارایی پیدا نشد؛ این به معنی نبود خبر در کل بازار نیست.")
         lines += ["", "⚠️ این گزارش پژوهشی است؛ داده ناقص سیگنال قطعی تولید نمی‌کند. وضعیت: <b>NO_TRADE</b>"]
         return "\n".join(lines)
 
