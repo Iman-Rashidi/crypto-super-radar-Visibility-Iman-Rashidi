@@ -1,39 +1,77 @@
+from datetime import datetime, timezone
 from pathlib import Path
 import unittest
+from unittest.mock import patch
+
+import app
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class HuggingFaceSpacePackagingTests(unittest.TestCase):
-    def test_dockerfile_uses_hugging_face_port_and_read_only_server(self):
-        dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("FROM python:3.12-slim", dockerfile)
-        self.assertIn("PORT=7860", dockerfile)
-        self.assertIn("HOST=0.0.0.0", dockerfile)
-        self.assertIn("EXPOSE 7860", dockerfile)
-        self.assertIn('["python", "-m", "crypto_super_radar.hf_dashboard_server"]', dockerfile)
+class FakeCursor:
+    def __init__(self, names, rows):
+        self.description = [(name,) for name in names]
+        self._rows = rows
 
-    def test_readme_has_valid_docker_space_front_matter(self):
+    def fetchall(self):
+        return self._rows
+
+
+class FakeConnection:
+    def __init__(self):
+        self.calls = []
+        self.closed = False
+
+    def execute(self, sql, parameters=()):
+        self.calls.append(sql)
+        if not sql.lstrip().lower().startswith("select"):
+            raise AssertionError("non-SELECT statement attempted")
+        if "sqlite_master" in sql:
+            return FakeCursor(["name"], [("cycle_runs",), ("demo_trades",), ("market_signals",), ("gem_hunter_watchlist",)])
+        if '"cycle_runs"' in sql:
+            return FakeCursor(["completed_at", "status"], [("2026-11-30T00:00:00+00:00", "success")])
+        if '"demo_trades"' in sql:
+            return FakeCursor(["status", "net_pnl", "groq_vetoed"], [("closed", 12.5, 0), ("closed", -2.0, 1)])
+        if '"market_signals"' in sql:
+            return FakeCursor(["symbol", "decision", "reason"], [("BTCUSDT", "NO_TRADE", "risk gate")])
+        if '"gem_hunter_watchlist"' in sql:
+            return FakeCursor(["symbol", "score", "status", "budget_eur"], [("TOKENX", 81, "WATCH", 100)])
+        return FakeCursor([], [])
+
+    def close(self):
+        self.closed = True
+
+
+class GradioReadOnlyDashboardTests(unittest.TestCase):
+    def test_readme_uses_gradio_sdk_without_docker_metadata(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        lines = readme.splitlines()
-        self.assertGreaterEqual(len(lines), 5)
-        self.assertEqual(lines[0], "---")
-        self.assertIn("sdk: docker", lines[1:5])
-        self.assertIn("app_port: 7860", lines[1:5])
-        self.assertEqual(lines[4], "---")
+        header = readme.split("---", 2)[1]
+        self.assertIn("sdk: gradio", header)
+        self.assertIn("app_file: app.py", header)
+        self.assertNotIn("sdk: docker", header)
+        self.assertNotIn("app_port:", header)
 
-    def test_server_forces_both_trade_switches_off_and_rejects_writes(self):
-        source = (ROOT / "crypto_super_radar" / "hf_dashboard_server.py").read_text(encoding="utf-8")
-        self.assertIn('os.environ["CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED"] = "false"', source)
-        self.assertIn('os.environ["BLOFIN_DEMO_TRADING_ENABLED"] = "false"', source)
-        self.assertIn("class ReadOnlyHandler(DashboardHandler)", source)
-        self.assertIn("def do_POST(self)", source)
-        self.assertIn("def do_PUT(self)", source)
-        self.assertIn("self._send(405", source)
-        self.assertIn('os.getenv("PORT", "7860")', source)
-        self.assertIn('ThreadingHTTPServer((host, port), ReadOnlyHandler)', source)
-        self.assertNotIn("_start_blofin_demo_autopilot()", source)
-        self.assertNotIn("_start_blofin_demo_position_manager()", source)
+    def test_mocked_turso_snapshot_is_read_only_and_renders_four_panels(self):
+        connection = FakeConnection()
+        panels = app.load_panels(lambda: connection)
+        self.assertEqual(len(panels), 4)
+        self.assertIn("آخرین زمان ثبت‌شده", panels[0])
+        self.assertIn("معاملات بسته‌شده", panels[1])
+        self.assertIn("BTC", panels[2])
+        self.assertIn("TOKENX", panels[3])
+        self.assertTrue(connection.closed)
+        self.assertTrue(all(query.lstrip().lower().startswith("select") for query in connection.calls))
+
+    def test_non_select_query_is_rejected(self):
+        with self.assertRaises(ValueError):
+            app._rows(FakeConnection(), "DELETE FROM demo_trades")
+
+    def test_no_database_values_are_invented_when_empty(self):
+        panels = app.render_panels({})
+        self.assertIn("نامشخص", panels[0])
+        self.assertIn("ناموجود", panels[1])
+        self.assertIn("پیدا نشد", panels[2])
+        self.assertIn("پیدا نشد", panels[3])
 
 
 if __name__ == "__main__":

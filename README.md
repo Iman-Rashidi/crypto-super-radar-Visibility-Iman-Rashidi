@@ -1,7 +1,11 @@
 ---
 title: CRYPTO SUPER RADAR — Read-Only Dashboard
-sdk: docker
-app_port: 7860
+emoji: 📡
+colorFrom: blue
+colorTo: purple
+sdk: gradio
+app_file: app.py
+pinned: false
 ---
 
 # CRYPTO SUPER RADAR

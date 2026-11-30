@@ -5,13 +5,11 @@ on:
     branches:
       - staging/challenge1-integration-2026-11-16
     paths:
-      - Dockerfile
+      - app.py
+      - hf-requirements.txt
       - README.md
-      - pyproject.toml
-      - requirements.txt
       - crypto_super_radar/**
       - tests/test_hf_space_deployment.py
-      - scripts/rebuild_source_archive.py
       - .github/workflows/deploy-hf-space.yml
   workflow_dispatch:
 
@@ -67,7 +65,7 @@ jobs:
           python-version: "3.12"
       - name: Install Hugging Face deployment client
         run: python -m pip install --disable-pip-version-check "huggingface_hub>=0.26"
-      - name: Set Space safety variables, sync available secrets, and upload source
+      - name: Configure safe Space and upload Gradio app
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
@@ -83,8 +81,6 @@ jobs:
 
           repo_id = "Iman121/crypto-super-radar-dashboard"
           api = HfApi(token=os.environ["HF_TOKEN"])
-
-          # These are Space Variables, not browser-visible application values.
           for key in (
               "CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED",
               "BLOFIN_DEMO_TRADING_ENABLED",
@@ -92,36 +88,43 @@ jobs:
               "BLOFIN_DEMO_SMOKE_TEST_ENABLED",
           ):
               api.add_space_variable(repo_id=repo_id, key=key, value="false")
-          api.add_space_variable(
-              repo_id=repo_id, key="BLOFIN_DEMO_AUTOPILOT_ROLE", value="READ_ONLY"
-          )
+          api.add_space_variable(repo_id=repo_id, key="BLOFIN_DEMO_AUTOPILOT_ROLE", value="READ_ONLY")
 
-          # Only non-empty GitHub Secrets are synchronized. Values are never printed.
           synced = []
           for key in ("TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN", "CSR_ADMIN_TOKEN"):
               value = os.environ.get(key, "")
               if value:
                   api.add_space_secret(repo_id=repo_id, key=key, value=value)
                   synced.append(key)
-          print("Space safety variables set to false; synchronized secret names: " + ", ".join(synced))
+          print("Safety variables enforced; synchronized secret names: " + ", ".join(synced))
+
+          # Remove the obsolete Docker entrypoint from the Space repository.
+          try:
+              api.delete_file(path_in_repo="Dockerfile", repo_id=repo_id, repo_type="space",
+                              commit_message="Switch Space runtime from Docker to Gradio")
+              print("Removed obsolete Space Dockerfile.")
+          except Exception as exc:
+              if "404" not in str(exc) and "not found" not in str(exc).lower():
+                  raise
 
           api.upload_folder(
               folder_path=".",
               repo_id=repo_id,
               repo_type="space",
-              allow_patterns=[
-                  "Dockerfile",
-                  "README.md",
-                  "pyproject.toml",
-                  "requirements.txt",
-                  "crypto_super_radar/**",
-              ],
+              allow_patterns=["README.md", "app.py", "crypto_super_radar/**"],
               ignore_patterns=["**/__pycache__/**", "**/*.pyc"],
-              commit_message="Deploy read-only dashboard from staging commit " + os.environ.get("GITHUB_SHA", "unknown"),
+              commit_message="Deploy free read-only Gradio dashboard " + os.environ.get("GITHUB_SHA", "unknown"),
           )
-          print("Hugging Face Space source upload completed.")
+          api.upload_file(
+              path_or_fileobj="hf-requirements.txt",
+              path_in_repo="requirements.txt",
+              repo_id=repo_id,
+              repo_type="space",
+              commit_message="Install Gradio Space-only dependencies",
+          )
+          print("Gradio source and HF-specific requirements uploaded.")
           PY
-      - name: Wait for Hugging Face build and verify live health endpoint
+      - name: Wait for Gradio Space and verify live page
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           SPACE_URL: https://iman121-crypto-super-radar-dashboard.hf.space
@@ -135,7 +138,7 @@ jobs:
 
           api = HfApi(token=os.environ["HF_TOKEN"])
           repo_id = "Iman121/crypto-super-radar-dashboard"
-          terminal_errors = {"BUILD_ERROR", "RUNTIME_ERROR"}
+          terminal_errors = {"CONFIG_ERROR", "BUILD_ERROR", "RUNTIME_ERROR"}
           for attempt in range(60):
               runtime = api.get_space_runtime(repo_id=repo_id)
               stage_value = getattr(runtime.stage, "value", str(runtime.stage))
@@ -144,26 +147,20 @@ jobs:
               if stage == "RUNNING":
                   break
               if stage in terminal_errors:
-                  raise SystemExit(f"Hugging Face Space entered {stage}; inspect the Space build/runtime logs.")
+                  raise SystemExit(f"Hugging Face Space entered {stage}; inspect the Space logs.")
               time.sleep(15)
           else:
               raise SystemExit("Timed out waiting for Hugging Face Space to reach RUNNING.")
           PY
           for attempt in $(seq 1 30); do
-            code="$(curl --silent --show-error --output /tmp/hf-health.json --write-out '%{http_code}' "$SPACE_URL/health" || true)"
-            if [[ "$code" == "200" ]] && python - <<'PY'
-          import json
-          with open("/tmp/hf-health.json", encoding="utf-8") as handle:
-              payload = json.load(handle)
-          assert payload.get("status") == "ok", payload
-          print("Hugging Face /health returned HTTP 200 and status=ok.")
-          PY
-            then
+            code="$(curl --silent --show-error --output /tmp/hf-page.html --write-out '%{http_code}' "$SPACE_URL/" || true)"
+            if [[ "$code" == "200" ]] && grep -Eqi 'gradio|CRYPTO SUPER RADAR' /tmp/hf-page.html; then
+              echo "Hugging Face Gradio page returned HTTP 200."
               exit 0
             fi
-            echo "Health probe attempt $attempt returned HTTP ${code:-unknown}; retrying."
+            echo "Page probe attempt $attempt returned HTTP ${code:-unknown}; retrying."
             sleep 10
           done
-          echo "Hugging Face Space did not return HTTP 200 with status=ok."
-          cat /tmp/hf-health.json 2>/dev/null || true
+          echo "Hugging Face Gradio page did not return HTTP 200."
+          cat /tmp/hf-page.html 2>/dev/null || true
           exit 1
