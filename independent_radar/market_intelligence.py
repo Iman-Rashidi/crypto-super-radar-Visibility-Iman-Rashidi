@@ -181,6 +181,49 @@ class MarketIntelligence:
         result["errors"] = errors
         return result
 
+    def _solana_wallet_activity(self, mint, accounts):
+        """Sample recent token-account activity for up to five largest accounts.
+        Balance changes are not labelled as buys/sells unless transaction evidence supports a swap.
+        """
+        wallets = []
+        for account in accounts[:5]:
+            token_account = account.get("address")
+            if not token_account:
+                continue
+            try:
+                info = self._rpc("getAccountInfo", [token_account, {"encoding": "jsonParsed", "commitment": "confirmed"}])
+                parsed = (((info or {}).get("value") or {}).get("data") or {}).get("parsed") or {}
+                owner = ((parsed.get("info") or {}).get("owner"))
+                if not owner:
+                    continue
+                signatures = self._rpc("getSignaturesForAddress", [token_account, {"limit": 3, "commitment": "confirmed"}]) or []
+                events = []
+                for signature in signatures[:3]:
+                    sig = signature.get("signature")
+                    if not sig:
+                        continue
+                    tx = self._rpc("getTransaction", [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}])
+                    if not tx:
+                        continue
+                    meta = tx.get("meta") or {}
+                    pre = sum(_num(x.get("uiTokenAmount", {}).get("uiAmount")) or 0
+                              for x in meta.get("preTokenBalances", []) if x.get("mint") == mint and x.get("owner") == owner)
+                    post = sum(_num(x.get("uiTokenAmount", {}).get("uiAmount")) or 0
+                               for x in meta.get("postTokenBalances", []) if x.get("mint") == mint and x.get("owner") == owner)
+                    delta = post - pre
+                    if abs(delta) < 1e-15:
+                        continue
+                    logs = " ".join(meta.get("logMessages") or [])
+                    swap_hint = "SWAP_INSTRUCTION_OBSERVED" if "Instruction: Swap" in logs or "swap" in logs.lower() else "TRANSFER_OR_OTHER"
+                    events.append({"signature": sig, "token_delta": delta,
+                        "direction": "INFLOW" if delta > 0 else "OUTFLOW",
+                        "interpretation": swap_hint})
+                wallets.append({"wallet": owner, "token_account": token_account,
+                    "token_balance": _num(account.get("uiAmount")), "recent_events": events})
+            except Exception:
+                continue
+        return wallets
+
     def _solana_holders(self, mint):
         if not mint:
             return {"status": "NOT_APPLICABLE"}
@@ -190,10 +233,13 @@ class MarketIntelligence:
             amount = _num(((supply or {}).get("value") or {}).get("uiAmount"))
             accounts = ((largest or {}).get("value") or [])
             top_amount = sum(_num(x.get("uiAmount")) or 0 for x in accounts[:10])
+            wallets = self._solana_wallet_activity(mint, accounts)
+            unique_wallets = len({item["wallet"] for item in wallets})
             return {"status": "PARTIAL", "top_token_accounts_sampled": len(accounts[:10]),
                     "top10_account_concentration_pct": (top_amount / amount * 100) if amount else None,
-                    "holder_count": None,
-                    "note": "تعداد کل هولدرها از RPC عمومی قابل تأیید نیست؛ حساب‌های توکن با کیف پول مالک یکی نیستند و این فقط نمونه ۱۰ حساب بزرگ است."}
+                    "sampled_unique_wallet_owners": unique_wallets,
+                    "wallet_activity": wallets, "holder_count": None,
+                    "note": "تعداد کل هولدرها از RPC عمومی قابل تأیید نیست؛ فقط مالکان نمونه ۵ حساب بزرگ و حداکثر ۳ تراکنش اخیر هر حساب بررسی شده‌اند. ورود/خروج توکن به‌تنهایی خرید/فروش قطعی نیست."}
         except Exception as exc:
             return {"status": "UNAVAILABLE", "reason": type(exc).__name__,
                     "note": "داده هولدر/تمرکز از RPC عمومی دریافت نشد."}
@@ -268,6 +314,13 @@ class MarketIntelligence:
                   f"تمرکز ۱۰ حساب بزرگ: {holders.get('top10_account_concentration_pct') if holders.get('top10_account_concentration_pct') is not None else 'نامشخص'}"]
         whale = report.get("whale") or {}
         lines += ["", "🐋 <b>رفتار نهنگ‌ها</b>", html.escape(whale.get("note", "داده موجود نیست"))]
+        for wallet in holders.get("wallet_activity", [])[:5]:
+            lines.append("کیف پول نمونه: <code>" + html.escape(str(wallet.get("wallet"))) + "</code> · موجودی توکن: " +
+                html.escape(str(wallet.get("token_balance"))) )
+            for event in wallet.get("recent_events", [])[:3]:
+                direction = "ورود" if event.get("direction") == "INFLOW" else "خروج"
+                lines.append(f"  • {direction} {event.get('token_delta'):.8g} توکن · {event.get('interpretation')} · " +
+                    "<a href='https://solscan.io/tx/" + html.escape(str(event.get("signature"))) + "'>تراکنش</a>")
         mood = report.get("market_psychology") or {}
         lines += ["", "🧠 <b>روان‌شناسی بازار</b>"]
         lines.append(f"Fear & Greed: {mood.get('value', 'ناموجود')} · {mood.get('classification', mood.get('status'))}")
