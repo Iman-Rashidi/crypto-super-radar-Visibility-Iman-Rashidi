@@ -72,6 +72,17 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn("-56.89%",telegram)
         self.assertIn("-42.10%",telegram)
 
+    def test_placeholder_token_metadata_is_not_presented_as_a_real_name(self):
+        engine=RadarEngine(self.db,session=FakeSession({}))
+        pair=self.pair()
+        pair["baseToken"]["name"]="coin + coin"
+        pair["baseToken"]["symbol"]="coin"
+        row=engine._candidate(pair,"TEST")
+        report=engine.build_token_report(row)
+        telegram=engine.format_token_report_telegram(row)
+        self.assertIn("نام ثبت‌نشده",report["title"])
+        self.assertNotIn("coin + coin",telegram)
+
     def test_report_marks_phase_unknown_and_has_no_fixed_invalidation(self):
         engine=RadarEngine(self.db,session=FakeSession({}))
         row=engine._candidate(self.pair(),"TEST")
