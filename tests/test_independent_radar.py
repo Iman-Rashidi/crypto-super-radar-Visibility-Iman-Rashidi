@@ -68,7 +68,7 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertEqual(report["price"],"$0.00001532")
         self.assertIn("$0.00001532",telegram)
         self.assertIn("$0.00001532",dashboard)
-        self.assertNotIn("قیمت فعلی: $0.00",telegram)
+        self.assertNotRegex(telegram, r"قیمت فعلی: \\$0\\.00(?:\\s|$)")
         self.assertIn("-56.89%",telegram)
         self.assertIn("-42.10%",telegram)
 
