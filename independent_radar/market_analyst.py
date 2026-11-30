@@ -124,12 +124,12 @@ def analyze_news(title, description="", source_domain="", corroborating_sources=
     # Map explicitly named listed issuers and unambiguous cashtags to their equity.
     # This supplements index-level exposure; it does not infer a stock from generic words.
     for company, ticker in COMPANY_TICKERS.items():
-        if re.search(r"\\b" + re.escape(company) + r"\\b", text):
+        if re.search(r"\b" + re.escape(company) + r"\b", text):
             assets.append(ticker)
     for ticker in MARKET_TICKERS:
         if ticker in {"BTC", "ETH", "SOL", "XRP"}:
             continue
-        if re.search(r"\\$" + re.escape(ticker) + r"\\b", text):
+        if re.search(r"\$" + re.escape(ticker) + r"\b", text):
             assets.append(ticker)
     assets = list(dict.fromkeys(asset for asset in assets if asset in MARKET_TICKERS))
 
