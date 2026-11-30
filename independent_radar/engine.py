@@ -35,31 +35,63 @@ def _age_hours(created_ms, now=None):
     return max(0.0,(now-created).total_seconds()/3600)
 
 def score_pair(pair):
-    """Explainable screening heuristic, not a contract audit or buy signal."""
+    """Explainable multi-window momentum screen; not a buy signal or contract audit."""
     liquidity=_number((pair.get("liquidity") or {}).get("usd")) or 0.0
-    volume=_number((pair.get("volume") or {}).get("h24")) or 0.0
-    change=_number((pair.get("priceChange") or {}).get("h24"))
+    volumes=pair.get("volume") or {}
+    changes=pair.get("priceChange") or {}
+    txns=pair.get("txns") or {}
+    volume24=_number(volumes.get("h24")) or 0.0
+    volume1h=_number(volumes.get("h1")) or 0.0
+    change24=_number(changes.get("h24"))
+    change1h=_number(changes.get("h1"))
+    h1=txns.get("h1") or {}
+    buys=_number(h1.get("buys")) or 0.0
+    sells=_number(h1.get("sells")) or 0.0
+    total=buys+sells
+    buy_ratio=buys/total if total else None
+    hourly_baseline=volume24/24 if volume24 else 0.0
+    volume_acceleration=volume1h/hourly_baseline if hourly_baseline else 0.0
     age=_age_hours(pair.get("pairCreatedAt"))
-    score=min(30,int(liquidity/5000))+min(25,int(volume/4000))
-    if age is not None: score += 20 if 2 <= age <= 2160 else (8 if age < 2 else 4)
-    if change is not None:
-        score += 15 if 0 <= change <= 40 else (10 if -15 <= change < 0 else (6 if change <= 100 else 1))
+    score=min(25,int(liquidity/6000))+min(20,int(volume24/5000))
+    if age is not None: score += 15 if 2 <= age <= 2160 else (5 if age < 2 else 3)
+    if change24 is not None:
+        score += 10 if 0 <= change24 <= 60 else (5 if -15 <= change24 < 0 else 1)
     if liquidity > 0:
-        ratio=volume/liquidity
-        score += 10 if 0.15 <= ratio <= 5 else (5 if ratio < 0.15 else 2)
-    if liquidity < 10000 or volume < 5000 or (change is not None and change > 150):
+        ratio=volume24/liquidity
+        score += 5 if 0.15 <= ratio <= 5 else 1
+    if volume_acceleration >= 2: score += 10
+    if buy_ratio is not None and buy_ratio >= .58: score += 10
+    score=max(0,min(100,score))
+    dump=(change1h is not None and change1h <= -15) or (
+        change24 is not None and change24 > 80 and change1h is not None and change1h < -5
+    ) or (liquidity < 5000 and sells > buys*2 and total >= 10)
+    strong=(liquidity >= 50000 and volume1h >= 15000 and volume_acceleration >= 2.5
+        and buy_ratio is not None and buy_ratio >= .62 and change1h is not None
+        and 2 <= change1h <= 20 and (change24 is None or change24 <= 80) and (age or 0) >= 1)
+    early=(liquidity >= 20000 and volume24 >= 15000 and volume1h >= 5000
+        and volume_acceleration >= 2 and buy_ratio is not None and buy_ratio >= .58
+        and change1h is not None and 1 <= change1h <= 25
+        and (change24 is None or -10 <= change24 <= 80) and (age or 0) >= .5)
+    if dump: status="POSSIBLE_DUMP"
+    elif strong: status="STRONG_SETUP"
+    elif early: status="EARLY_SIGNAL"
+    elif liquidity < 10000 or volume24 < 5000 or (change24 is not None and change24 > 150):
         status="HIGH_RISK"
-    elif age is None or age < .5:
-        status="NEW_UNVERIFIED"
-    elif liquidity >= 50000 and volume >= 25000 and score >= 55 and (change is None or change <= 100):
+    elif age is None or age < .5: status="NEW_UNVERIFIED"
+    elif liquidity >= 50000 and volume24 >= 25000 and score >= 55 and (change24 is None or change24 <= 100):
         status="QUALIFIED_RESEARCH"
     else: status="WATCH"
     flags=[name for name,cond in (
-        ("LOW_LIQUIDITY",liquidity<10000),("LOW_VOLUME",volume<5000),
-        ("EXTREME_24H_MOVE",change is not None and abs(change)>100),
+        ("LOW_LIQUIDITY",liquidity<10000),("LOW_VOLUME",volume24<5000),
+        ("EXTREME_24H_MOVE",change24 is not None and abs(change24)>100),
+        ("NEGATIVE_1H_REVERSAL",change1h is not None and change1h<=-10),
+        ("LOW_BUY_PRESSURE",buy_ratio is not None and buy_ratio<.45),
         ("VERY_NEW_OR_UNKNOWN_AGE",age is None or age<.5)) if cond]
-    return {"score":max(0,min(100,score)),"status":status,"risk_flags":flags,
-            "age_hours":round(age,2) if age is not None else None}
+    return {"score":score,"status":status,"risk_flags":flags,
+        "age_hours":round(age,2) if age is not None else None,
+        "volume_1h_usd":volume1h,"buy_ratio_1h":round(buy_ratio,3) if buy_ratio is not None else None,
+        "volume_acceleration_1h":round(volume_acceleration,2)}
+
 
 class RadarEngine:
     def __init__(self,db_path=None,session=None):
@@ -176,7 +208,7 @@ class RadarEngine:
         alerts=[]
         if send_alerts:
             for row in rows:
-                if row["status"]=="QUALIFIED_RESEARCH":
+                if row["status"] in {"QUALIFIED_RESEARCH","EARLY_SIGNAL","STRONG_SETUP","POSSIBLE_DUMP"}:
                     result=self._notify_if_due(row)
                     if result: alerts.append(result)
         return {"found":len(rows),"qualified":sum(r["status"]=="QUALIFIED_RESEARCH" for r in rows),
@@ -230,7 +262,7 @@ class RadarEngine:
     def get_discoveries(self,limit=80):
         with self.connect() as db:
             rows=db.execute("""SELECT * FROM discoveries ORDER BY CASE status
-                WHEN 'QUALIFIED_RESEARCH' THEN 0 WHEN 'WATCH' THEN 1 WHEN 'NEW_UNVERIFIED' THEN 2 ELSE 3 END,
+                WHEN 'STRONG_SETUP' THEN 0 WHEN 'EARLY_SIGNAL' THEN 1 WHEN 'POSSIBLE_DUMP' THEN 2 WHEN 'QUALIFIED_RESEARCH' THEN 3 WHEN 'WATCH' THEN 4 WHEN 'NEW_UNVERIFIED' THEN 5 ELSE 6 END,
                 score DESC,last_seen_at DESC LIMIT ?""",(max(1,min(limit,200)),)).fetchall()
             return [dict(r) for r in rows]
 
