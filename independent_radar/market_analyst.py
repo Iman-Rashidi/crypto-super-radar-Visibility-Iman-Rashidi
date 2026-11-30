@@ -29,7 +29,7 @@ RULES = (
     ("BANKRUPTCY", ("bankruptcy", "insolvency", "chapter 11", "liquidation", "default"), 80, "ورشکستگی، نکول یا بحران نقدینگی"),
     ("EARNINGS", ("earnings beat", "earnings miss", "quarterly results", "profit warning", "revenue guidance", "cuts guidance", "raises guidance"), 62, "گزارش درآمد یا راهنمای مالی شرکت"),
     ("M_AND_A", ("acquisition", "merger", "takeover", "buyout", "acquires"), 60, "ادغام، تملک یا خرید شرکت"),
-    ("GEOPOLITICS_TRADE", ("sanctions", "tariff", "trade war", "military escalation", "geopolitical", "war breaks out", "export ban"), 68, "ریسک ژئوپلیتیک، تحریم یا تجارت"),
+    ("GEOPOLITICS_TRADE", ("new sanctions", "sanctions imposed", "sanctions announced", "sanctions lifted", "tariff", "trade war", "military escalation", "geopolitical", "war breaks out", "export ban"), 68, "ریسک ژئوپلیتیک، تحریم یا تجارت"),
     ("ENERGY_SUPPLY", ("opec", "oil production cut", "oil supply", "crude inventory", "natural gas supply", "pipeline disruption"), 58, "شوک عرضه انرژی و کالا"),
     ("CRYPTO_ADOPTION", ("institutional adoption", "corporate bitcoin", "bitcoin reserve", "crypto partnership", "token listing", "exchange listing"), 48, "پذیرش نهادی یا رویداد پروژه/صرافی"),
 )

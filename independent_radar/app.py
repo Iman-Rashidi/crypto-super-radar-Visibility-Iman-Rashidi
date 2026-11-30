@@ -101,6 +101,21 @@ def dashboard_html(engine=ENGINE):
             f"<td><b>{esc(row.get('score'))}/100</b></td><td>{tag(row.get('status'))}<div class='muted'>{esc(flags)}</div></td>"
             f"<td><a href='{esc(row.get('pair_url'))}' target='_blank' rel='noopener'>نمودار</a></td></tr>")
     rows_html="".join(rows) or "<tr><td colspan='8'>هنوز کشفی ثبت نشده است؛ جست‌وجوی دستی یا اسکن خودکار را اجرا کن.</td></tr>"
+    news_rows = []
+    for item in engine.news.get_recent_analysis(15):
+        try: assets = ", ".join(json.loads(item.get("affected_assets_json") or "[]"))
+        except (TypeError, ValueError): assets = ""
+        priority = item.get("priority") or "PENDING"
+        badge_class = "bad" if priority in {"CRITICAL", "HIGH"} else ("warn" if priority == "MEDIUM" else "")
+        news_rows.append(
+            "<tr>" +
+            f"<td><b>{esc(item.get('title_fa') or item.get('event_type'))}</b><div class='muted'>{esc(item.get('source'))} · {esc(item.get('published_at'))}</div></td>" +
+            f"<td><span class='tag {badge_class}'>{esc(priority)}</span><div class='muted'>{esc(item.get('event_type'))}</div></td>" +
+            f"<td>{esc(item.get('direction'))}<div class='muted'>اثر {esc(item.get('impact_score'))}/100 · اطمینان {esc(item.get('confidence_score'))}/100</div></td>" +
+            f"<td>{esc(assets)}</td><td>{esc(item.get('analysis_fa'))}</td>" +
+            f"<td><a href='{esc(item.get('url'))}' target='_blank' rel='noopener'>منبع</a></td></tr>"
+        )
+    news_rows_html = "".join(news_rows) or "<tr><td colspan='6'>هنوز تحلیل خبری ثبت نشده است؛ اسکن خبر را اجرا کن.</td></tr>"
     watch_rows=[]
     for row in watchlist:
         watch_rows.append(f"<tr><td>{esc(row.get('token_name') or 'در انتظار داده')}</td>"
@@ -135,6 +150,8 @@ def dashboard_html(engine=ENGINE):
  <div class="section-title">نبض زنده بازارهای اصلی</div><div class="markets">{''.join(market_cards)}</div>
  <div class="section-title">کشف‌های جدید و رتبه‌بندی</div>
  <div class="table-wrap"><table><thead><tr><th>دارایی / شبکه</th><th>قیمت USD</th><th>نقدینگی</th><th>حجم ۲۴ساعته</th><th>تغییر ۲۴ساعت</th><th>امتیاز</th><th>وضعیت و ریسک</th><th>منبع</th></tr></thead><tbody>{rows_html}</tbody></table></div>
+ <div class="section-title">تحلیلگر اخبار اثرگذار بر کریپتو و بورس</div>
+ <div class="table-wrap"><table><thead><tr><th>رویداد و منبع</th><th>اولویت</th><th>جهت و امتیازها</th><th>دارایی‌های مرتبط</th><th>تحلیلگر</th><th>لینک</th></tr></thead><tbody>{news_rows_html}</tbody></table></div>
  <div class="section-title">واچ‌لیست شخصی</div><div class="table-wrap"><table><thead><tr><th>نام</th><th>نماد / قرارداد</th><th>شبکه</th><th>قیمت USD</th><th>وضعیت</th></tr></thead><tbody>{watch_html}</tbody></table></div>
  <div class="notice" style="margin-top:18px">این موتور فقط داده عمومی را غربال می‌کند. امتیاز، ممیزی امنیت قرارداد نیست و هیچ تضمینی برای رشد یا امکان فروش نمی‌دهد. هیچ کیف پول، API صرافی یا مسیر سفارش‌گذاری در این نسخه وجود ندارد.</div>
  <div class="muted" style="margin-top:10px">آخرین رندر داشبورد: {stamp} · منبع داده: DexScreener و CoinGecko · {esc(market_error)}</div>
@@ -178,13 +195,14 @@ def do_news_scan():
     try:
         result=ENGINE.news.scan_and_notify(send_alerts=True)
         sources=result.get("sources") or {}
-        status=("رادار خبر: {} مورد پیدا شد؛ {} خبر جدید؛ {} پیام تلگرام ارسال شد. "
-            "Google News: {}/{} جست‌وجو و {} خبر؛ RSS: {}/{} منبع و {} خبر؛ پنجره تازگی: {} ساعت."
+        status=("رادار خبر: {} رویداد یکتا؛ {} رویداد جدید؛ {} تحلیل انجام شد؛ "
+            "{} اولویت بالا/بحرانی؛ {} اولویت متوسط؛ {} پیام تلگرام ارسال شد. "
+            "Google News: {}/{} جست‌وجو؛ RSS: {}/{} منبع؛ تازگی: {} ساعت."
         ).format(
-            result["found"],result["new"],result["sent"],
+            result["found"],result["new"],len(result.get("analyzed",[])),
+            result.get("high_priority",0),result.get("medium_priority",0),result["sent"],
             sources.get("google_news_queries_ok",0),sources.get("google_news_queries_total",0),
-            sources.get("google_news_items",0),sources.get("fallback_feeds_ok",0),
-            sources.get("fallback_feeds_total",0),sources.get("fallback_items",0),
+            sources.get("fallback_feeds_ok",0),sources.get("fallback_feeds_total",0),
             sources.get("freshness_window_hours",24))
         if result["errors"]: status+=" خطاهای منابع/تلگرام: "+", ".join(result["errors"])
         return status,dashboard_html()

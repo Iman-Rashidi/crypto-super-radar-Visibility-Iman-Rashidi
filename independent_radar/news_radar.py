@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import html
 import os
+import re
 import sqlite3
 import xml.etree.ElementTree as ET
+from hashlib import sha1
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlparse
 
 import requests
+from independent_radar.market_analyst import analyze_news, fetch_market_reaction
 
 GOOGLE_NEWS = "https://news.google.com/rss/search"
 FALLBACK_FEEDS = (
@@ -19,6 +22,12 @@ FALLBACK_FEEDS = (
     ("Decrypt", "https://decrypt.co/feed"),
     ("CryptoSlate", "https://cryptoslate.com/feed/"),
     ("Ethereum Foundation", "https://blog.ethereum.org/en/feed.xml"),
+    ("Federal Reserve", "https://www.federalreserve.gov/feeds/press_all.xml"),
+    ("SEC", "https://www.sec.gov/news/pressreleases.rss"),
+    ("BLS", "https://www.bls.gov/feed/bls_latest.rss"),
+    ("BEA", "https://www.bea.gov/news/current-releases-rss-feed"),
+    ("ECB", "https://www.ecb.europa.eu/rss/press.html"),
+    ("CFTC", "https://www.cftc.gov/PressRoom/PressReleases/rss.xml"),
 )
 QUERIES = (
     '"Elon Musk" (Dogecoin OR crypto OR token)',
@@ -26,6 +35,11 @@ QUERIES = (
     'crypto exchange token listing announcement',
     'cryptocurrency (rug pull OR liquidity drain OR dump)',
     'crypto project official partnership token announcement',
+    'Federal Reserve FOMC interest rate decision inflation CPI PCE',
+    'US jobs report nonfarm payroll unemployment data markets',
+    'stock market earnings guidance merger acquisition major company',
+    'tariffs geopolitical shock oil gold stock market',
+    'Nasdaq S&P 500 DAX market moving financial news',
 )
 TRUSTED_DOMAINS = ("sec.gov", "blog.ethereum.org", "binance.com", "coinbase.com", "blog.kraken.com")
 MAX_AGE_HOURS = 24
@@ -36,7 +50,10 @@ def _utc():
 
 
 def _clean(value):
-    return " ".join(html.unescape(str(value or "")).split())
+    value = html.unescape(str(value or ""))
+    value = re.sub(r"<script[^>]*>.*?</script>|<style[^>]*>.*?</style>", " ", value, flags=re.I | re.S)
+    value = re.sub(r"<[^>]+>", " ", value)
+    return " ".join(value.split())
 
 
 def _domain(value):
@@ -59,7 +76,19 @@ class NewsRadar:
                 guid TEXT PRIMARY KEY, title TEXT NOT NULL, title_fa TEXT, summary_fa TEXT,
                 url TEXT NOT NULL, source TEXT, source_domain TEXT, source_tier TEXT NOT NULL,
                 published_at TEXT, category TEXT NOT NULL, first_seen_at TEXT NOT NULL,
-                alerted_at TEXT)""")
+                alerted_at TEXT, event_key TEXT, event_type TEXT, priority TEXT,
+                impact_score INTEGER, confidence_score INTEGER, direction TEXT,
+                affected_assets_json TEXT, analysis_fa TEXT, market_reaction_json TEXT)""")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(news_items)").fetchall()}
+            migrations = {
+                "event_key": "TEXT", "event_type": "TEXT", "priority": "TEXT",
+                "impact_score": "INTEGER", "confidence_score": "INTEGER", "direction": "TEXT",
+                "affected_assets_json": "TEXT", "analysis_fa": "TEXT", "market_reaction_json": "TEXT",
+            }
+            for name, kind in migrations.items():
+                if name not in columns:
+                    db.execute(f"ALTER TABLE news_items ADD COLUMN {name} {kind}")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_news_event_key ON news_items(event_key)")
 
     def _translate(self, text):
         text = _clean(text)[:1200]
@@ -194,6 +223,26 @@ class NewsRadar:
             return published.timestamp() if published else 0
 
         result = sorted(items.values(), key=sort_key, reverse=True)
+        # Merge near-identical stories across feeds so one event creates one alert.
+        deduped = []
+        for item in result:
+            tokens = set(re.findall(r"[a-z0-9]{3,}", item["title"].lower()))
+            duplicate = None
+            for existing in deduped:
+                other = set(re.findall(r"[a-z0-9]{3,}", existing["title"].lower()))
+                union = tokens | other
+                overlap = len(tokens & other) / len(union) if union else 0
+                ratio = SequenceMatcher(None, item["title"].lower(), existing["title"].lower()).ratio()
+                if overlap >= 0.72 or ratio >= 0.86:
+                    duplicate = existing
+                    break
+            if duplicate:
+                duplicate.setdefault("corroborating_sources", set()).add(item["source"])
+                duplicate["corroborating_sources"].add(duplicate["source"])
+            else:
+                item["corroborating_sources"] = {item["source"]}
+                deduped.append(item)
+        result = deduped
         self.last_fetch_diagnostics = {
             **source_stats,
             "google_news_queries_total": len(QUERIES),
@@ -204,50 +253,88 @@ class NewsRadar:
         }
         return result
 
-    def scan_and_notify(self, send_alerts=True, limit=5):
+    def scan_and_notify(self, send_alerts=True, limit=12):
         found = self.fetch()
-        new_items, sent = 0, 0
+        new_items, sent, analyzed = 0, 0, []
         diagnostics = getattr(self, "last_fetch_diagnostics", {})
         errors = list(diagnostics.get("errors", []))
         if not found:
             errors.append(
-                "RSS summary: Google News {}/5 queries, {} items; fallback feeds {}/2, {} items.".format(
-                    diagnostics.get("google_news_queries_ok", 0),
-                    diagnostics.get("google_news_items", 0),
-                    diagnostics.get("fallback_feeds_ok", 0),
+                "RSS summary: Google News {}/10 queries, {} items; fallback feeds {}/{}, {} items.".format(
+                    diagnostics.get("google_news_queries_ok", 0), diagnostics.get("google_news_items", 0),
+                    diagnostics.get("fallback_feeds_ok", 0), diagnostics.get("fallback_feeds_total", len(FALLBACK_FEEDS)),
                     diagnostics.get("fallback_items", 0),
                 )
             )
         token = os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN", "").strip()
         chat = os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID", "").strip()
-        for item in found[:max(1, min(limit, 60))]:
+        market_cache = {}
+        for item in found[:max(1, min(limit, 40))]:
+            corroborating = sorted(item.get("corroborating_sources") or {item["source"]})
+            analysis = analyze_news(item["title"], item.get("description", ""), item.get("source_domain", ""), corroborating)
+            event_key = sha1(re.sub(r"[^a-z0-9]+", " ", item["title"].lower()).strip().encode("utf-8")).hexdigest()
+            reactions = {}
+            for asset in analysis["affected_assets"][:4]:
+                if asset not in market_cache:
+                    market_cache[asset] = fetch_market_reaction(self.session, asset)
+                reactions[asset] = market_cache[asset]
+            available = {k: v for k, v in reactions.items() if v.get("status") == "AVAILABLE"}
+            if available:
+                analysis["market_confirmation"] = "OBSERVED_NOT_CAUSAL"
+                analysis["market_reaction_fa"] = "تغییر تقریبی یک‌ساعته: " + "، ".join(
+                    f"{k} {v['change_approx_1h_pct']:+.2f}%" for k, v in available.items()
+                ) + "؛ هم‌زمانی، رابطه علّی را ثابت نمی‌کند."
             with sqlite3.connect(self.db_path, timeout=20) as db:
-                exists = db.execute("SELECT alerted_at FROM news_items WHERE guid=?", (item["guid"],)).fetchone()
-                if exists and exists[0]:
-                    continue
-                if not exists:
+                prior_event = db.execute("SELECT alerted_at FROM news_items WHERE event_key=? AND event_key IS NOT NULL LIMIT 1", (event_key,)).fetchone()
+                exists = db.execute("SELECT guid FROM news_items WHERE guid=?", (item["guid"],)).fetchone()
+                if not exists and not prior_event:
                     new_items += 1
                 title_fa = self._translate(item["title"])
-                summary_fa = self._translate(item["description"][:700]) if item["description"] else "خلاصه مستقل در خوراک خبری موجود نیست."
+                summary_fa = self._translate(item["description"][:900]) if item["description"] else "خلاصه مستقل در خوراک خبری موجود نیست."
                 db.execute("""INSERT OR IGNORE INTO news_items(
                     guid,title,title_fa,summary_fa,url,source,source_domain,source_tier,
-                    published_at,category,first_seen_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                    published_at,category,first_seen_at,event_key,event_type,priority,
+                    impact_score,confidence_score,direction,affected_assets_json,analysis_fa,market_reaction_json)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (item["guid"], item["title"], title_fa, summary_fa, item["url"], item["source"],
-                     item["source_domain"], item["source_tier"], item["published_at"], item["category"], _utc()))
-            if not send_alerts or not token or not chat:
+                     item["source_domain"], item["source_tier"], item["published_at"], item["category"], _utc(),
+                     event_key, analysis["event_type"], analysis["priority"], analysis["impact_score"],
+                     analysis["confidence_score"], analysis["direction"], json.dumps(analysis["affected_assets"]),
+                     analysis["analysis_fa"], json.dumps(reactions)))
+                db.execute("""UPDATE news_items SET event_key=?,event_type=?,priority=?,impact_score=?,
+                    confidence_score=?,direction=?,affected_assets_json=?,analysis_fa=?,market_reaction_json=? WHERE guid=?""",
+                    (event_key, analysis["event_type"], analysis["priority"], analysis["impact_score"],
+                     analysis["confidence_score"], analysis["direction"], json.dumps(analysis["affected_assets"]),
+                     analysis["analysis_fa"], json.dumps(reactions), item["guid"]))
+            analyzed.append({
+                "title_fa": title_fa, "summary_fa": summary_fa, "source": item["source"],
+                "source_domain": item["source_domain"], "url": item["url"], "published_at": item["published_at"],
+                **analysis, "market_reactions": reactions, "corroborating_sources": corroborating,
+            })
+            if not send_alerts or not token or not chat or analysis["priority"] == "LOW":
+                continue
+            if prior_event and prior_event[0]:
                 continue
             try:
-                tier_fa = "منبع رسمیِ شناسایی‌شده؛ بازبینی لینک لازم است" if item["source_tier"] == "OFFICIAL_SOURCE" else "رسانه‌ای/تأییدنشده؛ تأیید رسمی نشده"
-                category_fa = {"RISK": "⚠️ ریسک/دامپ", "INFLUENCER_OR_TOKEN": "🔎 شخصیت اثرگذار/توکن", "MARKET_NEWS": "📰 خبر بازار"}.get(item["category"], "📰 خبر")
                 esc = lambda value: html.escape(str(value or "—"), quote=True)
+                assets = ", ".join(analysis["affected_assets"]) or "دارایی مشخصی شناسایی نشد"
                 message = (
-                    f"🇮🇷 <b>رادار اخبار کریپتو · {category_fa}</b>\n"
+                    f"🌍 <b>INDEPENDENT RADAR · تحلیلگر رویداد بازار</b>\n"
                     f"<b>{esc(title_fa)}</b>\n\n"
-                    f"خلاصه: {esc(summary_fa)}\n"
-                    f"منبع: {esc(item['source'])} · {tier_fa}\n"
-                    f"زمان انتشار: {esc(item['published_at'])}\n"
-                    f"لینک منبع: {esc(item['url'])}\n"
-                    "⚠️ خبر به‌تنهایی سیگنال خرید نیست. ادعای حمایت افراد مشهور باید از منبع رسمی تأیید شود. NO_TRADE."
+                    f"اولویت: <b>{analysis['priority']}</b> · نوع رویداد: {esc(analysis['event_label_fa'])}\n"
+                    f"بازار/دارایی‌های در معرض اثر: {esc(assets)}\n"
+                    f"جهت احتمالی: <b>{esc(analysis['direction'])}</b>\n"
+                    f"شدت اثر: <b>{analysis['impact_score']}/100</b> · اطمینان: <b>{analysis['confidence_score']}/100</b>\n"
+                    f"اعتبار منبع: {analysis['source_quality']}/100 · منابع هم‌پوشان: {esc(', '.join(corroborating[:5]))}\n\n"
+                    f"<b>تحلیل:</b> {esc(analysis['analysis_fa'])}\n"
+                    f"<b>سناریوی مثبت:</b> {esc(analysis['bull_case_fa'])}\n"
+                    f"<b>سناریوی منفی:</b> {esc(analysis['bear_case_fa'])}\n"
+                    f"<b>واکنش قیمت:</b> {esc(analysis['market_reaction_fa'])}\n"
+                    f"خلاصه خبر: {esc(summary_fa)}\n"
+                    f"منبع: {esc(item['source'])} · {esc(item['source_tier'])}\n"
+                    f"زمان: {esc(item['published_at'])}\n"
+                    f"<a href=\"{esc(item['url'])}\">متن منبع</a>\n"
+                    "نتیجه: تحلیل پژوهشی؛ بدون توصیه شخصی و بدون سفارش خودکار. NO_TRADE."
                 )
                 response = self.session.post(
                     f"https://api.telegram.org/bot{token}/sendMessage",
@@ -263,11 +350,21 @@ class NewsRadar:
                 sent += 1
             except Exception as exc:
                 errors.append("Telegram: " + type(exc).__name__)
-        diagnostics = getattr(self, "last_fetch_diagnostics", {})
         return {
-            "found": len(found), "new": new_items, "sent": sent,
+            "found": len(found), "new": new_items, "sent": sent, "analyzed": analyzed,
+            "high_priority": sum(x["priority"] in ("HIGH", "CRITICAL") for x in analyzed),
+            "medium_priority": sum(x["priority"] == "MEDIUM" for x in analyzed),
             "errors": errors[:8], "sources": diagnostics,
         }
+
+    def get_recent_analysis(self, limit=20):
+        with sqlite3.connect(self.db_path, timeout=20) as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute("""SELECT title_fa,summary_fa,source,url,published_at,event_type,
+                priority,impact_score,confidence_score,direction,affected_assets_json,analysis_fa,
+                market_reaction_json FROM news_items ORDER BY published_at DESC LIMIT ?""",
+                (max(1, min(limit, 50)),)).fetchall()
+        return [dict(row) for row in rows]
 
     def send_sample(self):
         token = os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN", "").strip()

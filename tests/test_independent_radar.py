@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 from independent_radar.engine import RadarEngine, score_pair
 from independent_radar.news_radar import NewsRadar
+from independent_radar.market_analyst import analyze_news, source_quality
 
 class FakeResponse:
     def __init__(self,payload,content=b""): self.payload=payload; self.content=content
@@ -180,6 +181,32 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertEqual(news.fetch(),[])
         self.assertTrue(news.last_fetch_diagnostics["errors"])
         self.assertEqual(news.last_fetch_diagnostics["unique_fresh_items"],0)
+
+    def test_market_analyst_detects_hawkish_fed_risk_off_event(self):
+        result = analyze_news("Federal Reserve signals higher interest rates for longer", source_domain="federalreserve.gov")
+        self.assertEqual(result["event_type"], "MONETARY_POLICY")
+        self.assertEqual(result["direction"], "RISK_OFF")
+        self.assertIn("BTC", result["affected_assets"])
+        self.assertGreaterEqual(result["confidence_score"], 75)
+
+    def test_market_analyst_detects_inflation_and_etf_flows(self):
+        inflation = analyze_news("US CPI inflation hotter than expected", source_domain="bls.gov")
+        self.assertEqual(inflation["event_type"], "INFLATION")
+        self.assertEqual(inflation["direction"], "RISK_OFF")
+        etf = analyze_news("Spot Bitcoin ETF records strong inflows", source_domain="coindesk.com")
+        self.assertEqual(etf["event_type"], "ETF_FLOWS")
+        self.assertEqual(etf["direction"], "POSITIVE")
+        self.assertIn("BTC", etf["affected_assets"])
+
+    def test_market_analyst_filters_non_market_crypto_crime_story(self):
+        result = analyze_news("RUSI warns governments about crypto crime and sanctions evaders", source_domain="decrypt.co")
+        self.assertEqual(result["event_type"], "GENERAL")
+        self.assertEqual(result["priority"], "LOW")
+        self.assertEqual(result["affected_assets"], [])
+
+    def test_source_quality_distinguishes_official_from_media(self):
+        self.assertGreater(source_quality("sec.gov"), source_quality("decrypt.co"))
+        self.assertGreater(source_quality("decrypt.co"), source_quality("unknown.example"))
 
     def test_news_category_marks_dump_risk(self):
         self.assertEqual(NewsRadar._category("Crypto liquidity drain and rug pull"),"RISK")
