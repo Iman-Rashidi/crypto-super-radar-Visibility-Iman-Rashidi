@@ -20,7 +20,7 @@ class HuggingFaceSpacePackagingTests(unittest.TestCase):
         self.assertEqual(lines[0], "---")
         self.assertIn("sdk: docker", lines[1:5])
         self.assertIn("app_port: 7860", lines[1:5])
-        self.assertEqual(lines[5], "---")
+        self.assertEqual(lines[4], "---")
 
     def test_server_forces_both_trade_switches_off_and_rejects_writes(self):
         source = (ROOT / "crypto_super_radar" / "hf_dashboard_server.py").read_text(encoding="utf-8")
