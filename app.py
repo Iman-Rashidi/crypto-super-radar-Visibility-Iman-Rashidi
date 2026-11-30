@@ -196,21 +196,33 @@ def _format_gems(snapshot):
         return "رکورد Gem Hunter در جداول قابل‌شناسایی پیدا نشد؛ بودجه ۱۰۰ یورو و شکار برتر از داده ساختگی نمایش داده نمی‌شود."
     lines = []
     budget = None
+    entries = []
     for table, row in candidates:
         budget = budget or _key(row, "budget_eur", "watchlist_budget_eur", "capital_eur", "budget")
         name = _key(row, "token_name", "token_symbol", "symbol", "token", "name", "project", "mint")
+        if name is None:
+            continue
         score = _key(row, "score", "risk_score", "opportunity_rank", "rank")
-        if score is None:
+        phase = _key(row, "phase", "qualification", "status", "classification", "price_status") or "UNKNOWN"
+        stamp = _key(row, "discovered_at", "created_at", "updated_at", "timestamp", "first_seen_at") or ""
+        change = _key(row, "price_change_pct", "change_pct", "change_24h", "price_change_24h")
+        if change is None:
             try:
-                initial, latest = float(row.get("initial_price_usd")), float(row.get("latest_price_usd"))
-                score = f"{(latest / initial - 1) * 100:.2f}% تغییر قیمت از زمان شناسایی" if initial else None
+                initial = float(_key(row, "initial_price_usd", "initial_price"))
+                latest = float(_key(row, "latest_price_usd", "current_price_usd", "price_usd"))
+                change = ((latest / initial) - 1) * 100 if initial else None
             except (TypeError, ValueError):
-                score = None
-        phase = _key(row, "phase", "qualification", "status", "classification", "price_status")
-        if name is not None:
-            lines.append(f"- **{_text(name)}** · امتیاز: {_text(score)} · وضعیت: {_text(phase)} · جدول: `{table}`")
+                change = None
+        try:
+            change_text = f"{float(str(change).replace('%', '').replace(',', '')):+.2f}%" if change is not None else "ناموجود"
+        except (TypeError, ValueError):
+            change_text = "ناموجود"
+        entries.append((str(stamp), name, change_text, score, phase, table))
+    entries.sort(key=lambda item: item[0], reverse=True)
+    for _, name, change_text, score, phase, table in entries:
+        lines.append(f"- **{_text(name)}** · تغییر قیمت: {change_text} · امتیاز: {_text(score)} · وضعیت: {_text(phase)} · جدول: `{table}`")
     budget_text = f"{_text(budget)} یورو (ثبت‌شده در DB)" if budget is not None else "۱۰۰ یورو (هدف نمایشی؛ مقدار تخصیص‌یافته از DB تأیید نشده)"
-    return f"بودجه واچ‌لیست: **{budget_text}**\n\n" + ("\n".join(lines[:20]) if lines else "نامزد دارای نام قابل‌نمایش ثبت نشده است.")
+    return f"بودجه واچ‌لیست: **{budget_text}**\n\n" + ("\n".join(lines[:50]) if lines else "نامزد دارای نام قابل‌نمایش ثبت نشده است.")
 
 
 def render_panels(snapshot, now=None):
@@ -294,16 +306,17 @@ def _render_dashboard(panels):
     active_rows, archived_rows = [], []
     budget_line = gems.splitlines()[0] if gems.splitlines() else ""
     for line in gems.splitlines()[1:]:
-        match = re.search(r"- \*\*(.*?)\*\* · امتیاز: (.*?) · وضعیت: (.*?) · جدول:", line)
+        match = re.search(r"- \\*\\*(.*?)\\*\\* · تغییر قیمت: (.*?) · امتیاز: (.*?) · وضعیت: (.*?) · جدول:", line)
         if not match:
             continue
-        name, score, state = match.groups()
-        row_html = '<tr><td><strong>' + safe(name) + '</strong></td><td><bdi dir="ltr">' + safe(score) + '</bdi></td><td>' + safe(state) + '</td></tr>'
+        name, change, score, state = match.groups()
+        price_tone = "green" if change.startswith("+") else ("red" if change.startswith("-") else "muted")
+        row_html = '<tr><td><strong>' + safe(name) + '</strong><small>امتیاز: ' + safe(score) + '</small></td><td><bdi dir="ltr" class="' + price_tone + '">' + safe(change) + '</bdi></td><td>' + safe(state) + '</td></tr>'
         if "ARCHIVED" in state.upper():
             archived_rows.append(row_html)
-        else:
+        elif any(flag in state.upper() for flag in ("ACTIVE", "NEW", "QUALIFIED", "WATCH")):
             active_rows.append(row_html)
-    table_head = '<table><thead><tr><th>نام دارایی</th><th>امتیاز / تغییر قیمت</th><th>وضعیت</th></tr></thead><tbody>'
+    table_head = '<table><thead><tr><th>نام دارایی</th><th>تغییر قیمت</th><th>وضعیت</th></tr></thead><tbody>'
     active_table = table_head + ''.join(active_rows[:50]) + '</tbody></table>' if active_rows else '<div class="empty">نامزد ACTIVE یا جدید ثبت نشده است.</div>'
     archived_table = table_head + ''.join(archived_rows[:100]) + '</tbody></table>' if archived_rows else '<div class="empty">مورد ARCHIVED ثبت نشده است.</div>'
     gem_table = '<div class="sub">' + safe(budget_line) + '</div>' + active_table + '<details style="margin-top:12px"><summary>موارد ARCHIVED (' + str(len(archived_rows)) + ')</summary>' + archived_table + '</details>'
@@ -331,10 +344,10 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 <div class="section">وضعیت چرخه و سلامت ربات</div><div class="grid"><div class="card"><span class="badge __CYCLE_TONE__">__CYCLE_LABEL__</span><p class="sub">وضعیت چرخه از رکورد دیتابیس</p></div><div class="card">__CYCLE__</div></div>
 <div class="section">کارنامه BloFin Demo · CHALLENGE_1_V2</div>
 <div class="stats">
-<div class="stat"><div class="label">معاملات بسته‌شده از هدف ۵۰</div><div class="value">__COUNT__</div><div class="progress"><div class="bar" style="width:__PROGRESS__%"></div></div></div>
-<div class="stat"><div class="label">Win Rate</div><div class="value">__WIN__</div></div>
-<div class="stat"><div class="label">Net PnL</div><div class="value __PNL_TONE__">__NET__</div></div>
-<div class="stat"><div class="label">Groq Vetoed</div><div class="value">__VETO__</div></div>
+<div class="stat"><div class="label">معاملات بسته‌شده از هدف ۵۰</div><div class="value" dir="ltr"><bdi>__COUNT__</bdi></div><div class="progress"><div class="bar" style="width:__PROGRESS__%"></div></div></div>
+<div class="stat"><div class="label">Win Rate</div><div class="value" dir="ltr"><bdi>__WIN__</bdi></div></div>
+<div class="stat"><div class="label">Net PnL</div><div class="value __PNL_TONE__" dir="ltr"><bdi>__NET__</bdi></div></div>
+<div class="stat"><div class="label">Groq Vetoed</div><div class="value" dir="ltr"><bdi>__VETO__</bdi></div></div>
 </div>
 <div class="section">تحلیل پنج بازار اصلی</div><div class="markets">__MARKETS__</div>
 <div class="section">Gem Hunter · واچ‌لیست پژوهشی ۱۰۰ یورویی</div><div class="card"><div class="sub">معیار پژوهشی؛ بدون خرید یا تخصیص سرمایه</div>__GEMS__</div>
@@ -362,7 +375,7 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 def build_app():
     import gradio as gr
 
-    css = "body,.gradio-container{background:#0b1120!important}.gradio-container{max-width:1440px!important;margin:auto!important}footer{display:none!important}"
+    css = "body,.gradio-container{background:#0b1120!important;direction:rtl!important;text-align:right!important}.gradio-container{max-width:1440px!important;margin:auto!important}footer{display:none!important}"
     with gr.Blocks(title="CRYPTO SUPER RADAR — داشبورد فقط‌خواندنی", css=css, theme=gr.themes.Base()) as demo:
         status = gr.Markdown("در حال دریافت داده از Turso…")
         dashboard = gr.HTML(value=_render_dashboard(render_panels({})), elem_id="csr-dashboard")
