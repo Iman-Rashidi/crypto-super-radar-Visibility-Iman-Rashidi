@@ -31,6 +31,18 @@ class IndependentRadarTests(unittest.TestCase):
             "priceChange":{"h1":1.2,"h24":change},"fdv":2500000,
             "pairCreatedAt":1764000000000}
 
+    def test_token_report_is_structured_persian_and_marks_unavailable_whales_and_security(self):
+        engine=RadarEngine(self.db,session=FakeSession({}))
+        row=engine._candidate(self.pair(), "TEST")
+        telegram=engine.format_token_report_telegram(row)
+        dashboard=engine.format_token_report_html(row)
+        for label in ("شناسنامه و اعداد کلیدی","جریان نهنگ‌ها","پامپ/دامپ","روانشناسی روایت","راهنمای کیف پول","NO_TRADE"):
+            self.assertIn(label,telegram)
+        self.assertIn("داده معتبر معاملات نهنگ در دسترس نیست",telegram)
+        self.assertIn("امنیت قرارداد ممیزی نشده",telegram)
+        self.assertIn("token-report",dashboard)
+        self.assertIn(row["token_address"],telegram)
+
     def test_scoring_detects_early_momentum_from_h1_volume_and_buy_ratio(self):
         pair=self.pair(liquidity=80000,volume=120000,change=20)
         pair["volume"]["h1"]=25000
