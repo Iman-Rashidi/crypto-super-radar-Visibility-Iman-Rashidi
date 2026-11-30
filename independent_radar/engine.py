@@ -216,6 +216,151 @@ class RadarEngine:
         return {"found":len(rows),"qualified":sum(r["status"]=="QUALIFIED_RESEARCH" for r in rows),
                 "alerts":alerts,"errors":errors[:8],"items":rows}
 
+    @staticmethod
+    def build_token_report(row):
+        """Build one evidence-labelled Persian research report for dashboard and Telegram."""
+        try:
+            raw=json.loads(row.get("raw_json") or "{}")
+        except (TypeError, ValueError):
+            raw={}
+        base=raw.get("baseToken") or {}
+        quote_token=raw.get("quoteToken") or {}
+        price=_number(row.get("price_usd"))
+        liquidity=_number(row.get("liquidity_usd"))
+        volume24=_number(row.get("volume_24h_usd"))
+        fdv=_number(row.get("fdv_usd"))
+        txns=(raw.get("txns") or {}).get("h1") or {}
+        buys=_number(txns.get("buys"))
+        sells=_number(txns.get("sells"))
+        total=(buys or 0)+(sells or 0)
+        buy_ratio=(buys/total*100) if total else None
+        age=_number(row.get("age_hours"))
+        change1=_number(row.get("change_1h_pct"))
+        change24=_number(row.get("change_24h_pct"))
+        symbol=str(row.get("token_symbol") or "?")
+        name=str(row.get("token_name") or "نامشخص")
+        chain=str(row.get("chain_id") or "نامشخص").lower()
+        address=str(row.get("token_address") or "")
+        fmt=lambda n, d=6: ("—" if n is None else f"{n:,.{d}f}")
+        usd=lambda n: ("داده موجود نیست" if n is None else f"${n:,.2f}")
+        buy_amount=(f"حدود {100/price:,.0f} توکن" if price and price>0 else "قابل محاسبه نیست؛ قیمت معتبر موجود نیست")
+        price_text=usd(price)
+        volume_text=usd(volume24)
+        liquidity_text=usd(liquidity)
+        if buys is None or sells is None or total==0:
+            whale_text="داده معتبر معاملات نهنگ در دسترس نیست؛ DexScreener اندازه کیف پول معامله‌گر را مشخص نمی‌کند."
+            flow_text="خرید/فروش یک‌ساعته: داده کافی موجود نیست · نسبت خرید به فروش: نامشخص"
+        else:
+            whale_text="داده نهنگ در دسترس نیست؛ تعداد معاملات خرید/فروش معادل شناسایی نهنگ نیست."
+            flow_text=f"تعداد معاملات خرید/فروش یک‌ساعته: {int(buys)}/{int(sells)} · سهم خرید: {buy_ratio:.1f}%"
+        if age is None:
+            age_text="سن استخر از داده موجود قابل تعیین نیست."
+        else:
+            age_text=f"از ایجاد استخر تا بررسی: حدود {age:.2f} ساعت."
+        if change1 is not None and change1>0:
+            phase="فاز ۲: حرکت مثبت یک‌ساعته (طبقه‌بندی تقریبی)"
+        elif change1 is not None and change1<0:
+            phase="فاز اصلاح/نزولی یک‌ساعته؛ ورود به موج صعودی تأیید نشده"
+        else:
+            phase="فاز موج نامشخص؛ داده تغییر یک‌ساعته کافی نیست"
+        invalidation=(price*0.82 if price is not None else None)
+        invalidation_text=(f"${invalidation:.10g} · سطح هشدار محاسباتی ۱۸٪ پایین‌تر از قیمت فعلی؛ حمایت تکنیکال یا حدضرر معتبر نیست."
+                           if invalidation is not None else "قابل محاسبه نیست؛ قیمت معتبر موجود نیست.")
+        score=int(row.get("score") or 0)
+        status=str(row.get("status") or "UNKNOWN")
+        category="دسته‌بندی روایی از نام/نماد/DEX به‌تنهایی قابل تأیید نیست."
+        strengths=[]
+        if price is not None and price<0.05: strengths.append("قیمت اسمی کمتر از ۰٫۰۵ دلار است؛ این موضوع به‌تنهایی مزیت سرمایه‌گذاری نیست.")
+        if liquidity is not None and liquidity>=25000: strengths.append("نقدینگی گزارش‌شده حداقل ۲۵٬۰۰۰ دلار است.")
+        if volume24 is not None and volume24>=100000: strengths.append("حجم ۲۴ساعته گزارش‌شده بیش از ۱۰۰٬۰۰۰ دلار است.")
+        if not strengths: strengths.append("مزیت کمی با آستانه‌های پایه فعلی تأیید نشد.")
+        risks=[]
+        if liquidity is None or liquidity<10000: risks.append("نقدینگی پایین یا ناموجود است؛ ریسک لغزش و خروج بالا است.")
+        if volume24 is None or volume24<5000: risks.append("حجم ۲۴ساعته پایین یا ناموجود است.")
+        if change1 is not None and change1<=-10: risks.append("بازگشت منفی یک‌ساعته مشاهده شده است.")
+        risks.extend(["وضعیت Honeypot، امکان فروش و مالیات فروش با داده فعلی تأیید نشده است.",
+                      "امنیت قرارداد ممیزی نشده؛ وضعیت UNKNOWN را سالم تلقی نکن.",
+                      "جریان نهنگ‌ها و مالکیت کیف پول‌های بزرگ مستقلاً قابل راستی‌آزمایی نیست."])
+        if fdv and price:
+            growth=f"FDV گزارش‌شده {usd(fdv)} است؛ سناریوهای صرفاً حسابی ۲x و ۵x به‌ترتیب قیمت تقریبی ${price*2:.10g} و ${price*5:.10g} هستند؛ پیش‌بینی یا احتمال تحقق نیست."
+        else:
+            growth="FDV/ارزش بازار معتبر در Snapshot موجود نیست؛ سناریوی ۲x تا ۵x محاسبه نمی‌شود و عددی حدس زده نخواهد شد."
+        dex=str(row.get("pair_url") or raw.get("url") or "")
+        if chain=="solana":
+            swap="https://jup.ag/swap/SOL-"+address if address else "https://jup.ag/"
+            wallet="در Phantom یا Trust Wallet شبکه Solana را انتخاب کن؛ قرارداد را دستی تطبیق بده. لینک Swap صرفاً مسیر عمومی است و نباید جای بررسی قرارداد را بگیرد."
+        else:
+            swap=dex or "لینک بازار در دسترس نیست"
+            wallet=f"در کیف پول سازگار با شبکه {chain}، شبکه و آدرس قرارداد را دستی تطبیق بده؛ از لینک ناشناس استفاده نکن."
+        return {
+            "title":f"🐋 INDEPENDENT RADAR · گزارش پژوهشی توکن | {name} ({symbol})",
+            "status":status,"score":score,"chain":chain,"address":address,
+            "price":price_text,"buy_amount":buy_amount,"liquidity":liquidity_text,
+            "volume24":volume_text,"flow":flow_text,"whale":whale_text,
+            "phase":phase,"age":age_text,"invalidation":invalidation_text,
+            "category":category,"strengths":strengths,"risks":risks,
+            "growth":growth,"wallet":wallet,"swap":swap,"dex":dex,
+            "change1":("—" if change1 is None else f"{change1:+.2f}%"),
+            "change24":("—" if change24 is None else f"{change24:+.2f}%"),
+            "status_fa":{"STRONG_SETUP":"شتاب قوی؛ نیازمند بررسی","EARLY_SIGNAL":"فرصت زودهنگام نیازمند بررسی",
+                "QUALIFIED_RESEARCH":"واجد شرایط پژوهشی","POSSIBLE_DUMP":"هشدار احتمال تخلیه",
+                "HIGH_RISK":"ریسک بالا","NEW_UNVERIFIED":"جدید و تأییدنشده","WATCH":"فقط پایش"}.get(status,status),
+            "source":"DexScreener"
+        }
+
+    @classmethod
+    def format_token_report_telegram(cls,row):
+        r=cls.build_token_report(row)
+        e=lambda x: html.escape(str(x if x is not None else "—"),quote=True)
+        strengths="\n".join("• "+e(x) for x in r["strengths"])
+        risks="\n".join("• "+e(x) for x in r["risks"])
+        return (
+            f"🐋 <b>CRYPTO SUPER RADAR · رادار شکار فرصت‌ها</b>\n"
+            f"🟠 <b>{e(r['status_fa'])}</b>\n\n"
+            f"🧾 <b>بخش ۱ | شناسنامه و اعداد کلیدی</b>\n"
+            f"نام و نماد ارز: <b>{e(r['title'].split('|')[-1].strip())}</b>\n"
+            f"بلاک‌چین / شبکه: {e(r['chain'])}\nقیمت فعلی: {e(r['price'])}\n"
+            f"مقدار قابل خرید با ۱۰۰ دلار: {e(r['buy_amount'])} (تخمینی؛ بدون کارمزد و لغزش)\n"
+            f"نقدینگی استخر: {e(r['liquidity'])} · حجم ۲۴ساعته: {e(r['volume24'])}\n"
+            f"تغییر قیمت: یک‌ساعته {e(r['change1'])} · ۲۴ساعته {e(r['change24'])}\n"
+            f"آدرس قرارداد: <code>{e(r['address'])}</code>\n\n"
+            f"🐋 <b>جریان نهنگ‌ها در یک ساعت اخیر</b>\n{e(r['whale'])}\n{e(r['flow'])}\n\n"
+            f"🚀 <b>بخش پامپ/دامپ و خط قرمز ریسک</b>\n"
+            f"دسته‌بندی: {e(r['category'])}\nفاز موج: {e(r['phase'])}\n{e(r['age'])}\n"
+            f"سطح ابطال/هشدار ریسک: {e(r['invalidation'])}\n"
+            f"امتیاز غربال پژوهشی: {r['score']}/100 · وضعیت: {e(r['status_fa'])}\n\n"
+            f"🧠 <b>روانشناسی روایت و جریان بازار</b>\n"
+            f"روایت اجتماعی مستقلاً راستی‌آزمایی نشده است؛ نسبت معاملات به‌تنهایی احساسات بازار یا فعالیت نهنگ‌ها را ثابت نمی‌کند.\n"
+            f"نقاط قوت:\n{strengths}\nنقاط ضعف و هشدارها:\n{risks}\n"
+            f"سناریوی رشد و افق پیگیری (پژوهشی): {e(r['growth'])}\n\n"
+            f"🛡️ <b>بخش ۳ | راهنمای امن استفاده از کیف پول</b>\n"
+            f"{e(r['wallet'])}\nبازکردن بازار/Swap: {e(r['swap'])}\n"
+            f"نمودار و جفت‌ارز: {e(r['dex'])}\n"
+            f"⚠️ آدرس قرارداد و شبکه را پیش از هر Swap دوباره بررسی کن؛ Seed Phrase یا کلید خصوصی را هرگز وارد نکن.\n\n"
+            f"📡 <b>بخش ۴ | داشبورد زنده</b>\n"
+            f"گزارش کامل در داشبورد Independent Radar: https://iman121-crypto-super-radar-dashboard.hf.space\n"
+            f"وضعیت سیستم: پژوهشی · سیگنال پژوهشی، بدون توصیه خرید و بدون سفارش خودکار. NO_TRADE"
+        )
+
+    @classmethod
+    def format_token_report_html(cls,row):
+        r=cls.build_token_report(row)
+        e=lambda x: html.escape(str(x if x is not None else "—"),quote=True)
+        list_html=lambda values: "".join("<li>"+e(v)+"</li>" for v in values)
+        return (f"<article class='token-report' dir='rtl'><h3>{e(r['title'])}</h3>"
+            f"<p><b>🟠 {e(r['status_fa'])}</b> · امتیاز پژوهشی {r['score']}/100</p>"
+            f"<h4>🧾 بخش ۱ | شناسنامه و اعداد کلیدی</h4>"
+            f"<p>شبکه: {e(r['chain'])} · قیمت: {e(r['price'])}<br>مقدار تقریبی با ۱۰۰ دلار: {e(r['buy_amount'])}<br>"
+            f"نقدینگی: {e(r['liquidity'])} · حجم ۲۴ساعته: {e(r['volume24'])}<br>"
+            f"تغییر یک‌ساعته: {e(r['change1'])} · ۲۴ساعته: {e(r['change24'])}<br>"
+            f"قرارداد: <code dir='ltr'>{e(r['address'])}</code></p>"
+            f"<h4>🐋 جریان نهنگ‌ها</h4><p>{e(r['whale'])}<br>{e(r['flow'])}</p>"
+            f"<h4>🚀 پامپ/دامپ و ریسک</h4><p>{e(r['category'])}<br>{e(r['phase'])}<br>{e(r['age'])}<br>{e(r['invalidation'])}</p>"
+            f"<h4>🧠 روایت و تحلیل</h4><ul>{list_html(r['strengths'])}{list_html(r['risks'])}</ul><p>{e(r['growth'])}</p>"
+            f"<h4>🛡️ راهنمای کیف پول</h4><p>{e(r['wallet'])}<br><a href='{e(r['swap'])}' target='_blank' rel='noopener'>بازکردن بازار / Swap</a><br>"
+            f"<a href='{e(r['dex'])}' target='_blank' rel='noopener'>نمودار DexScreener</a></p>"
+            f"<h4>📡 بخش ۴ | داشبورد زنده</h4><p>پژوهشی · NO_TRADE · بدون سفارش‌گذاری</p></article>")
+
     def _notify_if_due(self,row):
         token=os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN","").strip()
         chat=os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID","").strip()
@@ -230,14 +375,7 @@ class RadarEngine:
                     cooldown_hours=1 if row.get("status")=="POSSIBLE_DUMP" else ALERT_COOLDOWN_HOURS
                     if (now-datetime.fromisoformat(last)).total_seconds()<cooldown_hours*3600: return None
                 except ValueError: pass
-        safe=lambda value: html.escape(str(value if value is not None else "—"),quote=True)
-        message=("📡 <b>INDEPENDENT RADAR · کشف پژوهشی جدید</b>\n"
-            f"نام: <b>{safe(row['token_name'])}</b> ({safe(row['token_symbol'])})\nشبکه: <code>{safe(row['chain_id'])}</code>\n"
-            f"امتیاز: <b>{row['score']}/100</b> · وضعیت: <b>{safe(row['status'])}</b>\n"
-            f"نقدینگی USD: {row['liquidity_usd'] or 0:,.0f} · حجم ۲۴ساعته USD: {row['volume_24h_usd'] or 0:,.0f}\n"
-            f"تغییر ۲۴ساعت: {row['change_24h_pct'] if row['change_24h_pct'] is not None else 'ناموجود'}%\n"
-            f"قرارداد: <code>{safe(row['token_address'])}</code>\nنمودار: {safe(row['pair_url'])}\n"
-            "امتیاز صرفاً فیلتر پژوهشی است؛ ممیزی قرارداد یا توصیه خرید نیست. NO_TRADE.")
+        message=self.format_token_report_telegram(row)
         response=self.session.post(f"https://api.telegram.org/bot{token}/sendMessage",
             json={"chat_id":chat,"text":message,"parse_mode":"HTML","disable_web_page_preview":True},timeout=15)
         response.raise_for_status(); payload=response.json()
