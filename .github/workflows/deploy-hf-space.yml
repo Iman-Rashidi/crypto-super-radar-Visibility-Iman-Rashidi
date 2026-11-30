@@ -144,11 +144,26 @@ jobs:
               runtime = api.get_space_runtime(repo_id=repo_id)
               stage_value = getattr(runtime.stage, "value", str(runtime.stage))
               stage = stage_value.upper().split(".")[-1]
-              print(f"Hugging Face Space runtime stage: {stage}")
+              hardware = getattr(runtime, "hardware", None)
+              requested_hardware = getattr(runtime, "requested_hardware", None)
+              print(f"Hugging Face Space runtime stage: {stage}; hardware={hardware}; requested_hardware={requested_hardware}")
               if stage == "RUNNING":
                   break
               if stage in terminal_errors:
-                  raise SystemExit(f"Hugging Face Space entered {stage}; inspect the Space logs.")
+                  print(f"Space entered {stage}; collecting Hugging Face container build logs.")
+                  try:
+                      from itertools import islice
+                      from huggingface_hub import fetch_space_logs
+                      lines = list(islice(fetch_space_logs(repo_id=repo_id, build=True, token=os.environ["HF_TOKEN"]), 500))
+                      for line in lines:
+                          safe_line = str(line).replace(os.environ["HF_TOKEN"], "[REDACTED]")
+                          print(safe_line, end="" if safe_line.endswith("\\n") else "\\n")
+                      if not lines:
+                          print("Hugging Face returned no buffered build-log lines.")
+                  except Exception as log_exc:
+                      print(f"Could not retrieve build logs through HfApi: {type(log_exc).__name__}: {log_exc}")
+                      print(f"Container logs URL: https://huggingface.co/spaces/{repo_id}/logs/container")
+                  raise SystemExit(f"Hugging Face Space entered {stage}; build logs were emitted above.")
               time.sleep(15)
           else:
               raise SystemExit("Timed out waiting for Hugging Face Space to reach RUNNING.")
