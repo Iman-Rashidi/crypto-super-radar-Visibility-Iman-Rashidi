@@ -4,6 +4,7 @@ import html
 import os
 import sqlite3
 import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -89,6 +90,15 @@ class NewsRadar:
                     description = _clean(node.findtext("description"))
                     if not title or not url or not guid:
                         continue
+                    if published:
+                        try:
+                            published_dt=parsedate_to_datetime(published)
+                            if published_dt.tzinfo is None:
+                                published_dt=published_dt.replace(tzinfo=timezone.utc)
+                            if (datetime.now(timezone.utc)-published_dt.astimezone(timezone.utc)).total_seconds()>72*3600:
+                                continue
+                        except (TypeError,ValueError,OverflowError):
+                            pass
                     tier = "OFFICIAL_SOURCE" if any(host in domain.lower() for host in TRUSTED_DOMAINS) else "MEDIA_OR_UNVERIFIED"
                     items[guid] = {
                         "guid":guid,"title":title,"url":url,"source":source or "Google News",
@@ -97,9 +107,12 @@ class NewsRadar:
                     }
             except Exception:
                 continue
-        return list(items.values())
+        def sort_key(item):
+            try: return parsedate_to_datetime(item["published_at"]).timestamp()
+            except Exception: return 0
+        return sorted(items.values(),key=sort_key,reverse=True)
 
-    def scan_and_notify(self, send_alerts=True, limit=30):
+    def scan_and_notify(self, send_alerts=True, limit=5):
         found = self.fetch()
         new_items, sent, errors = 0, 0, []
         token = os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN","").strip()
@@ -107,9 +120,10 @@ class NewsRadar:
         for item in found[:max(1,min(limit,60))]:
             with sqlite3.connect(self.db_path, timeout=20) as db:
                 exists = db.execute("SELECT alerted_at FROM news_items WHERE guid=?",(item["guid"],)).fetchone()
-                if exists:
+                if exists and exists[0]:
                     continue
-                new_items += 1
+                if not exists:
+                    new_items += 1
                 title_fa = self._translate(item["title"])
                 summary_fa = self._translate(item["description"][:700]) if item["description"] else "خلاصه مستقل در خوراک خبری موجود نیست."
                 db.execute("""INSERT OR IGNORE INTO news_items(
