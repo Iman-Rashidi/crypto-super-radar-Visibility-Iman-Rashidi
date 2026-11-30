@@ -113,5 +113,36 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
         self.assertIn("پیدا نشد", panels[3])
 
 
+    def test_independent_radar_isolated_from_turso_and_uses_its_own_sqlite(self):
+        package_files = sorted((ROOT / "independent_radar").rglob("*.py"))
+        self.assertTrue(package_files)
+        package_source = "\\n".join(path.read_text(encoding="utf-8") for path in package_files)
+        self.assertNotIn("crypto_super_radar.database", package_source)
+        self.assertNotIn("TURSO_DATABASE_URL", package_source)
+        self.assertNotIn("TURSO_AUTH_TOKEN", package_source)
+        engine_source = (ROOT / "independent_radar" / "engine.py").read_text(encoding="utf-8")
+        self.assertIn("sqlite3", engine_source)
+        self.assertIn("independent_radar.db", engine_source)
+        self.assertIn("INDEPENDENT_RADAR_DB_PATH", engine_source)
+
+    def test_root_app_mounts_both_tabs_in_one_blocks(self):
+        source = (ROOT / "app.py").read_text(encoding="utf-8")
+        self.assertIn("with gr.Blocks(", source)
+        self.assertIn("with gr.Tabs():", source)
+        self.assertIn('with gr.Tab("📊 داشبورد نظارتی · Turso"):', source)
+        self.assertIn("from independent_radar.app import render_independent_radar_tab", source)
+        self.assertIn("render_independent_radar_tab()", source)
+        self.assertIn("refresh_timer = gr.Timer(60)", source)
+        self.assertIn("load_panels()", source)
+
+    def test_independent_tab_exposes_manual_search_scan_and_telegram_alert(self):
+        source = (ROOT / "independent_radar" / "app.py").read_text(encoding="utf-8")
+        self.assertIn("def render_independent_radar_tab():", source)
+        self.assertIn('with gr.Tab("📡 Independent Radar (رادار مستقل)"):', source)
+        self.assertIn("جست‌وجوی رادار", source)
+        self.assertIn("اسکن خودکار DexScreener", source)
+        self.assertIn("ارسال هشدار به تلگرام", source)
+        self.assertIn("alert_btn.click(do_alerts", source)
+
 if __name__ == "__main__":
     unittest.main()
