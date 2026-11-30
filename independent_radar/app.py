@@ -1,6 +1,6 @@
 """Hugging Face Gradio dashboard for the independent, research-only radar."""
 from __future__ import annotations
-import html, json, os, threading, time
+import html, json, os, threading, time, logging
 from datetime import datetime, timezone
 import gradio as gr
 from independent_radar.engine import MARKET_IDS, RadarEngine
@@ -8,15 +8,22 @@ from independent_radar.engine import MARKET_IDS, RadarEngine
 ENGINE=RadarEngine()
 _SCANNER_STARTED=False
 _SCANNER_LOCK=threading.Lock()
+_LAST_SCAN_STATUS="هنوز اسکن خودکار ثبت نشده است."
+_LOGGER=logging.getLogger("independent_radar.background")
 
 def _background_scan_loop():
+    global _LAST_SCAN_STATUS
     while True:
         try:
             with _SCANNER_LOCK:
-                ENGINE.scan_latest(send_alerts=True)
-                ENGINE.news.scan_and_notify(send_alerts=True)
-        except Exception:
-            pass
+                discovery=ENGINE.scan_latest(send_alerts=True)
+                news=ENGINE.news.scan_and_notify(send_alerts=True)
+                _LAST_SCAN_STATUS=("اسکن خودکار موفق · کشف: {} · خبر: {} · ارسال خبر: {} · خطا: {}"
+                    .format(discovery.get("found",0),news.get("found",0),news.get("sent",0),
+                            len(discovery.get("errors",[]))+len(news.get("errors",[]))))
+        except Exception as exc:
+            _LAST_SCAN_STATUS="شکست اسکن خودکار: "+type(exc).__name__
+            _LOGGER.exception("Independent Radar background scan failed")
         time.sleep(600)
 
 def start_background_scanner():
@@ -105,13 +112,15 @@ def dashboard_html(engine=ENGINE):
     for item in engine.news.get_recent_analysis(15):
         try: assets = ", ".join(json.loads(item.get("affected_assets_json") or "[]"))
         except (TypeError, ValueError): assets = ""
-        priority = item.get("priority") or "PENDING"
-        badge_class = "bad" if priority in {"CRITICAL", "HIGH"} else ("warn" if priority == "MEDIUM" else "")
+        priority = {"CRITICAL":"بحرانی","HIGH":"زیاد","MEDIUM":"متوسط","LOW":"کم"}.get(item.get("priority"),"در انتظار")
+        badge_class = "bad" if priority in {"بحرانی", "زیاد"} else ("warn" if priority == "متوسط" else "")
+        direction = {"POSITIVE":"مثبت","NEGATIVE":"منفی","RISK_ON":"ریسک‌پذیری بیشتر",
+            "RISK_OFF":"ریسک‌گریزی","MIXED":"ترکیبی/نامشخص"}.get(item.get("direction"),"نامشخص")
         news_rows.append(
             "<tr>" +
             f"<td><b>{esc(item.get('title_fa') or item.get('event_type'))}</b><div class='muted'>{esc(item.get('source'))} · {esc(item.get('published_at'))}</div></td>" +
             f"<td><span class='tag {badge_class}'>{esc(priority)}</span><div class='muted'>{esc(item.get('event_type'))}</div></td>" +
-            f"<td>{esc(item.get('direction'))}<div class='muted'>اثر {esc(item.get('impact_score'))}/100 · اطمینان {esc(item.get('confidence_score'))}/100</div></td>" +
+            f"<td>{esc(direction)}<div class='muted'>اثر {esc(item.get('impact_score'))}/100 · اطمینان {esc(item.get('confidence_score'))}/100</div></td>" +
             f"<td>{esc(assets)}</td><td>{esc(item.get('analysis_fa'))}</td>" +
             f"<td><a href='{esc(item.get('url'))}' target='_blank' rel='noopener'>منبع</a></td></tr>"
         )
@@ -155,6 +164,7 @@ def dashboard_html(engine=ENGINE):
  <div class="section-title">واچ‌لیست شخصی</div><div class="table-wrap"><table><thead><tr><th>نام</th><th>نماد / قرارداد</th><th>شبکه</th><th>قیمت USD</th><th>وضعیت</th></tr></thead><tbody>{watch_html}</tbody></table></div>
  <div class="notice" style="margin-top:18px">این موتور فقط داده عمومی را غربال می‌کند. امتیاز، ممیزی امنیت قرارداد نیست و هیچ تضمینی برای رشد یا امکان فروش نمی‌دهد. هیچ کیف پول، API صرافی یا مسیر سفارش‌گذاری در این نسخه وجود ندارد.</div>
  <div class="muted" style="margin-top:10px">آخرین رندر داشبورد: {stamp} · منبع داده: DexScreener و CoinGecko · {esc(market_error)}</div>
+ <div id="ir-status" style="margin-top:8px">وضعیت اسکن خودکار: {esc(_LAST_SCAN_STATUS)}</div>
 </div>"""
 
 def refresh_view():
@@ -195,12 +205,15 @@ def do_news_scan():
     try:
         result=ENGINE.news.scan_and_notify(send_alerts=True)
         sources=result.get("sources") or {}
-        status=("رادار خبر: {} رویداد یکتا؛ {} رویداد جدید؛ {} تحلیل انجام شد؛ "
-            "{} اولویت بالا/بحرانی؛ {} اولویت متوسط؛ {} پیام تلگرام ارسال شد. "
+        status=("رادار خبر: {} رویداد؛ {} جدید؛ {} تحلیل؛ {} اولویت بالا/بحرانی؛ "
+            "{} متوسط؛ {} پیام ارسال‌شده؛ {} محتوای کم‌ارزش فیلتر شد. "
+            "شکار توکن: {} درخواست، {} جفت‌ارز منطبق. "
             "Google News: {}/{} جست‌وجو؛ RSS: {}/{} منبع؛ تازگی: {} ساعت."
         ).format(
             result["found"],result["new"],len(result.get("analyzed",[])),
             result.get("high_priority",0),result.get("medium_priority",0),result["sent"],
+            result.get("filtered_out",0),result.get("token_hunt",{}).get("queries",0),
+            result.get("token_hunt",{}).get("matched_pairs",0),
             sources.get("google_news_queries_ok",0),sources.get("google_news_queries_total",0),
             sources.get("fallback_feeds_ok",0),sources.get("fallback_feeds_total",0),
             sources.get("freshness_window_hours",24))
