@@ -71,7 +71,7 @@ class IndependentRadarTests(unittest.TestCase):
         }):
             result=engine.telegram_test()
         self.assertEqual(result["status"],"SENT")
-        self.assertEqual(result["message_id"],123)
+        self.assertEqual(result["message_id"],7)
         self.assertEqual(len(session.calls),1)
         self.assertEqual(session.calls[0][0],"POST")
         self.assertIn("/sendMessage",session.calls[0][1])

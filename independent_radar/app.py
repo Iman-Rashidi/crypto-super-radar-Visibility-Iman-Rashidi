@@ -208,7 +208,7 @@ def render_independent_radar_tab():
             query=gr.Textbox(label="جست‌وجوی دستی نام، نماد یا قرارداد",placeholder="مثلاً PEPE یا آدرس قرارداد",scale=4)
             search_btn=gr.Button("جست‌وجوی رادار",variant="primary")
             scan_btn=gr.Button("اسکن خودکار DexScreener")
-            alert_btn=gr.Button("ارسال هشدارهای واجد شرایط",variant="secondary")
+            alert_btn=gr.Button("ارسال هشدار به تلگرام · فقط واجد شرایط",variant="secondary")
             test_telegram_btn=gr.Button("تست پیام تلگرام",variant="secondary")
             refresh_btn=gr.Button("به‌روزرسانی",variant="secondary")
         with gr.Row():
