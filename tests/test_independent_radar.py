@@ -493,10 +493,12 @@ class IndependentRadarTests(unittest.TestCase):
 
     def test_dex_symbol_does_not_borrow_unrelated_cex_derivatives(self):
         intelligence=MarketIntelligence(session=FakeSession({}))
-        with patch.object(intelligence,"_technical",return_value=({},[])), \\
-             patch.object(intelligence,"_solana_holders",return_value={"status":"PARTIAL"}), \\
-             patch.object(intelligence,"_fear_greed",return_value={"status":"UNAVAILABLE"}), \\
-             patch.object(intelligence,"_derivatives",side_effect=AssertionError("wrong CEX mapping")):
+        with (
+            patch.object(intelligence,"_technical",return_value=({},[])),
+            patch.object(intelligence,"_solana_holders",return_value={"status":"PARTIAL"}),
+            patch.object(intelligence,"_fear_greed",return_value={"status":"UNAVAILABLE"}),
+            patch.object(intelligence,"_derivatives",side_effect=AssertionError("wrong CEX mapping")),
+        ):
             report=intelligence.analyze(row={"chain_id":"solana","token_address":"mint",
                 "token_symbol":"SOL","pair_address":"dex-pool"},symbol="SOL")
         self.assertEqual(report["derivatives"]["status"],"NOT_APPLICABLE")
