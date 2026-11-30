@@ -374,29 +374,33 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 
 def build_app():
     import gradio as gr
+    from independent_radar.app import build_tab
 
     css = "body,.gradio-container{background:#0b1120!important;direction:rtl!important;text-align:right!important}.gradio-container{max-width:1440px!important;margin:auto!important}footer{display:none!important}"
-    with gr.Blocks(title="CRYPTO SUPER RADAR — داشبورد فقط‌خواندنی", css=css, theme=gr.themes.Base()) as demo:
-        status = gr.Markdown("در حال دریافت داده از Turso…")
-        dashboard = gr.HTML(value=_render_dashboard(render_panels({})), elem_id="csr-dashboard")
-        # Hidden, never auto-invoked event handler satisfies ZeroGPU startup scan.
-        zerogpu_probe_button = gr.Button("ZeroGPU probe", visible=False)
-        zerogpu_probe_button.click(fn=_zerogpu_probe, inputs=None, outputs=None)
-        refresh = gr.Button("به‌روزرسانی داده‌ها", variant="primary")
+    with gr.Blocks(title="CRYPTO SUPER RADAR — داشبورد + Independent Radar", css=css, theme=gr.themes.Base()) as demo:
+        with gr.Tabs():
+            with gr.Tab("📊 داشبورد فعلی"):
+                status = gr.Markdown("در حال دریافت داده از Turso…")
+                dashboard = gr.HTML(value=_render_dashboard(render_panels({})), elem_id="csr-dashboard")
+                # Hidden, never auto-invoked event handler satisfies ZeroGPU startup scan.
+                zerogpu_probe_button = gr.Button("ZeroGPU probe", visible=False)
+                zerogpu_probe_button.click(fn=_zerogpu_probe, inputs=None, outputs=None)
+                refresh = gr.Button("به‌روزرسانی داده‌ها", variant="primary")
 
-        def refresh_view():
-            try:
-                panels = load_panels()
-                stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-                return f"**Turso Cloud** · آخرین دریافت: {stamp} · فقط‌خواندنی", _render_dashboard(panels)
-            except Exception as exc:
-                message = f"اتصال یا خواندن Turso ناموفق است: {type(exc).__name__}: {exc}"
-                return message, _render_dashboard(render_panels({}))
+                def refresh_view():
+                    try:
+                        panels = load_panels()
+                        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                        return f"**Turso Cloud** · آخرین دریافت: {stamp} · فقط‌خواندنی", _render_dashboard(panels)
+                    except Exception as exc:
+                        message = f"اتصال یا خواندن Turso ناموفق است: {type(exc).__name__}: {exc}"
+                        return message, _render_dashboard(render_panels({}))
 
-        refresh.click(refresh_view, outputs=[status, dashboard])
-        demo.load(refresh_view, outputs=[status, dashboard])
-        refresh_timer = gr.Timer(60)
-        refresh_timer.tick(refresh_view, outputs=[status, dashboard])
+                refresh.click(refresh_view, outputs=[status, dashboard])
+                demo.load(refresh_view, outputs=[status, dashboard])
+                refresh_timer = gr.Timer(60)
+                refresh_timer.tick(refresh_view, outputs=[status, dashboard])
+            build_tab()
     return demo
 
 
