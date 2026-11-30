@@ -10,6 +10,7 @@ on:
       - README.md
       - crypto_super_radar/**
       - tests/test_hf_space_deployment.py
+      - scripts/rebuild_source_archive.py
       - .github/workflows/deploy-hf-space.yml
   workflow_dispatch:
 
