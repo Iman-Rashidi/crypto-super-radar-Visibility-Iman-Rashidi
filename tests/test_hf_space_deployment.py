@@ -75,7 +75,11 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
         self.assertIn("Win Rate", rendered)
         self.assertIn("Net PnL", rendered)
         self.assertIn("Gem Hunter", rendered)
-        self.assertIn("ARCHIVED", app._render_dashboard.__code__.co_consts[0] if False else (ROOT / "app.py").read_text(encoding="utf-8"))
+        source = (ROOT / "app.py").read_text(encoding="utf-8")
+        self.assertIn("ARCHIVED", source)
+        self.assertIn("تغییر قیمت", source)
+        self.assertIn("direction:rtl!important", source)
+        self.assertIn('dir="ltr"><bdi>__COUNT__', source)
 
     def test_mocked_turso_snapshot_is_read_only_and_renders_four_panels(self):
         connection = FakeConnection()
