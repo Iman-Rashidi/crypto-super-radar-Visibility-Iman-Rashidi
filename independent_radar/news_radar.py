@@ -137,8 +137,11 @@ class NewsRadar:
     def _hunt_news_tokens(self, tickers):
         results = []
         diagnostics = {"queries": 0, "matched_pairs": 0, "errors": []}
+        equity_tickers = {"NVDA","AAPL","MSFT","AMZN","GOOGL","META","TSLA","COIN",
+            "MSTR","AVGO","AMD","NFLX","JPM","BAC","WMT","ORCL","NASDAQ","DAX"}
         for ticker in tickers:
-            if ticker in {"BTC","ETH","SOL","XRP","DOGE"}:
+            # Listed equities and macro indices are checked against market data, never DexScreener.
+            if ticker in {"BTC","ETH","SOL","XRP","DOGE"} | equity_tickers:
                 continue
             try:
                 diagnostics["queries"] += 1
