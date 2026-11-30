@@ -242,7 +242,7 @@ class RadarEngine:
         chat=os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID","").strip()
         if not token or not chat:
             return {"status":"NOT_CONFIGURED"}
-        message=("🧪 <b>تست اتصال Independent Radar</b>\\n"
+        message=("🧪 <b>تست اتصال Independent Radar</b>\n"
                  "این یک پیام آزمایشی است؛ موتور فقط پژوهشی است و هیچ سفارشی ارسال نمی‌کند. NO_TRADE.")
         try:
             response=self.session.post(

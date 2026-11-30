@@ -152,10 +152,7 @@ def do_search(query):
 def do_scan():
     try:
         result=ENGINE.scan_latest(send_alerts=False)
-        sent=sum(x.get("status")=="SENT" for x in result["alerts"])
-        status=f"اسکن خودکار: {result['found']} دارایی، {result['qualified']} واجد شرایط، {sent} هشدار ارسال‌شده."
-        if any(x.get("status")=="NOT_CONFIGURED" for x in result["alerts"]):
-            status+=" تلگرام با Secretهای مستقل پیکربندی نشده است."
+        status=f"اسکن کامل شد: {result['found']} دارایی، {result['qualified']} واجد شرایط. این عملیات پیام تلگرام ارسال نمی‌کند."
         if result["errors"]: status+=" خطاهای محدود: "+", ".join(result["errors"])
         return status,dashboard_html()
     except Exception as exc:
@@ -174,7 +171,7 @@ def do_alerts():
             status+=" خطاهای محدود: "+", ".join(result["errors"])
         return status,dashboard_html()
     except Exception as exc:
-        return f"ارسال هشدار ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
+        return f"ارسال هشدار ناموفق بود؛ خطای فنی: {type(exc).__name__}.",dashboard_html()
 
 def do_telegram_test():
     try:
