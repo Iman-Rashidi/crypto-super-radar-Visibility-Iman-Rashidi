@@ -69,7 +69,7 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
     def test_no_database_values_are_invented_when_empty(self):
         panels = app.render_panels({})
         self.assertIn("نامشخص", panels[0])
-        self.assertIn("ناموجود", panels[1])
+        self.assertIn("رکورد POSITION_CLOSED", panels[1])
         self.assertIn("پیدا نشد", panels[2])
         self.assertIn("پیدا نشد", panels[3])
 
