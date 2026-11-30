@@ -70,7 +70,7 @@ def fmt_num(value):
         return "—"
 
 def tag(status):
-    cls="good" if status=="QUALIFIED_RESEARCH" else ("bad" if status=="HIGH_RISK" else "warn")
+    cls="good" if status in {"QUALIFIED_RESEARCH","EARLY_SIGNAL","STRONG_SETUP"} else ("bad" if status in {"HIGH_RISK","POSSIBLE_DUMP"} else "warn")
     return f'<span class="tag {cls}">{esc(status)}</span>'
 
 def dashboard_html(engine=ENGINE):
@@ -108,7 +108,7 @@ def dashboard_html(engine=ENGINE):
             f"<td>{esc(row.get('chain_id'))}</td><td>{fmt_num(row.get('price_usd'))}</td>"
             f"<td>{tag(row.get('status') or 'PENDING')}</td></tr>")
     watch_html="".join(watch_rows) or "<tr><td colspan='5'>واچ‌لیست خالی است.</td></tr>"
-    qualified=sum(row.get("status")=="QUALIFIED_RESEARCH" for row in discoveries)
+    qualified=sum(row.get("status") in {"QUALIFIED_RESEARCH","EARLY_SIGNAL","STRONG_SETUP"} for row in discoveries)
     stamp=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     return f"""
 <div id="ir-shell" dir="rtl" lang="fa">
