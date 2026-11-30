@@ -12,6 +12,7 @@ on:
       - crypto_super_radar/**
       - independent_radar/**
       - tests/test_hf_space_deployment.py
+      - tests/test_independent_radar.py
       - scripts/rebuild_source_archive.py
       - .github/workflows/deploy-hf-space.yml
   workflow_dispatch:
