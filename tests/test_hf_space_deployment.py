@@ -52,6 +52,15 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
         self.assertNotIn("sdk: docker", header)
         self.assertNotIn("app_port:", header)
 
+    def test_existing_space_deploy_includes_independent_radar_package(self):
+        workflow = (ROOT / ".github" / "workflows" / "deploy-hf-space.yml").read_text(encoding="utf-8")
+        self.assertIn("independent-radar/2026-11-30", workflow)
+        self.assertIn("independent_radar/**", workflow)
+        self.assertIn('repo_id = "Iman121/crypto-super-radar-dashboard"', workflow)
+        separate = (ROOT / ".github" / "workflows" / "deploy-independent-radar.yml").read_text(encoding="utf-8")
+        self.assertIn("if: false", separate)
+        self.assertNotIn("branches:", separate)
+
     def test_dashboard_polling_uses_timer_not_load_every_argument(self):
         source = (ROOT / "app.py").read_text(encoding="utf-8")
         self.assertIn("refresh_timer = gr.Timer(60)", source)
