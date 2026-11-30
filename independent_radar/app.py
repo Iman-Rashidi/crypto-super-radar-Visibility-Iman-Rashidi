@@ -194,8 +194,6 @@ def build_tab():
         scan_btn.click(do_scan,outputs=[status,dashboard])
         refresh_btn.click(refresh_view,outputs=[status,dashboard])
         add_btn.click(add_watch,inputs=[chain,address],outputs=[status,dashboard])
-        demo_load=gr.Button("بارگذاری رادار",visible=False)
-        demo_load.click(refresh_view,outputs=[status,dashboard])
         timer=gr.Timer(600)
         timer.tick(refresh_view,outputs=[status,dashboard])
 
