@@ -4,11 +4,13 @@ on:
   push:
     branches:
       - staging/challenge1-integration-2026-11-16
+      - independent-radar/2026-11-30
     paths:
       - app.py
       - hf-requirements.txt
       - README.md
       - crypto_super_radar/**
+      - independent_radar/**
       - tests/test_hf_space_deployment.py
       - scripts/rebuild_source_archive.py
       - .github/workflows/deploy-hf-space.yml
@@ -116,7 +118,7 @@ jobs:
               folder_path=".",
               repo_id=repo_id,
               repo_type="space",
-              allow_patterns=["README.md", "app.py", "crypto_super_radar/**"],
+              allow_patterns=["README.md", "app.py", "crypto_super_radar/**", "independent_radar/**"],
               ignore_patterns=["**/__pycache__/**", "**/*.pyc"],
               commit_message="Deploy free read-only Gradio dashboard " + os.environ.get("GITHUB_SHA", "unknown"),
           )
