@@ -54,9 +54,9 @@ body,.gradio-container{background:#f8fafc!important;color:#0f172a!important;font
 #ir-shell .muted{color:#64748b;font-size:11px}
 #ir-shell .tag{display:inline-block;padding:3px 8px;border-radius:20px;font-size:10px;font-weight:700;background:#e0f2fe;color:#075985}
 #ir-shell .tag.good{background:#dcfce7;color:#166534}#ir-shell .tag.warn{background:#fef3c7;color:#92400e}#ir-shell .tag.bad{background:#fee2e2;color:#991b1b}
-#ir-shell .notice{background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:14px;padding:14px;font-size:12px;line-height:1.9}#ir-controls button{border-radius:12px!important;font-weight:800!important;min-height:44px!important}#ir-status{border:1px solid #dbe4f0;border-radius:12px;padding:10px 14px;background:#f8fafc;color:#0f172a}#ir-dashboard{width:100%}
+#ir-shell .notice{background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:14px;padding:14px;font-size:12px;line-height:1.9}#ir-controls button,#ir-news-controls button{border-radius:12px!important;font-weight:800!important;min-height:48px!important}#ir-news-controls{display:flex!important;flex-wrap:wrap!important;gap:10px!important}#ir-news-controls button{flex:1 1 260px!important}#ir-status{border:1px solid #dbe4f0;border-radius:12px;padding:10px 14px;background:#f8fafc;color:#0f172a}#ir-dashboard{width:100%}
 @media(max-width:850px){#ir-shell .markets{grid-template-columns:repeat(2,minmax(0,1fr))}#ir-shell .cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:520px){#ir-shell .hero{padding:14px;gap:10px}#ir-shell .radar-mark{width:56px;height:56px;flex-basis:56px}#ir-shell h1{font-size:20px}}
+@media(max-width:520px){#ir-shell .hero{padding:14px;gap:10px}#ir-shell .radar-mark{width:56px;height:56px;flex-basis:56px}#ir-shell h1{font-size:20px}#ir-news-controls{display:flex!important;flex-direction:column!important;gap:8px!important}#ir-news-controls button{width:100%!important;flex:1 1 auto!important}}
 """
 
 def esc(value):
@@ -230,9 +230,10 @@ def render_independent_radar_tab():
             scan_btn=gr.Button("اسکن خودکار DexScreener")
             alert_btn=gr.Button("ارسال هشدار به تلگرام · فقط واجد شرایط",variant="secondary")
             test_telegram_btn=gr.Button("تست پیام تلگرام",variant="secondary")
-            news_btn=gr.Button("اسکن خبر و ارسال فارسی",variant="secondary")
-            sample_news_btn=gr.Button("ارسال نمونه هشدار فارسی",variant="secondary")
             refresh_btn=gr.Button("به‌روزرسانی",variant="secondary")
+        with gr.Row(elem_id="ir-news-controls"):
+            news_btn=gr.Button("📰 اسکن خبر و ارسال فارسی",variant="secondary")
+            sample_news_btn=gr.Button("🧪 ارسال نمونه هشدار فارسی",variant="primary")
         with gr.Row():
             chain=gr.Dropdown(choices=sorted(["solana","ethereum","base","bsc","arbitrum","polygon","optimism","avalanche","sui","ton"]),value="solana",label="شبکه واچ‌لیست")
             address=gr.Textbox(label="آدرس قرارداد",placeholder="Token contract address")
