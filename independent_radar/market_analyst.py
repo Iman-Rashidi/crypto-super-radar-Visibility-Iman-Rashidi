@@ -60,7 +60,12 @@ def source_quality(domain, corroborating_sources=None):
         base = 72
     else:
         base = 42
-    return min(98, base + min(18, 6 * len(set(corroborating_sources or []))))
+    # The primary publisher is not independent corroboration; count distinct
+    # additional domains only, never repeated feed labels for the same outlet.
+    domains = {str(value).lower().removeprefix("www.") for value in (corroborating_sources or []) if value}
+    domains.add(domain)
+    independent_count = max(0, len(domains) - 1)
+    return min(98, base + min(18, 6 * independent_count))
 
 def analyze_news(title, description="", source_domain="", corroborating_sources=None):
     raw_text = _plain(title) + " " + _plain(description)
