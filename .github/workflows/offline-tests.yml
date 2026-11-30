@@ -40,7 +40,7 @@ jobs:
           python-version: "3.14"
       - run: python -m pip install --upgrade pip
       - run: python -m pip install numpy pandas requests
-      - run: python -m compileall -q crypto_super_radar tests
+      - run: python -m compileall -q crypto_super_radar independent_radar tests
       - run: python scripts/rebuild_source_archive.py
       - name: Verify Render overlay build and HTTP startup
         shell: bash
@@ -101,6 +101,9 @@ jobs:
         run: |
           mkdir -p /tmp/csr-bundle
           tar -xJf dist/crypto-super-radar-source.tar.xz -C /tmp/csr-bundle
+          # Independent Radar is intentionally excluded from the Render source archive.
+          # Copy it only into this temporary CI test workspace for its isolated unit tests.
+          cp -R independent_radar/. /tmp/csr-bundle/crypto-super-radar/independent_radar/
           cd /tmp/csr-bundle/crypto-super-radar
           python -m compileall -q .
           PYTHONTRACEMALLOC=5 python -W always::ResourceWarning -m unittest discover -s tests -v
