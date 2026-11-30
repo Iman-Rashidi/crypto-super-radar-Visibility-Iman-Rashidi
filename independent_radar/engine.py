@@ -230,12 +230,12 @@ class RadarEngine:
                     if (now-datetime.fromisoformat(last)).total_seconds()<ALERT_COOLDOWN_HOURS*3600: return None
                 except ValueError: pass
         safe=lambda value: html.escape(str(value if value is not None else "—"),quote=True)
-        message=("📡 <b>INDEPENDENT RADAR · کشف پژوهشی جدید</b>\\n"
-            f"نام: <b>{safe(row['token_name'])}</b> ({safe(row['token_symbol'])})\\nشبکه: <code>{safe(row['chain_id'])}</code>\\n"
-            f"امتیاز: <b>{row['score']}/100</b> · وضعیت: <b>{safe(row['status'])}</b>\\n"
-            f"نقدینگی USD: {row['liquidity_usd'] or 0:,.0f} · حجم ۲۴ساعته USD: {row['volume_24h_usd'] or 0:,.0f}\\n"
-            f"تغییر ۲۴ساعت: {row['change_24h_pct'] if row['change_24h_pct'] is not None else 'ناموجود'}%\\n"
-            f"قرارداد: <code>{safe(row['token_address'])}</code>\\nنمودار: {safe(row['pair_url'])}\\n"
+        message=("📡 <b>INDEPENDENT RADAR · کشف پژوهشی جدید</b>\n"
+            f"نام: <b>{safe(row['token_name'])}</b> ({safe(row['token_symbol'])})\nشبکه: <code>{safe(row['chain_id'])}</code>\n"
+            f"امتیاز: <b>{row['score']}/100</b> · وضعیت: <b>{safe(row['status'])}</b>\n"
+            f"نقدینگی USD: {row['liquidity_usd'] or 0:,.0f} · حجم ۲۴ساعته USD: {row['volume_24h_usd'] or 0:,.0f}\n"
+            f"تغییر ۲۴ساعت: {row['change_24h_pct'] if row['change_24h_pct'] is not None else 'ناموجود'}%\n"
+            f"قرارداد: <code>{safe(row['token_address'])}</code>\nنمودار: {safe(row['pair_url'])}\n"
             "امتیاز صرفاً فیلتر پژوهشی است؛ ممیزی قرارداد یا توصیه خرید نیست. NO_TRADE.")
         response=self.session.post(f"https://api.telegram.org/bot{token}/sendMessage",
             json={"chat_id":chat,"text":message,"parse_mode":"HTML","disable_web_page_preview":True},timeout=15)
