@@ -82,11 +82,31 @@ def analyze_candles(candles):
     momentum = "OVERBOUGHT" if rsi is not None and rsi >= 70 else (
         "OVERSOLD" if rsi is not None and rsi <= 30 else "NEUTRAL")
     recent_high, recent_low = max(highs[-20:]), min(lows[-20:])
+    previous, current = valid[-2], valid[-1]
+    prev_open, prev_close = float(previous["open"]), float(previous["close"])
+    curr_open, curr_close = float(current["open"]), float(current["close"])
+    candle_range = max(highs[-1] - lows[-1], 1e-15)
+    body = abs(curr_close - curr_open)
+    upper_wick = highs[-1] - max(curr_open, curr_close)
+    lower_wick = min(curr_open, curr_close) - lows[-1]
+    if body / candle_range <= 0.1:
+        pattern = "DOJI"
+    elif prev_close < prev_open and curr_close > curr_open and curr_open <= prev_close and curr_close >= prev_open:
+        pattern = "BULLISH_ENGULFING"
+    elif prev_close > prev_open and curr_close < curr_open and curr_open >= prev_close and curr_close <= prev_open:
+        pattern = "BEARISH_ENGULFING"
+    elif lower_wick >= body * 2 and upper_wick <= body:
+        pattern = "HAMMER_CANDIDATE"
+    elif upper_wick >= body * 2 and lower_wick <= body:
+        pattern = "SHOOTING_STAR_CANDIDATE"
+    else:
+        pattern = "NO_CLEAR_PATTERN"
     return {
         "status": "AVAILABLE", "candles": len(valid), "close": last,
         "ema20": ema20, "ema50": ema50, "rsi14": rsi, "macd": macd,
         "atr14": atr, "atr_pct": (atr / last * 100) if atr and last else None,
         "volume_ratio": volume_ratio, "trend": trend, "momentum": momentum,
+        "candlestick_pattern": pattern,
         "recent_high_20": recent_high, "recent_low_20": recent_low,
         "returns_pct": returns,
     }
@@ -255,7 +275,7 @@ class MarketIntelligence:
     def analyze(self, row=None, symbol=None):
         row = row or {}
         ticker = str(symbol or row.get("token_symbol") or "").upper().replace("/", "")
-        cex_symbol = SYMBOLS.get(ticker) or (ticker if ticker.endswith("USDT") else None)
+        cex_symbol = None if row.get("pair_address") else (SYMBOLS.get(ticker) or (ticker if ticker.endswith("USDT") else None))
         technical, errors = self._technical(row, cex_symbol) if row.get("pair_address") or cex_symbol else ({}, ["NO_MARKET_SYMBOL"])
         derivatives = self._derivatives(cex_symbol) if cex_symbol else {
             "status": "NOT_APPLICABLE", "note": "داده مشتقات برای این توکن از منبع پشتیبانی‌شده در دسترس نیست."}
@@ -296,7 +316,10 @@ class MarketIntelligence:
             lines.append(
                 f"{timeframe}: روند {data.get('trend')} · RSI14 {data.get('rsi14', 0):.1f} · "
                 f"EMA20 {data.get('ema20', 0):.8g} · EMA50 {data.get('ema50', 0):.8g} · "
-                f"نسبت حجم {data.get('volume_ratio') if data.get('volume_ratio') is not None else 'ناموجود'}"
+                f"MACD {data.get('macd', 0):.8g} · ATR% {data.get('atr_pct', 0):.2f} · "
+                f"الگوی کندل {data.get('candlestick_pattern')} · "
+                f"حجم نسبی {data.get('volume_ratio') if data.get('volume_ratio') is not None else 'ناموجود'} · "
+                f"سقف/کف ۲۰ کندل {data.get('recent_high_20', 0):.8g}/{data.get('recent_low_20', 0):.8g}"
             )
         deriv = report.get("derivatives") or {}
         lines += ["", "⚖️ <b>مشتقات و لیکوییدیشن</b>"]
@@ -304,8 +327,11 @@ class MarketIntelligence:
             oi = deriv.get("open_interest") or {}
             fund = deriv.get("funding") or {}
             liq = deriv.get("liquidations_24h") or {}
+            long_short = deriv.get("long_short") or {}
+            taker = deriv.get("taker_flow") or {}
             lines.append(f"Open Interest: {oi.get('openInterest', 'ناموجود')} · Funding: {fund.get('lastFundingRate', 'ناموجود')}")
-            lines.append(f"رویداد لیکوییدیشن ۲۴ساعته: {liq.get('events', 'ناموجود')} · وضعیت: {liq.get('status', 'ناموجود')}")
+            lines.append(f"نسبت حساب‌های Long/Short: {long_short.get('longShortRatio', 'ناموجود')} · نسبت حجم Taker خرید/فروش: {taker.get('buySellRatio', 'ناموجود')}")
+            lines.append(f"لیکوییدیشن ۲۴ساعته: {liq.get('events', 'ناموجود')} رویداد · مقدار سفارش اجباری BUY/SELL: {liq.get('buy_side_qty', 'ناموجود')}/{liq.get('sell_side_qty', 'ناموجود')} · وضعیت: {liq.get('status', 'ناموجود')}")
         else:
             lines.append("داده مشتقات/لیکوییدیشن معتبر موجود نیست.")
         holders = report.get("holders") or {}
