@@ -136,10 +136,12 @@ class NewsRadar:
 
     def _hunt_news_tokens(self, tickers):
         results = []
+        diagnostics = {"queries": 0, "matched_pairs": 0, "errors": []}
         for ticker in tickers:
             if ticker in {"BTC","ETH","SOL","XRP","DOGE"}:
                 continue
             try:
+                diagnostics["queries"] += 1
                 response = self.session.get("https://api.dexscreener.com/latest/dex/search",
                     params={"q":ticker}, timeout=10,
                     headers={"User-Agent":"Mozilla/5.0 IndependentRadar/1.1"})
@@ -148,7 +150,11 @@ class NewsRadar:
                 matches = []
                 for pair in pairs:
                     base, quote_token = pair.get("baseToken") or {}, pair.get("quoteToken") or {}
-                    if str(base.get("symbol","")).upper()!=ticker and str(quote_token.get("symbol","")).upper()!=ticker:
+                    if str(base.get("symbol","")).upper() == ticker:
+                        matched_token = base
+                    elif str(quote_token.get("symbol","")).upper() == ticker:
+                        matched_token = quote_token
+                    else:
                         continue
                     liquidity=float((pair.get("liquidity") or {}).get("usd") or 0)
                     volume=float((pair.get("volume") or {}).get("h24") or 0)
@@ -156,15 +162,18 @@ class NewsRadar:
                         continue
                     from independent_radar.engine import score_pair
                     screening = score_pair(pair)
-                    matches.append({"symbol":ticker,"name":base.get("name") or ticker,
-                        "chain":pair.get("chainId"),"contract":base.get("address"),
+                    matches.append({"symbol":ticker,"name":matched_token.get("name") or ticker,
+                        "chain":pair.get("chainId"),"contract":matched_token.get("address"),
+                        "matched_side":"base" if matched_token is base else "quote",
                         "liquidity_usd":round(liquidity),"volume_24h_usd":round(volume),
                         "change_24h_pct":(pair.get("priceChange") or {}).get("h24"),
                         "score":screening["score"],"status":screening["status"],
                         "risk_flags":screening["risk_flags"],"url":pair.get("url")})
+                diagnostics["matched_pairs"] += len(matches)
                 results.extend(matches[:2])
-            except Exception:
-                continue
+            except Exception as exc:
+                diagnostics["errors"].append(f"{ticker}:{type(exc).__name__}")
+        self.last_token_hunt_diagnostics = diagnostics
         return results[:6]
 
     @staticmethod
@@ -193,8 +202,9 @@ class NewsRadar:
 
     @classmethod
     def _published_is_fresh(cls, published):
+        # Missing publication time is not evidence of freshness: exclude it.
         if not published:
-            return True
+            return False
         published_dt = cls._parse_published_datetime(published)
         if published_dt is None:
             return False
@@ -285,6 +295,8 @@ class NewsRadar:
             return published.timestamp() if published else 0
 
         result = sorted(items.values(), key=sort_key, reverse=True)
+        # Reject educational/general explainers before they consume the ranking window.
+        result = [item for item in result if not self._is_low_value_content(item["title"], item.get("description", ""))]
         # Merge near-identical stories across feeds so one event creates one alert.
         deduped = []
         for item in result:
@@ -332,13 +344,28 @@ class NewsRadar:
         chat = os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID", "").strip()
         market_cache = {}
         filtered_out = 0
-        for item in found[:max(1, min(limit, 40))]:
-            if self._is_low_value_content(item["title"], item.get("description", "")):
+        # Rank by materiality first, then confidence and recency; do not let fresh noise
+        # crowd out a market-moving event before analysis.
+        ranked = []
+        for candidate in found:
+            if self._is_low_value_content(candidate["title"], candidate.get("description", "")):
                 filtered_out += 1
                 continue
-            corroborating = sorted(item.get("corroborating_sources") or {item["source"]})
-            analysis = analyze_news(item["title"], item.get("description", ""), item.get("source_domain", ""), corroborating)
-            event_key = sha1(re.sub(r"[^a-z0-9]+", " ", item["title"].lower()).strip().encode("utf-8")).hexdigest()
+            candidate_sources = sorted(candidate.get("corroborating_sources") or {candidate["source"]})
+            candidate_analysis = analyze_news(candidate["title"], candidate.get("description", ""),
+                                              candidate.get("source_domain", ""), candidate_sources)
+            ranked.append((candidate, candidate_sources, candidate_analysis))
+        priority_rank = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
+        ranked.sort(key=lambda row: (
+            priority_rank.get(row[2]["priority"], 0), row[2]["impact_score"],
+            row[2]["confidence_score"], self._parse_published_datetime(row[0].get("published_at")).timestamp()
+            if self._parse_published_datetime(row[0].get("published_at")) else 0
+        ), reverse=True)
+        for item, corroborating, analysis in ranked[:max(1, min(limit, 40))]:
+            event_payload = "|".join((analysis["event_type"], ",".join(sorted(analysis["affected_assets"])),
+                " ".join(sorted(set(re.findall(r"[a-z0-9]{3,}", item["title"].lower())) -
+                    {"the","and","for","with","from","that","this","says","said","after","over","into","its"}))))
+            event_key = sha1(event_payload.encode("utf-8")).hexdigest()
             reactions = {}
             for asset in analysis["affected_assets"][:4]:
                 if asset not in market_cache:
@@ -351,8 +378,12 @@ class NewsRadar:
                     f"{k} {v['change_approx_1h_pct']:+.2f}%" for k, v in available.items()
                 ) + "؛ هم‌زمانی، رابطه علّی را ثابت نمی‌کند."
             with sqlite3.connect(self.db_path, timeout=20) as db:
-                prior_event = db.execute("SELECT alerted_at FROM news_items WHERE event_key=? AND event_key IS NOT NULL LIMIT 1", (event_key,)).fetchone()
+                prior_event = db.execute("""SELECT guid,alerted_at FROM news_items
+                    WHERE event_key=? AND event_key IS NOT NULL
+                    ORDER BY CASE WHEN alerted_at IS NOT NULL THEN 0 ELSE 1 END, first_seen_at LIMIT 1""",
+                    (event_key,)).fetchone()
                 exists = db.execute("SELECT guid FROM news_items WHERE guid=?", (item["guid"],)).fetchone()
+                duplicate_event = bool(prior_event and prior_event[0] != item["guid"])
                 if not exists and not prior_event:
                     new_items += 1
                 title_fa = self._translate(item["title"])
@@ -390,19 +421,26 @@ class NewsRadar:
             })
             if not send_alerts or not token or not chat or analysis["priority"] == "LOW":
                 continue
-            if prior_event and prior_event[0]:
+            if duplicate_event or (prior_event and prior_event[1]):
                 continue
             try:
                 esc = lambda value: html.escape(str(value or "—"), quote=True)
                 assets = ", ".join(analysis["affected_assets"]) or "دارایی مشخصی شناسایی نشد"
+                priority_fa = {"CRITICAL":"بحرانی","HIGH":"زیاد","MEDIUM":"متوسط","LOW":"کم"}.get(analysis["priority"],"نامشخص")
+                direction_fa = {"POSITIVE":"مثبت","NEGATIVE":"منفی","RISK_ON":"ریسک‌پذیری بیشتر",
+                    "RISK_OFF":"ریسک‌گریزی","MIXED":"ترکیبی/نامشخص"}.get(analysis["direction"],"نامشخص")
+                tier_fa = {"OFFICIAL_SOURCE":"منبع رسمی","TRUSTED_MEDIA":"رسانه معتبر",
+                    "UNVERIFIED_SOURCE":"منبع تأییدنشده"}.get(item["source_tier"],"منبع نامشخص")
+                corroboration_fa = ("تأیید چندمنبعی: " + str(len(corroborating)) + " منبع")
+                    if len(corroborating) > 1 else "تأیید مستقل دوم موجود نیست"
                 message = (
-                    f"🌍 <b>INDEPENDENT RADAR · تحلیلگر رویداد بازار</b>\n"
+                    f"🌍 <b>رادار مستقل · تحلیل رویداد بازار</b>\n"
                     f"<b>{esc(title_fa)}</b>\n\n"
-                    f"اولویت: <b>{analysis['priority']}</b> · نوع رویداد: {esc(analysis['event_label_fa'])}\n"
+                    f"اولویت: <b>{priority_fa}</b> · نوع رویداد: {esc(analysis['event_label_fa'])}\n"
                     f"بازار/دارایی‌های در معرض اثر: {esc(assets)}\n"
-                    f"جهت احتمالی: <b>{esc(analysis['direction'])}</b>\n"
+                    f"جهت احتمالی: <b>{direction_fa}</b>\n"
                     f"شدت اثر: <b>{analysis['impact_score']}/100</b> · اطمینان: <b>{analysis['confidence_score']}/100</b>\n"
-                    f"اعتبار منبع: {analysis['source_quality']}/100 · منابع هم‌پوشان: {esc(', '.join(corroborating[:5]))}\n\n"
+                    f"اعتبار منبع: {analysis['source_quality']}/100 · {corroboration_fa}: {esc(', '.join(corroborating[:5]))}\n\n"
                     f"<b>سیگنال خبری:</b> {esc(signal_fa)}\n"
                     f"<b>تحلیل:</b> {esc(analysis['analysis_fa'])}\n"
                     f"<b>سناریوی مثبت:</b> {esc(analysis['bull_case_fa'])}\n"
@@ -410,7 +448,7 @@ class NewsRadar:
                     f"<b>واکنش قیمت:</b> {esc(analysis['market_reaction_fa'])}\n"
                     f"<b>شکار و غربال توکن مرتبط:</b> {esc('; '.join(str(x.get('symbol')) + ' / ' + str(x.get('chain')) + ' / امتیاز ' + str(x.get('score')) + '/100 / ' + str(x.get('status')) + ' / نقدینگی ' + str(x.get('liquidity_usd')) + ' دلار / ' + str(x.get('url') or '') for x in token_hunt) if token_hunt else 'نماد جدید قابل جست‌وجو پیدا نشد')}\n"
                     f"خلاصه خبر: {esc(summary_fa)}\n"
-                    f"منبع: {esc(item['source'])} · {esc(item['source_tier'])}\n"
+                    f"منبع: {esc(item['source'])} · {tier_fa}\n"
                     f"زمان: {esc(item['published_at'])}\n"
                     f"<a href=\"{esc(item['url'])}\">متن منبع</a>\n"
                     "نتیجه: تحلیل پژوهشی؛ بدون توصیه شخصی و بدون سفارش خودکار. NO_TRADE."
@@ -433,6 +471,8 @@ class NewsRadar:
             "found": len(found), "new": new_items, "sent": sent, "analyzed": analyzed,
             "high_priority": sum(x["priority"] in ("HIGH", "CRITICAL") for x in analyzed),
             "medium_priority": sum(x["priority"] == "MEDIUM" for x in analyzed),
+            "filtered_out": filtered_out,
+            "token_hunt": getattr(self, "last_token_hunt_diagnostics", {"queries": 0, "matched_pairs": 0, "errors": []}),
             "errors": errors[:8], "sources": diagnostics,
         }
 
