@@ -90,7 +90,7 @@ class SignalValidator:
             db.execute("CREATE INDEX IF NOT EXISTS idx_ir_signal_issued ON ir_signal_validation_signals(issued_at)")
 
     def record_discoveries(self, rows, observed_at=None):
-        """Store every valid price snapshot; create one directional hypothesis per status/asset per 24h."""
+        """Store every valid price snapshot; create one directional hypothesis per status/asset per 36h."""
         timestamp = _iso(observed_at)
         now = _utc(observed_at)
         created = 0
