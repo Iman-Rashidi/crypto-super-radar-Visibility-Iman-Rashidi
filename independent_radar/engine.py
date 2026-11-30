@@ -236,6 +236,26 @@ class RadarEngine:
         return {"found":len(rows),"qualified":sum(r["status"]=="QUALIFIED_RESEARCH" for r in rows),
                 "alerts":alerts,"errors":errors[:8],"items":rows}
 
+    def fetch_validation_snapshot(self, chain_id, token_address):
+        """Fetch a fresh DEX price snapshot for an already-issued research signal."""
+        chain = str(chain_id or "").strip().lower()
+        address = str(token_address or "").strip()
+        if chain not in SUPPORTED_CHAINS or not address:
+            return None
+        payload = self._get_json(f"{DEX}/latest/dex/tokens/{quote(address, safe='')}")
+        pairs = [
+            pair for pair in (payload.get("pairs") or [])
+            if str(pair.get("chainId") or "").lower() == chain
+        ]
+        rows = [
+            self._candidate(pair, "SIGNAL_VALIDATION", target_address=address)
+            for pair in pairs
+        ]
+        rows = [row for row in rows if row and _number(row.get("price_usd")) is not None and _number(row.get("price_usd")) > 0]
+        if not rows:
+            return None
+        return max(rows, key=lambda row: _number(row.get("liquidity_usd")) or 0)
+
     @staticmethod
     def build_token_report(row):
         """Build one evidence-labelled Persian research report for dashboard and Telegram."""
