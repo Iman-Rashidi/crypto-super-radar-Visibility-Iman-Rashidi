@@ -236,5 +236,27 @@ class RadarEngine:
         ids=",".join(MARKET_IDS.values())
         return self._get_json(f"{COINGECKO}/simple/price",{"ids":ids,"vs_currencies":"usd","include_24hr_change":"true"})
 
+    def telegram_test(self):
+        """Send one explicit, non-trading test message and return a secret-safe result."""
+        token=os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN","").strip()
+        chat=os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID","").strip()
+        if not token or not chat:
+            return {"status":"NOT_CONFIGURED"}
+        message=("🧪 <b>تست اتصال Independent Radar</b>\\n"
+                 "این یک پیام آزمایشی است؛ موتور فقط پژوهشی است و هیچ سفارشی ارسال نمی‌کند. NO_TRADE.")
+        try:
+            response=self.session.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id":chat,"text":message,"parse_mode":"HTML","disable_web_page_preview":True},
+                timeout=15,
+            )
+            response.raise_for_status()
+            payload=response.json()
+            if not payload.get("ok"):
+                return {"status":"FAILED","reason":"TELEGRAM_API_REJECTED"}
+            return {"status":"SENT","message_id":(payload.get("result") or {}).get("message_id")}
+        except Exception as exc:
+            # Never return exception text: HTTP clients may include the bot token in the URL.
+            return {"status":"FAILED","reason":type(exc).__name__}
     def telegram_status(self):
         return "پیکربندی شده" if os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN","").strip() and os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID","").strip() else "تنظیم نشده؛ Secretهای مستقل را در Space وارد کن"

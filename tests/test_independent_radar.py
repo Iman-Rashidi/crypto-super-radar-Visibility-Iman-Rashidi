@@ -62,6 +62,33 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn("gr.Timer(600)", source)
         self.assertIn("جست‌وجوی رادار", source)
 
+    def test_telegram_test_sends_one_explicit_test_message(self):
+        session=FakeSession({"ok":True,"result":{"message_id":123}})
+        engine=RadarEngine(self.db,session=session)
+        with patch.dict(os.environ, {
+            "INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN":"test-token",
+            "INDEPENDENT_RADAR_TELEGRAM_CHAT_ID":"test-chat",
+        }):
+            result=engine.telegram_test()
+        self.assertEqual(result["status"],"SENT")
+        self.assertEqual(result["message_id"],123)
+        self.assertEqual(len(session.calls),1)
+        self.assertEqual(session.calls[0][0],"POST")
+        self.assertIn("/sendMessage",session.calls[0][1])
+
+    def test_telegram_test_does_not_call_api_without_secrets(self):
+        session=FakeSession({"ok":True,"result":{"message_id":123}})
+        engine=RadarEngine(self.db,session=session)
+        with patch.dict(os.environ, {}, clear=True):
+            result=engine.telegram_test()
+        self.assertEqual(result["status"],"NOT_CONFIGURED")
+        self.assertEqual(session.calls,[])
+
+    def test_dashboard_exposes_explicit_telegram_test_control(self):
+        from pathlib import Path
+        source=(Path(__file__).resolve().parents[1]/"independent_radar"/"app.py").read_text(encoding="utf-8")
+        self.assertIn("تست پیام تلگرام",source)
+        self.assertIn("do_telegram_test",source)
     def test_default_database_filename_is_independent_radar_db(self):
         from unittest.mock import patch
         with patch.dict(os.environ, {"INDEPENDENT_RADAR_DATA_DIR": self.temp.name}, clear=True):

@@ -31,14 +31,14 @@ body,.gradio-container{background:#f8fafc!important;color:#0f172a!important;font
 .gradio-container{max-width:1480px!important;margin:auto!important}footer{display:none!important}
 .gradio-container *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}
 #ir-shell{direction:rtl;text-align:right;color:#0f172a}
-#ir-shell .hero{display:flex;align-items:center;gap:18px;padding:24px;border:1px solid #dbeafe;border-radius:22px;background:linear-gradient(120deg,#fff,#eff6ff);box-shadow:0 12px 30px rgba(15,23,42,.06)}
+#ir-shell .hero{display:flex;align-items:center;gap:18px;padding:24px;border:1px solid #24466f;border-radius:22px;background:linear-gradient(120deg,#0b1f3a,#173b63);box-shadow:0 14px 34px rgba(15,23,42,.16)}
 #ir-shell .radar-mark{width:76px;height:76px;flex:0 0 76px;border-radius:20px;background:#0f2747;display:grid;place-items:center}
-#ir-shell h1{font-size:27px;font-weight:800;margin:0;color:#0f172a}
-#ir-shell .subtitle{color:#475569;margin-top:5px;font-size:13px}
-#ir-shell .pill{display:inline-block;background:#dcfce7;color:#166534;border:1px solid #86efac;padding:5px 12px;border-radius:30px;font-size:11px;font-weight:700}
+#ir-shell h1{font-size:27px;font-weight:800;margin:0;color:#f8fafc;letter-spacing:.3px}
+#ir-shell .subtitle{color:#dbeafe;margin-top:5px;font-size:13px}
+#ir-shell .pill{display:inline-block;background:#d1fae5;color:#065f46;border:1px solid #6ee7b7;padding:5px 12px;border-radius:30px;font-size:11px;font-weight:800}
 #ir-shell .section-title{font-size:17px;font-weight:800;margin:24px 0 12px;color:#0f172a;border-right:4px solid #2563eb;padding-right:10px}
 #ir-shell .cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
-#ir-shell .card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:15px;box-shadow:0 4px 14px rgba(15,23,42,.035);min-width:0}
+#ir-shell .card{background:#fff;border:1px solid #dbe4f0;border-radius:16px;padding:16px;box-shadow:0 5px 18px rgba(15,23,42,.055);min-width:0;transition:transform .15s ease,box-shadow .15s ease}#ir-shell .card:hover{transform:translateY(-2px);box-shadow:0 10px 24px rgba(15,23,42,.09)}
 #ir-shell .metric-label{font-size:11px;color:#64748b}
 #ir-shell .metric-value{font-size:21px;font-weight:800;color:#0f172a;margin-top:5px;overflow-wrap:anywhere}
 #ir-shell .markets{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
@@ -53,7 +53,7 @@ body,.gradio-container{background:#f8fafc!important;color:#0f172a!important;font
 #ir-shell .muted{color:#64748b;font-size:11px}
 #ir-shell .tag{display:inline-block;padding:3px 8px;border-radius:20px;font-size:10px;font-weight:700;background:#e0f2fe;color:#075985}
 #ir-shell .tag.good{background:#dcfce7;color:#166534}#ir-shell .tag.warn{background:#fef3c7;color:#92400e}#ir-shell .tag.bad{background:#fee2e2;color:#991b1b}
-#ir-shell .notice{background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:14px;padding:12px;font-size:12px}
+#ir-shell .notice{background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:14px;padding:14px;font-size:12px;line-height:1.9}#ir-controls button{border-radius:12px!important;font-weight:800!important;min-height:44px!important}#ir-status{border:1px solid #dbe4f0;border-radius:12px;padding:10px 14px;background:#f8fafc;color:#0f172a}#ir-dashboard{width:100%}
 @media(max-width:850px){#ir-shell .markets{grid-template-columns:repeat(2,minmax(0,1fr))}#ir-shell .cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){#ir-shell .hero{padding:14px;gap:10px}#ir-shell .radar-mark{width:56px;height:56px;flex-basis:56px}#ir-shell h1{font-size:20px}}
 """
@@ -176,6 +176,18 @@ def do_alerts():
     except Exception as exc:
         return f"ارسال هشدار ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
 
+def do_telegram_test():
+    try:
+        result=ENGINE.telegram_test()
+        if result.get("status")=="SENT":
+            status=f"تلگرام تأیید شد؛ پیام آزمایشی ارسال شد (شناسه پیام: {result.get('message_id') or 'ثبت‌نشده'})."
+        elif result.get("status")=="NOT_CONFIGURED":
+            status="تست انجام نشد: Secretهای مستقل تلگرام در محیط Hugging Face تنظیم نشده‌اند."
+        else:
+            status=f"تست تلگرام ناموفق بود؛ کد خطا: {result.get('reason','UNKNOWN')}."
+        return status,dashboard_html()
+    except Exception as exc:
+        return f"تست تلگرام ناموفق بود؛ خطای داخلی: {type(exc).__name__}.",dashboard_html()
 def add_watch(chain,address):
     try:
         ENGINE.add_watchlist(chain,address)
@@ -194,13 +206,14 @@ def render_independent_radar_tab():
         ).replace(".gradio-container{max-width:1480px!important;margin:auto!important}footer{display:none!important}", "")
         scoped_css = scoped_css.replace(".gradio-container *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}", "#ir-shell *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}")
         gr.HTML("<style>" + scoped_css + "</style>")
-        status=gr.Markdown("آماده؛ موتور مستقل و بدون اتصال معاملاتی.")
-        with gr.Row():
+        status=gr.Markdown("آماده؛ موتور مستقل و بدون اتصال معاملاتی.",elem_id="ir-status")
+        with gr.Row(elem_id="ir-controls"):
             query=gr.Textbox(label="جست‌وجوی دستی نام، نماد یا قرارداد",placeholder="مثلاً PEPE یا آدرس قرارداد",scale=4)
             search_btn=gr.Button("جست‌وجوی رادار",variant="primary")
             scan_btn=gr.Button("اسکن خودکار DexScreener")
-            alert_btn=gr.Button("ارسال هشدار به تلگرام")
-            refresh_btn=gr.Button("به‌روزرسانی")
+            alert_btn=gr.Button("ارسال هشدارهای واجد شرایط",variant="secondary")
+            test_telegram_btn=gr.Button("تست پیام تلگرام",variant="secondary")
+            refresh_btn=gr.Button("به‌روزرسانی",variant="secondary")
         with gr.Row():
             chain=gr.Dropdown(choices=sorted(["solana","ethereum","base","bsc","arbitrum","polygon","optimism","avalanche","sui","ton"]),value="solana",label="شبکه واچ‌لیست")
             address=gr.Textbox(label="آدرس قرارداد",placeholder="Token contract address")
@@ -209,6 +222,7 @@ def render_independent_radar_tab():
         search_btn.click(do_search,inputs=query,outputs=[status,dashboard])
         scan_btn.click(do_scan,outputs=[status,dashboard])
         alert_btn.click(do_alerts,outputs=[status,dashboard])
+        test_telegram_btn.click(do_telegram_test,outputs=[status,dashboard])
         refresh_btn.click(refresh_view,outputs=[status,dashboard])
         add_btn.click(add_watch,inputs=[chain,address],outputs=[status,dashboard])
         timer=gr.Timer(600)
