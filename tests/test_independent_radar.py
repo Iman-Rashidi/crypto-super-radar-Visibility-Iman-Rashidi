@@ -56,6 +56,22 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertEqual(quote["price_usd"],0.5)
         self.assertIsNone(engine._candidate(pair,"TEST",target_address="not-a-match"))
 
+    def test_tiny_token_price_is_not_rounded_to_zero_in_dashboard_or_telegram(self):
+        engine=RadarEngine(self.db,session=FakeSession({}))
+        pair=self.pair()
+        pair["priceUsd"]="0.00001532"
+        pair["priceChange"]={"h1":-56.89,"h24":-42.10}
+        row=engine._candidate(pair,"TEST")
+        report=engine.build_token_report(row)
+        telegram=engine.format_token_report_telegram(row)
+        dashboard=engine.format_token_report_html(row)
+        self.assertEqual(report["price"],"$0.00001532")
+        self.assertIn("$0.00001532",telegram)
+        self.assertIn("$0.00001532",dashboard)
+        self.assertNotIn("$0.00",telegram)
+        self.assertIn("-56.89%",telegram)
+        self.assertIn("-42.10%",telegram)
+
     def test_report_marks_phase_unknown_and_has_no_fixed_invalidation(self):
         engine=RadarEngine(self.db,session=FakeSession({}))
         row=engine._candidate(self.pair(),"TEST")
