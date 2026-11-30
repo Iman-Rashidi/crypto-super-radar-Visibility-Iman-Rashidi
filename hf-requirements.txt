@@ -1,4 +1,6 @@
-# Hugging Face Gradio Space dependencies; intentionally separate from Render requirements.txt
+# Hugging Face Gradio Space runtime dependencies; keep this list free of ML frameworks.
+# Gradio is pinned to the same stable SDK declared in README.md.
+gradio==5.9.1
 numpy>=1.24
 pandas>=2.0
 requests>=2.31
