@@ -208,6 +208,11 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertGreater(source_quality("sec.gov"), source_quality("decrypt.co"))
         self.assertGreater(source_quality("decrypt.co"), source_quality("unknown.example"))
 
+    def test_source_quality_counts_only_distinct_additional_domains(self):
+        self.assertEqual(source_quality("reuters.com",["reuters.com"]),72)
+        self.assertEqual(source_quality("reuters.com",["reuters.com","bloomberg.com"]),78)
+
+
     def test_news_clean_strips_html_markup(self):
         from independent_radar.news_radar import _clean
         self.assertEqual(_clean("<p>Market <b>shock</b></p>"), "Market shock")
@@ -335,7 +340,7 @@ class IndependentRadarTests(unittest.TestCase):
         common={"url":"https://www.coindesk.com/news/etf-flow",
             "source":"CoinDesk","source_domain":"coindesk.com","source_tier":"TRUSTED_MEDIA",
             "published_at":"Mon, 30 Nov 2026 10:00:00 GMT","category":"MARKET_NEWS",
-            "description":"Institutional demand increased","corroborating_sources":{"CoinDesk"}}
+            "description":"Institutional demand increased","corroborating_sources":{"coindesk.com"}}
         with patch.dict(os.environ,{"INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN":"test-token",
             "INDEPENDENT_RADAR_TELEGRAM_CHAT_ID":"test-chat"}):
             news.items=[dict(common,guid="event-one",title="Spot Bitcoin ETF records strong inflows")]
