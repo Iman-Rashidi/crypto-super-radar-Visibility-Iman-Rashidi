@@ -29,6 +29,23 @@ class IndependentRadarTests(unittest.TestCase):
             "priceUsd":"0.025","liquidity":{"usd":liquidity},"volume":{"h24":volume},
             "priceChange":{"h1":1.2,"h24":change},"fdv":2500000,
             "pairCreatedAt":1764000000000}
+
+    def test_scoring_detects_early_momentum_from_h1_volume_and_buy_ratio(self):
+        pair=self.pair(liquidity=80000,volume=120000,change=20)
+        pair["volume"]["h1"]=25000
+        pair["priceChange"]["h1"]=5
+        pair["txns"]={"h1":{"buys":90,"sells":35}}
+        result=score_pair(pair)
+        self.assertIn(result["status"],{"EARLY_SIGNAL","STRONG_SETUP"})
+        self.assertGreaterEqual(result["buy_ratio_1h"],0.58)
+
+    def test_scoring_flags_possible_dump_on_sharp_hourly_reversal(self):
+        pair=self.pair(liquidity=100000,volume=200000,change=120)
+        pair["priceChange"]["h1"]=-18
+        result=score_pair(pair)
+        self.assertEqual(result["status"],"POSSIBLE_DUMP")
+        self.assertIn("NEGATIVE_1H_REVERSAL",result["risk_flags"])
+
     def test_scoring_flags_low_liquidity(self):
         result=score_pair(self.pair(liquidity=1000,volume=300))
         self.assertEqual(result["status"],"HIGH_RISK")
