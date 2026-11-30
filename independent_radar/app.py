@@ -15,13 +15,35 @@ _SCANNER_LOCK=threading.Lock()
 _LAST_SCAN_STATUS="هنوز اسکن خودکار ثبت نشده است."
 _LOGGER=logging.getLogger("independent_radar.background")
 
+def capture_validation_snapshots(rows):
+    """Record discovery prices and refresh assets with still-open validation horizons."""
+    batch = list(rows or [])
+    seen = {
+        (str(row.get("chain_id") or "").lower(), str(row.get("token_address") or "").strip())
+        for row in batch
+    }
+    for asset in SIGNAL_VALIDATOR.get_pending_assets(limit=40):
+        key = (asset["chain_id"], asset["token_address"])
+        if key in seen:
+            continue
+        try:
+            snapshot = ENGINE.fetch_validation_snapshot(*key)
+        except Exception as exc:
+            _LOGGER.warning("Signal validation price refresh failed for %s: %s", key[0], type(exc).__name__)
+            continue
+        if snapshot:
+            batch.append(snapshot)
+            seen.add(key)
+    return SIGNAL_VALIDATOR.record_discoveries(batch)
+
+
 def _background_scan_loop():
     global _LAST_SCAN_STATUS
     while True:
         try:
             with _SCANNER_LOCK:
                 discovery=ENGINE.scan_latest(send_alerts=True)
-                SIGNAL_VALIDATOR.record_discoveries(discovery.get("items", []))
+                capture_validation_snapshots(discovery.get("items", []))
                 news=ENGINE.news.scan_and_notify(send_alerts=True)
                 _LAST_SCAN_STATUS=("اسکن خودکار موفق · کشف: {} · خبر: {} · ارسال خبر: {} · خطا: {}"
                     .format(discovery.get("found",0),news.get("found",0),news.get("sent",0),
@@ -199,7 +221,7 @@ def refresh_view():
 def do_search(query):
     try:
         rows=ENGINE.search(query)
-        SIGNAL_VALIDATOR.record_discoveries(rows)
+        capture_validation_snapshots(rows)
         return f"جست‌وجوی دستی کامل شد؛ {len(rows)} جفت‌ارز ذخیره شد.",dashboard_html()
     except Exception as exc:
         return f"جست‌وجو ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
@@ -207,7 +229,7 @@ def do_search(query):
 def do_scan():
     try:
         result=ENGINE.scan_latest(send_alerts=False)
-        SIGNAL_VALIDATOR.record_discoveries(result.get("items", []))
+        capture_validation_snapshots(result.get("items", []))
         status=f"اسکن کامل شد: {result['found']} دارایی، {result['qualified']} واجد شرایط. این عملیات پیام تلگرام ارسال نمی‌کند."
         if result["errors"]: status+=" خطاهای محدود: "+", ".join(result["errors"])
         return status,dashboard_html()
@@ -258,7 +280,7 @@ def do_market_intelligence(symbol,chain,address):
         row=None
         if address:
             matches=ENGINE.search(address,limit=20)
-            SIGNAL_VALIDATOR.record_discoveries(matches)
+            capture_validation_snapshots(matches)
             row=next((item for item in matches if item.get("token_address","").lower()==address.lower()),None)
             if row is None:
                 return "قرارداد در نتایج DexScreener تطبیق داده نشد؛ تحلیل متوقف شد.",dashboard_html(),""
