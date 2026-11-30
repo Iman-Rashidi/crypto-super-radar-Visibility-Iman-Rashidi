@@ -396,6 +396,8 @@ class NewsRadar:
                     continue
                 tickers = self._extract_tickers(item["title"], item.get("description", ""))
                 token_hunt = self._hunt_news_tokens(tickers)
+                for hunt_error in getattr(self, "last_token_hunt_diagnostics", {}).get("errors", []):
+                    errors.append("DexScreener token hunt: " + hunt_error)
                 direction = analysis["direction"]
                 signal_fa = ("صعودیِ پژوهشی" if direction in ("POSITIVE", "RISK_ON") else
                              ("نزولی/هشدار ریسک" if direction in ("NEGATIVE", "RISK_OFF") else "خنثی یا بدون سیگنال"))
