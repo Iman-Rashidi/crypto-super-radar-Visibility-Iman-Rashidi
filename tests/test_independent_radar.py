@@ -64,8 +64,7 @@ class IndependentRadarTests(unittest.TestCase):
 
     def test_default_database_filename_is_independent_radar_db(self):
         from unittest.mock import patch
-        with patch.dict(os.environ, {"INDEPENDENT_RADAR_DATA_DIR": self.temp.name}, clear=False):
-            os.environ.pop("INDEPENDENT_RADAR_DB_PATH", None)
+        with patch.dict(os.environ, {"INDEPENDENT_RADAR_DATA_DIR": self.temp.name}, clear=True):
             engine = RadarEngine(session=FakeSession({"pairs": []}))
         self.assertEqual(os.path.basename(engine.db_path), "independent_radar.db")
         self.assertTrue(os.path.isfile(engine.db_path))
