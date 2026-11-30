@@ -479,8 +479,8 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIsNone(report["holders"]["holder_count"])
         self.assertEqual(report["whale"]["status"],"UNAVAILABLE")
         message=intelligence.format_persian(report)
-        self.assertIn("تعداد کل هولدرها",message)
-        self.assertIn("خرید/فروش کیف پول‌های نهنگ",message)
+        self.assertIn("تعداد هولدرها: در منبع فعلی موجود نیست",message)
+        self.assertIn("خرید/فروش کیف پول",message)
         self.assertIn("NO_TRADE",message)
 
     def test_multi_factor_dashboard_has_on_demand_analysis_controls(self):
