@@ -88,30 +88,55 @@ class NewsRadar:
         return "MARKET_NEWS"
 
     @staticmethod
-    def _published_is_fresh(published):
+    def _parse_published_datetime(published):
+        if not published:
+            return None
+        try:
+            parsed = parsedate_to_datetime(published)
+        except (TypeError, ValueError, OverflowError):
+            try:
+                parsed = datetime.fromisoformat(published.replace("Z", "+00:00"))
+            except (TypeError, ValueError, OverflowError):
+                return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    @classmethod
+    def _published_is_fresh(cls, published):
         if not published:
             return True
-        try:
-            published_dt = parsedate_to_datetime(published)
-            if published_dt.tzinfo is None:
-                published_dt = published_dt.replace(tzinfo=timezone.utc)
-            age = (datetime.now(timezone.utc) - published_dt.astimezone(timezone.utc)).total_seconds()
-            return age <= MAX_AGE_HOURS * 3600
-        except (TypeError, ValueError, OverflowError):
-            return True
+        published_dt = cls._parse_published_datetime(published)
+        if published_dt is None:
+            return False
+        age = (datetime.now(timezone.utc) - published_dt).total_seconds()
+        return -2 * 3600 <= age <= MAX_AGE_HOURS * 3600
 
     def _parse_feed(self, content, source_hint=""):
         root = ET.fromstring(content)
         items = {}
-        for node in root.findall(".//item"):
-            title = _clean(node.findtext("title"))
-            url = _clean(node.findtext("link"))
-            guid = _clean(node.findtext("guid")) or url
-            source_node = node.find("source")
-            source = _clean(source_node.text if source_node is not None else "") or source_hint
-            source_url = _clean(source_node.attrib.get("url", "") if source_node is not None else "")
-            published = _clean(node.findtext("pubDate"))
-            description = _clean(node.findtext("description"))
+        atom_ns = "{http://www.w3.org/2005/Atom}"
+        nodes = root.findall(".//item") or root.findall(f".//{atom_ns}entry")
+        for node in nodes:
+            is_atom = node.tag.endswith("entry")
+            if is_atom:
+                title = _clean(node.findtext(f"{atom_ns}title"))
+                link_node = node.find(f"{atom_ns}link")
+                url = _clean((link_node.attrib.get("href") or link_node.text) if link_node is not None else "")
+                guid = _clean(node.findtext(f"{atom_ns}id")) or url
+                source = source_hint
+                source_url = ""
+                published = _clean(node.findtext(f"{atom_ns}published") or node.findtext(f"{atom_ns}updated"))
+                description = _clean(node.findtext(f"{atom_ns}summary") or node.findtext(f"{atom_ns}content"))
+            else:
+                title = _clean(node.findtext("title"))
+                url = _clean(node.findtext("link"))
+                guid = _clean(node.findtext("guid")) or url
+                source_node = node.find("source")
+                source = _clean(source_node.text if source_node is not None else "") or source_hint
+                source_url = _clean(source_node.attrib.get("url", "") if source_node is not None else "")
+                published = _clean(node.findtext("pubDate"))
+                description = _clean(node.findtext("description"))
             if not title or not url or not guid or not self._published_is_fresh(published):
                 continue
             domain = _domain(source_url) or _domain(url)
@@ -165,10 +190,8 @@ class NewsRadar:
                 errors.append(source_name + ": " + type(exc).__name__)
 
         def sort_key(item):
-            try:
-                return parsedate_to_datetime(item["published_at"]).timestamp()
-            except Exception:
-                return 0
+            published = self._parse_published_datetime(item["published_at"])
+            return published.timestamp() if published else 0
 
         result = sorted(items.values(), key=sort_key, reverse=True)
         self.last_fetch_diagnostics = {

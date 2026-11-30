@@ -156,6 +156,22 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertEqual(news.last_fetch_diagnostics["freshness_window_hours"],24)
         self.assertEqual(news.last_fetch_diagnostics["fallback_feeds_total"],6)
 
+    def test_news_parser_supports_atom_feeds_and_iso_dates(self):
+        atom = b"""<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry><title>Ethereum protocol update</title>
+          <id>https://blog.ethereum.org/posts/update-1</id>
+          <link href="https://blog.ethereum.org/posts/update-1"/>
+          <updated>2026-11-30T10:00:00Z</updated>
+          <summary>Protocol development update</summary></entry>
+        </feed>"""
+        news=NewsRadar(self.db,session=FakeSession({}))
+        items=news._parse_feed(atom,"Ethereum Foundation")
+        self.assertEqual(len(items),1)
+        item=next(iter(items.values()))
+        self.assertEqual(item["source_tier"],"OFFICIAL_SOURCE")
+        self.assertTrue(NewsRadar._published_is_fresh(item["published_at"]))
+
     def test_news_fetch_reports_source_errors_instead_of_silent_zero(self):
         class BrokenSession:
             def get(self,url,**kwargs):
