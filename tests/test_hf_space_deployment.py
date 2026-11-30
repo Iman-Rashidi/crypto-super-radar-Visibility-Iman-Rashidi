@@ -52,6 +52,12 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
         self.assertNotIn("sdk: docker", header)
         self.assertNotIn("app_port:", header)
 
+    def test_dashboard_polling_uses_timer_not_load_every_argument(self):
+        source = (ROOT / "app.py").read_text(encoding="utf-8")
+        self.assertIn("refresh_timer = gr.Timer(60)", source)
+        self.assertIn("refresh_timer.tick(refresh_view", source)
+        self.assertNotIn("demo.load(refresh_view, outputs=[status, cycle, trades, markets, gems], every=60)", source)
+
     def test_mocked_turso_snapshot_is_read_only_and_renders_four_panels(self):
         connection = FakeConnection()
         panels = app.load_panels(lambda: connection)
