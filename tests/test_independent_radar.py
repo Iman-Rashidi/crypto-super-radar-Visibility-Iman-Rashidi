@@ -212,6 +212,15 @@ class IndependentRadarTests(unittest.TestCase):
         from independent_radar.news_radar import _clean
         self.assertEqual(_clean("<p>Market <b>shock</b></p>"), "Market shock")
 
+    def test_news_filters_educational_basics_articles(self):
+        self.assertTrue(NewsRadar._is_low_value_content("DeFi Basics", "DeFi 101 explains decentralized finance"))
+        self.assertFalse(NewsRadar._is_low_value_content("SEC approves spot Bitcoin ETF"))
+
+    def test_news_ticker_extraction_identifies_bitcoin_and_explicit_ticker(self):
+        tickers = NewsRadar._extract_tickers("Coinbase CEO discusses Bitcoin and $WLFI")
+        self.assertIn("BTC", tickers)
+        self.assertIn("WLFI", tickers)
+
     def test_news_category_marks_dump_risk(self):
         self.assertEqual(NewsRadar._category("Crypto liquidity drain and rug pull"),"RISK")
 
