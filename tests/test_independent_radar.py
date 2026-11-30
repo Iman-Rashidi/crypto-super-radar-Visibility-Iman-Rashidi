@@ -245,7 +245,7 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn('with gr.Tab("📡 Independent Radar (رادار مستقل)"):', radar)
         self.assertIn('independent_radar.db', (Path(__file__).resolve().parents[1] / "independent_radar" / "engine.py").read_text(encoding="utf-8"))
 
-    def test_background_scan_never_sends_telegram_alerts(self):
+    def test_background_scan_runs_research_alert_scans(self):
         import independent_radar.app as radar_app
 
         class StopLoop(Exception):
