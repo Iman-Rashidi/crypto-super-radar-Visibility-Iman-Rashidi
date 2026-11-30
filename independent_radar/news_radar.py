@@ -177,7 +177,17 @@ class NewsRadar:
     def scan_and_notify(self, send_alerts=True, limit=5):
         found = self.fetch()
         new_items, sent = 0, 0
-        errors = list(getattr(self, "last_fetch_diagnostics", {}).get("errors", []))
+        diagnostics = getattr(self, "last_fetch_diagnostics", {})
+        errors = list(diagnostics.get("errors", []))
+        if not found:
+            errors.append(
+                "RSS summary: Google News {}/5 queries, {} items; fallback feeds {}/2, {} items.".format(
+                    diagnostics.get("google_news_queries_ok", 0),
+                    diagnostics.get("google_news_items", 0),
+                    diagnostics.get("fallback_feeds_ok", 0),
+                    diagnostics.get("fallback_items", 0),
+                )
+            )
         token = os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN", "").strip()
         chat = os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID", "").strip()
         for item in found[:max(1, min(limit, 60))]:
