@@ -154,10 +154,14 @@ class NewsRadar:
                     volume=float((pair.get("volume") or {}).get("h24") or 0)
                     if liquidity < 5000 or volume < 5000:
                         continue
+                    from independent_radar.engine import score_pair
+                    screening = score_pair(pair)
                     matches.append({"symbol":ticker,"name":base.get("name") or ticker,
                         "chain":pair.get("chainId"),"contract":base.get("address"),
                         "liquidity_usd":round(liquidity),"volume_24h_usd":round(volume),
-                        "change_24h_pct":(pair.get("priceChange") or {}).get("h24"),"url":pair.get("url")})
+                        "change_24h_pct":(pair.get("priceChange") or {}).get("h24"),
+                        "score":screening["score"],"status":screening["status"],
+                        "risk_flags":screening["risk_flags"],"url":pair.get("url")})
                 results.extend(matches[:2])
             except Exception:
                 continue
@@ -404,7 +408,7 @@ class NewsRadar:
                     f"<b>سناریوی مثبت:</b> {esc(analysis['bull_case_fa'])}\n"
                     f"<b>سناریوی منفی:</b> {esc(analysis['bear_case_fa'])}\n"
                     f"<b>واکنش قیمت:</b> {esc(analysis['market_reaction_fa'])}\n"
-                    f"<b>شکار توکن مرتبط:</b> {esc('; '.join(str(x.get('symbol')) + ' / ' + str(x.get('chain')) + ' / نقدینگی ' + str(x.get('liquidity_usd')) + ' دلار' for x in token_hunt) if token_hunt else 'نماد جدید قابل جست‌وجو پیدا نشد')}\n"
+                    f"<b>شکار و غربال توکن مرتبط:</b> {esc('; '.join(str(x.get('symbol')) + ' / ' + str(x.get('chain')) + ' / امتیاز ' + str(x.get('score')) + '/100 / ' + str(x.get('status')) + ' / نقدینگی ' + str(x.get('liquidity_usd')) + ' دلار / ' + str(x.get('url') or '') for x in token_hunt) if token_hunt else 'نماد جدید قابل جست‌وجو پیدا نشد')}\n"
                     f"خلاصه خبر: {esc(summary_fa)}\n"
                     f"منبع: {esc(item['source'])} · {esc(item['source_tier'])}\n"
                     f"زمان: {esc(item['published_at'])}\n"
