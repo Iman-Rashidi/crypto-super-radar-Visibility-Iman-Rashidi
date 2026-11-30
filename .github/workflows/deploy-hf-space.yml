@@ -79,6 +79,13 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$HF_TOKEN" || { echo "HF_TOKEN is missing; no Space changes were made."; exit 1; }
+          for key in TURSO_DATABASE_URL TURSO_AUTH_TOKEN CSR_ADMIN_TOKEN; do
+            if [[ -z "${!key:-}" ]]; then
+              echo "Required Hugging Face Space secret is missing: ${key}. Deployment aborted before modifying the Space."
+              exit 1
+            fi
+          done
+          echo "All required Hugging Face Space secrets are present."
           python - <<'PY'
           import os
           from huggingface_hub import HfApi
