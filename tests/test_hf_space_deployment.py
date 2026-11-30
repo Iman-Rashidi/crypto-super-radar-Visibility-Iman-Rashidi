@@ -58,6 +58,14 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
         self.assertIn("refresh_timer.tick(refresh_view", source)
         self.assertNotIn("demo.load(refresh_view, outputs=[status, cycle, trades, markets, gems], every=60)", source)
 
+    def test_zerogpu_probe_is_registered_as_hidden_gradio_handler(self):
+        source = (ROOT / "app.py").read_text(encoding="utf-8")
+        self.assertIn("try:\n    import spaces", source)
+        self.assertIn("@spaces.GPU(duration=1)", source)
+        self.assertIn('zerogpu_probe_button = gr.Button("ZeroGPU probe", visible=False)', source)
+        self.assertIn("zerogpu_probe_button.click(fn=_zerogpu_probe, inputs=None, outputs=None)", source)
+        self.assertIn('except ImportError', source)
+
     def test_mocked_turso_snapshot_is_read_only_and_renders_four_panels(self):
         connection = FakeConnection()
         panels = app.load_panels(lambda: connection)
