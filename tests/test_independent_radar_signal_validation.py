@@ -122,6 +122,28 @@ class SignalValidatorTests(unittest.TestCase):
         pending = self.validator.get_pending_assets(now=start + timedelta(hours=37))
         self.assertEqual(pending, [])
 
+    def test_pending_asset_queue_rotates_to_newer_near_due_assets(self):
+        start = datetime(2026, 11, 30, 0, 0, tzinfo=timezone.utc)
+        rows = [
+            self.row(price=100, address=f"TokenAddress{i:02d}")
+            for i in range(45)
+        ]
+        self.validator.record_discoveries(rows, observed_at=start)
+        first_batch = self.validator.get_pending_assets(limit=40, now=start + timedelta(minutes=10))
+        self.assertEqual(len(first_batch), 40)
+
+        sampled = [
+            self.row(price=101, address=item["token_address"])
+            for item in first_batch
+        ]
+        self.validator.record_discoveries(
+            sampled, observed_at=start + timedelta(hours=1, minutes=5)
+        )
+        next_batch = self.validator.get_pending_assets(limit=40, now=start + timedelta(hours=1, minutes=10))
+        next_addresses = [item["token_address"] for item in next_batch]
+        self.assertEqual(next_addresses[:5], [f"TokenAddress{i:02d}" for i in range(40, 45)])
+        self.assertEqual(len(next_batch), 40)
+
     def test_dashboard_discloses_cost_assumption_and_no_tp_sl_simulation(self):
         page = self.validator.dashboard_html()
         self.assertIn("TP/SL", page)

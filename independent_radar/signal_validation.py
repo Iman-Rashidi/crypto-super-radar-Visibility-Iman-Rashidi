@@ -186,7 +186,7 @@ class SignalValidator:
         return {"resolved": resolved, "data_gaps": gaps}
 
     def get_pending_assets(self, limit=40, now=None):
-        """Return assets that still need at least one future-horizon price snapshot."""
+        """Return pending assets ordered by next validation deadline and oldest sample."""
         current = _utc(now)
         pending = {}
         with self.connect() as db:
@@ -195,17 +195,43 @@ class SignalValidator:
             ).fetchall()
             for signal in signals:
                 issued = _utc(signal["issued_at"])
+                unresolved_targets = []
                 for horizon, grace_hours in HORIZONS:
                     outcome = db.execute(
                         "SELECT 1 FROM ir_signal_validation_outcomes WHERE signal_id=? AND horizon_hours=?",
                         (signal["id"], horizon),
                     ).fetchone()
-                    deadline = issued + timedelta(hours=horizon + grace_hours)
+                    target = issued + timedelta(hours=horizon)
+                    deadline = target + timedelta(hours=grace_hours)
                     if not outcome and current <= deadline:
-                        key = (signal["chain_id"], signal["token_address"])
-                        pending[key] = {"chain_id": key[0], "token_address": key[1]}
-                        break
-        return list(pending.values())[:max(1, min(int(limit), 100))]
+                        unresolved_targets.append(target)
+                if not unresolved_targets:
+                    continue
+                key = (signal["chain_id"], signal["token_address"])
+                next_target = min(unresolved_targets)
+                latest = db.execute(
+                    """SELECT MAX(observed_at) FROM ir_signal_validation_observations
+                       WHERE chain_id=? AND token_address=?""",
+                    key,
+                ).fetchone()[0]
+                candidate = {
+                    "chain_id": key[0],
+                    "token_address": key[1],
+                    "_next_target": next_target,
+                    "_last_observed": _utc(latest) if latest else datetime.min.replace(tzinfo=timezone.utc),
+                }
+                existing = pending.get(key)
+                if existing is None or candidate["_next_target"] < existing["_next_target"]:
+                    pending[key] = candidate
+        ordered = sorted(
+            pending.values(),
+            key=lambda item: (item["_next_target"], item["_last_observed"],
+                              item["chain_id"], item["token_address"]),
+        )
+        result = []
+        for item in ordered[:max(1, min(int(limit), 100))]:
+            result.append({"chain_id": item["chain_id"], "token_address": item["token_address"]})
+        return result
 
     def get_stats(self):
         stats = []
