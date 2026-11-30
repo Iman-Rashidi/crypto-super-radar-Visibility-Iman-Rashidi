@@ -36,7 +36,7 @@ class IndependentRadarTests(unittest.TestCase):
         row=engine._candidate(self.pair(), "TEST")
         telegram=engine.format_token_report_telegram(row)
         dashboard=engine.format_token_report_html(row)
-        for label in ("شناسنامه و اعداد کلیدی","جریان نهنگ‌ها","پامپ/دامپ","روانشناسی روایت","راهنمای کیف پول","NO_TRADE"):
+        for label in ("شناسنامه و اعداد کلیدی","جریان نهنگ‌ها","پامپ/دامپ","روایت و احساسات بازار (داده مستقل موجود نیست)","راهنمای کیف پول","NO_TRADE"):
             self.assertIn(label,telegram)
         self.assertIn("داده معتبر معاملات نهنگ در دسترس نیست",telegram)
         self.assertIn("امنیت قرارداد ممیزی نشده",telegram)

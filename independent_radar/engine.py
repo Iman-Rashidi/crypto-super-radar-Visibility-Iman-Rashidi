@@ -413,7 +413,8 @@ class RadarEngine:
         if len(message.encode("utf-16-le"))//2 > 4096:
             plain=html.unescape(message)
             plain=__import__("re").sub(r"<[^>]*>", "", plain)
-            message=plain[:4000]+"\n… گزارش برای رعایت سقف تلگرام کوتاه شد."
+            suffix="\n… گزارش برای رعایت سقف تلگرام کوتاه شد."
+            message=plain.encode("utf-16-le")[:7800].decode("utf-16-le","ignore")+suffix
         if len(message.encode("utf-16-le"))//2 > 4096:
             return {"status":"FAILED","symbol":row.get("token_symbol","?"),"reason":"MESSAGE_TOO_LONG"}
         try:
