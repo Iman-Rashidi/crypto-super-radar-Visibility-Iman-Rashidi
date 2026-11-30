@@ -151,7 +151,7 @@ def do_search(query):
 
 def do_scan():
     try:
-        result=ENGINE.scan_latest()
+        result=ENGINE.scan_latest(send_alerts=False)
         sent=sum(x.get("status")=="SENT" for x in result["alerts"])
         status=f"اسکن خودکار: {result['found']} دارایی، {result['qualified']} واجد شرایط، {sent} هشدار ارسال‌شده."
         if any(x.get("status")=="NOT_CONFIGURED" for x in result["alerts"]):
@@ -161,6 +161,21 @@ def do_scan():
     except Exception as exc:
         return f"اسکن ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
 
+def do_alerts():
+    """Explicitly scan eligible discoveries and send only research alerts to Telegram."""
+    try:
+        result=ENGINE.scan_latest(send_alerts=True)
+        sent=sum(x.get("status")=="SENT" for x in result["alerts"])
+        pending=sum(x.get("status")=="NOT_CONFIGURED" for x in result["alerts"])
+        status=f"ارسال هشدار تلگرام: {sent} پیام با تأیید API ارسال شد."
+        if pending:
+            status+=f" {pending} هشدار به‌دلیل تنظیم‌نبودن Secretهای مستقل ارسال نشد."
+        if result["errors"]:
+            status+=" خطاهای محدود: "+", ".join(result["errors"])
+        return status,dashboard_html()
+    except Exception as exc:
+        return f"ارسال هشدار ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
+
 def add_watch(chain,address):
     try:
         ENGINE.add_watchlist(chain,address)
@@ -168,10 +183,10 @@ def add_watch(chain,address):
     except Exception as exc:
         return f"افزودن ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
 
-def build_tab():
+def render_independent_radar_tab():
     """Mount the independent radar as a sibling tab in the host Gradio Blocks."""
     start_background_scanner()
-    with gr.Tab("📡 Independent Radar"):
+    with gr.Tab("📡 Independent Radar (رادار مستقل)"):
         # Keep the light theme scoped to this tab; do not override the legacy dashboard.
         scoped_css = CSS.replace(
             "body,.gradio-container{background:#f8fafc!important;color:#0f172a!important;font-family:Vazirmatn,Tahoma,Arial,sans-serif!important}",
@@ -183,7 +198,8 @@ def build_tab():
         with gr.Row():
             query=gr.Textbox(label="جست‌وجوی دستی نام، نماد یا قرارداد",placeholder="مثلاً PEPE یا آدرس قرارداد",scale=4)
             search_btn=gr.Button("جست‌وجوی رادار",variant="primary")
-            scan_btn=gr.Button("اسکن توکن‌های تازه")
+            scan_btn=gr.Button("اسکن خودکار DexScreener")
+            alert_btn=gr.Button("ارسال هشدار به تلگرام")
             refresh_btn=gr.Button("به‌روزرسانی")
         with gr.Row():
             chain=gr.Dropdown(choices=sorted(["solana","ethereum","base","bsc","arbitrum","polygon","optimism","avalanche","sui","ton"]),value="solana",label="شبکه واچ‌لیست")
@@ -192,6 +208,7 @@ def build_tab():
         dashboard=gr.HTML(dashboard_html(),elem_id="ir-dashboard")
         search_btn.click(do_search,inputs=query,outputs=[status,dashboard])
         scan_btn.click(do_scan,outputs=[status,dashboard])
+        alert_btn.click(do_alerts,outputs=[status,dashboard])
         refresh_btn.click(refresh_view,outputs=[status,dashboard])
         add_btn.click(add_watch,inputs=[chain,address],outputs=[status,dashboard])
         timer=gr.Timer(600)
@@ -199,11 +216,11 @@ def build_tab():
 
 
 def build_app():
-    """Standalone entry point retained for local testing; production mounts build_tab()."""
+    """Standalone entry point retained for local testing; the host dashboard mounts render_independent_radar_tab()."""
     with gr.Blocks(title="Independent Radar — Crypto Discovery",
         theme=gr.themes.Soft(primary_hue="blue",secondary_hue="slate",neutral_hue="slate")) as demo:
         with gr.Tabs():
-            build_tab()
+            render_independent_radar_tab()
     return demo
 
 if __name__=="__main__":
