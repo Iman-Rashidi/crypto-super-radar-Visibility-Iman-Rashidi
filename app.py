@@ -98,32 +98,42 @@ def _format_cycle(snapshot):
 
 
 def _format_trades(snapshot):
-    candidates = _records(snapshot, ("trade", "position", "execution", "ledger"))
-    rows = [row for _, row in candidates]
-    closed = [r for r in rows if str(_key(r, "status", "state", "position_status") or "").lower()
-              in {"closed", "fully_closed", "closed_reconciled", "settled"}]
-    pnls = []
-    for row in closed:
-        pnl = _key(row, "netpnl", "realizedpnl", "realized_pnl", "pnl_net", "net_profit")
+    """Prefer the canonical BloFin Demo POSITION_CLOSED events, never paper trades."""
+    demo_events = []
+    outbox = snapshot.get("csr_notion_event_outbox", [])
+    for row in outbox:
         try:
-            if pnl is not None:
-                pnls.append(float(pnl))
+            event = json.loads(row.get("payload_json") or "{}")
         except (TypeError, ValueError):
-            pass
-    wins = sum(1 for value in pnls if value > 0)
-    vetoed = sum(1 for row in rows if str(_key(row, "groq_vetoed", "veto_status", "advisory_status") or "").lower()
-                 in {"1", "true", "yes", "groq_veto", "groq_vetoed", "approved_with_groq_veto"})
-    if not rows:
-        return "رکورد معامله در جداول شناسایی‌شده پیدا نشد؛ اعداد صفر فرض نمی‌شوند."
-    win_rate = f"{(wins / len(pnls) * 100):.1f}%" if pnls else "ناموجود"
-    net = f"{sum(pnls):+.4f}" if pnls else "ناموجود"
-    return (f"- معاملات بسته‌شده قابل‌شناسایی: **{len(closed)}** از هدف ۵۰\n"
-            f"- نرخ برد (فقط رکوردهای دارای Net PnL): **{win_rate}**\n"
-            f"- Net PnL تجمیعی: **{net}**\n"
-            f"- رکوردهای Groq veto قابل‌شناسایی: **{vetoed}**\n\n"
-            "این اعداد فقط وقتی معتبرند که جدول/ستون‌های موجود با قرارداد داده حساب Demo منطبق باشند. "
-            f"رکوردهای دارای PnL: {len(pnls)}؛ کل رکوردهای نامزد: {len(rows)}.")
+            continue
+        if str(event.get("actor", "")).lower() == "blofin demo" and event.get("event_type") == "POSITION_CLOSED":
+            details = event.get("details") or {}
+            if isinstance(details, str):
+                try:
+                    details = json.loads(details)
+                except ValueError:
+                    details = {}
+            pnl = details.get("realizedPnl") if isinstance(details, dict) else None
+            try:
+                demo_events.append(float(pnl))
+            except (TypeError, ValueError):
+                demo_events.append(None)
 
+    audit_text = " ".join(str(row.get("payload_json", "")) for row in snapshot.get("csr_challenge1_audit_events", []))
+    vetoed = audit_text.lower().count("groq_veto")
+    if demo_events:
+        known = [value for value in demo_events if value is not None]
+        wins = sum(1 for value in known if value > 0)
+        win_rate = f"{wins / len(known) * 100:.1f}%" if known else "ناموجود"
+        net = f"{sum(known):+.4f} USDT" if known else "ناموجود"
+        return (f"- معاملات بسته‌شده تأییدشده BloFin Demo: **{len(demo_events)}** از هدف ۵۰\\n"
+                f"- نرخ برد بر اساس realizedPnl: **{win_rate}**\\n"
+                f"- Net PnL (realizedPnl ثبت‌شده صرافی): **{net}**\\n"
+                f"- رخدادهای Groq veto در Audit payload: **{vetoed}**\\n"
+                f"- رکوردهای دارای realizedPnl: {len(known)} از {len(demo_events)}")
+    return ("رکورد POSITION_CLOSED حساب BloFin Demo در outbox پیدا نشد؛ "
+            "کارنامه و PnL به‌صورت صفر یا ساختگی نمایش داده نمی‌شوند. "
+            f"تعداد رخدادهای Groq veto قابل‌شناسایی در Audit: {vetoed}." )
 
 def _format_markets(snapshot):
     candidates = _records(snapshot, ("signal", "analysis", "market", "decision", "scan"))
