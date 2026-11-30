@@ -168,10 +168,17 @@ def add_watch(chain,address):
     except Exception as exc:
         return f"افزودن ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
 
-def build_app():
+def build_tab():
+    """Mount the independent radar as a sibling tab in the host Gradio Blocks."""
     start_background_scanner()
-    with gr.Blocks(title="Independent Radar — Crypto Discovery",css=CSS,
-        theme=gr.themes.Soft(primary_hue="blue",secondary_hue="slate",neutral_hue="slate")) as demo:
+    with gr.Tab("📡 Independent Radar"):
+        # Keep the light theme scoped to this tab; do not override the legacy dashboard.
+        scoped_css = CSS.replace(
+            "body,.gradio-container{background:#f8fafc!important;color:#0f172a!important;font-family:Vazirmatn,Tahoma,Arial,sans-serif!important}",
+            "#ir-shell{background:#f8fafc!important;color:#0f172a!important;font-family:Vazirmatn,Tahoma,Arial,sans-serif!important}"
+        ).replace(".gradio-container{max-width:1480px!important;margin:auto!important}footer{display:none!important}", "")
+        scoped_css = scoped_css.replace(".gradio-container *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}", "#ir-shell *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}")
+        gr.HTML("<style>" + scoped_css + "</style>")
         status=gr.Markdown("آماده؛ موتور مستقل و بدون اتصال معاملاتی.")
         with gr.Row():
             query=gr.Textbox(label="جست‌وجوی دستی نام، نماد یا قرارداد",placeholder="مثلاً PEPE یا آدرس قرارداد",scale=4)
@@ -182,14 +189,23 @@ def build_app():
             chain=gr.Dropdown(choices=sorted(["solana","ethereum","base","bsc","arbitrum","polygon","optimism","avalanche","sui","ton"]),value="solana",label="شبکه واچ‌لیست")
             address=gr.Textbox(label="آدرس قرارداد",placeholder="Token contract address")
             add_btn=gr.Button("افزودن به واچ‌لیست")
-        dashboard=gr.HTML(dashboard_html())
+        dashboard=gr.HTML(dashboard_html(),elem_id="ir-dashboard")
         search_btn.click(do_search,inputs=query,outputs=[status,dashboard])
         scan_btn.click(do_scan,outputs=[status,dashboard])
         refresh_btn.click(refresh_view,outputs=[status,dashboard])
         add_btn.click(add_watch,inputs=[chain,address],outputs=[status,dashboard])
-        demo.load(refresh_view,outputs=[status,dashboard])
+        demo_load=gr.Button("بارگذاری رادار",visible=False)
+        demo_load.click(refresh_view,outputs=[status,dashboard])
         timer=gr.Timer(600)
         timer.tick(refresh_view,outputs=[status,dashboard])
+
+
+def build_app():
+    """Standalone entry point retained for local testing; production mounts build_tab()."""
+    with gr.Blocks(title="Independent Radar — Crypto Discovery",
+        theme=gr.themes.Soft(primary_hue="blue",secondary_hue="slate",neutral_hue="slate")) as demo:
+        with gr.Tabs():
+            build_tab()
     return demo
 
 if __name__=="__main__":
