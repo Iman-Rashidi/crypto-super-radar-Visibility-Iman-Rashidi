@@ -5,9 +5,11 @@ from datetime import datetime, timezone
 import gradio as gr
 from independent_radar.engine import MARKET_IDS, RadarEngine
 from independent_radar.market_intelligence import MarketIntelligence
+from independent_radar.signal_validation import SignalValidator
 
 ENGINE=RadarEngine()
 INTELLIGENCE=MarketIntelligence(session=ENGINE.session)
+SIGNAL_VALIDATOR=SignalValidator(ENGINE.db_path)
 _SCANNER_STARTED=False
 _SCANNER_LOCK=threading.Lock()
 _LAST_SCAN_STATUS="هنوز اسکن خودکار ثبت نشده است."
@@ -19,6 +21,7 @@ def _background_scan_loop():
         try:
             with _SCANNER_LOCK:
                 discovery=ENGINE.scan_latest(send_alerts=True)
+                SIGNAL_VALIDATOR.record_discoveries(discovery.get("items", []))
                 news=ENGINE.news.scan_and_notify(send_alerts=True)
                 _LAST_SCAN_STATUS=("اسکن خودکار موفق · کشف: {} · خبر: {} · ارسال خبر: {} · خطا: {}"
                     .format(discovery.get("found",0),news.get("found",0),news.get("sent",0),
@@ -184,6 +187,7 @@ def dashboard_html(engine=ENGINE):
  <div class="section-title">تحلیلگر اخبار اثرگذار بر کریپتو و بورس</div>
  <div class="table-wrap"><table><thead><tr><th>رویداد و منبع</th><th>اولویت</th><th>جهت و امتیازها</th><th>دارایی‌های مرتبط</th><th>تحلیلگر</th><th>لینک</th></tr></thead><tbody>{news_rows_html}</tbody></table></div>
  <div class="section-title">واچ‌لیست شخصی</div><div class="table-wrap"><table><thead><tr><th>نام</th><th>نماد / قرارداد</th><th>شبکه</th><th>قیمت USD</th><th>وضعیت</th></tr></thead><tbody>{watch_html}</tbody></table></div>
+ {SIGNAL_VALIDATOR.dashboard_html()}
  <div class="notice" style="margin-top:18px">این موتور فقط داده عمومی را غربال می‌کند. امتیاز، ممیزی امنیت قرارداد نیست و هیچ تضمینی برای رشد یا امکان فروش نمی‌دهد. هیچ کیف پول، API صرافی یا مسیر سفارش‌گذاری در این نسخه وجود ندارد.</div>
  <div class="muted" style="margin-top:10px">آخرین رندر داشبورد: {stamp} · منبع داده: DexScreener و CoinGecko · {esc(market_error)}</div>
  <div id="ir-status" style="margin-top:8px">وضعیت اسکن خودکار: {esc(_LAST_SCAN_STATUS)}</div>
@@ -195,6 +199,7 @@ def refresh_view():
 def do_search(query):
     try:
         rows=ENGINE.search(query)
+        SIGNAL_VALIDATOR.record_discoveries(rows)
         return f"جست‌وجوی دستی کامل شد؛ {len(rows)} جفت‌ارز ذخیره شد.",dashboard_html()
     except Exception as exc:
         return f"جست‌وجو ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
@@ -202,6 +207,7 @@ def do_search(query):
 def do_scan():
     try:
         result=ENGINE.scan_latest(send_alerts=False)
+        SIGNAL_VALIDATOR.record_discoveries(result.get("items", []))
         status=f"اسکن کامل شد: {result['found']} دارایی، {result['qualified']} واجد شرایط. این عملیات پیام تلگرام ارسال نمی‌کند."
         if result["errors"]: status+=" خطاهای محدود: "+", ".join(result["errors"])
         return status,dashboard_html()
@@ -212,6 +218,7 @@ def do_alerts():
     """Explicitly scan eligible discoveries and send only research alerts to Telegram."""
     try:
         result=ENGINE.scan_latest(send_alerts=True)
+        SIGNAL_VALIDATOR.record_discoveries(result.get("items", []))
         sent=sum(x.get("status")=="SENT" for x in result["alerts"])
         pending=sum(x.get("status")=="NOT_CONFIGURED" for x in result["alerts"])
         status=f"ارسال هشدار تلگرام: {sent} پیام با تأیید API ارسال شد."
@@ -251,6 +258,7 @@ def do_market_intelligence(symbol,chain,address):
         row=None
         if address:
             matches=ENGINE.search(address,limit=20)
+            SIGNAL_VALIDATOR.record_discoveries(matches)
             row=next((item for item in matches if item.get("token_address","").lower()==address.lower()),None)
             if row is None:
                 return "قرارداد در نتایج DexScreener تطبیق داده نشد؛ تحلیل متوقف شد.",dashboard_html(),""
