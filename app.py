@@ -338,6 +338,23 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 .empty{padding:14px;color:#94a3b8;text-align:center}.foot{margin-top:18px;border-top:1px solid #1e293b;padding-top:12px;color:#64748b;font-size:10px}
 @media(max-width:850px){.markets{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:560px){.csr{padding:12px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.markets{grid-template-columns:1fr}h1{font-size:18px}.value{font-size:15px}}
+/* Explicit contrast rules: prevent Gradio/browser theme inheritance from dimming dashboard text. */
+.csr{color-scheme:dark!important;background:#0b1120!important;color:#f8fafc!important}
+.csr h1,.csr .section,.csr .head,.csr .card,.csr .stat,.csr .market,
+.csr .market-head,.csr strong,.csr b,.csr summary{color:#f8fafc!important}
+.csr .sub,.csr .label,.csr .empty{color:#cbd5e1!important}
+.csr .value{color:#f8fafc!important}
+.csr .market p,.csr td{color:#e2e8f0!important}
+.csr th{color:#f8fafc!important;background:#1e293b!important}
+.csr .green{color:#4ade80!important}.csr .red{color:#fb7185!important}
+.csr .yellow{color:#fbbf24!important}.csr .muted{color:#cbd5e1!important}
+.csr .card{background:#142139!important;border-color:#334155!important}
+.csr .stat,.csr .market{background:#17263f!important;border-color:#3b4b63!important}
+.csr table{background:#111d33!important}
+.csr td{border-bottom-color:#334155!important}
+.csr a{color:#7dd3fc!important;text-decoration:underline}
+.csr .foot{color:#94a3b8!important;border-top-color:#334155!important}
+@media(max-width:560px){.csr .section{font-size:15px!important}.csr .value{font-size:16px!important}}
 </style>
 <div class="csr" dir="rtl" lang="fa">
 <div class="head"><div><h1>◈ CRYPTO SUPER RADAR</h1><div class="sub">داشبورد نظارتی زنده · فقط‌خواندنی · Turso Cloud</div></div><span class="green">● TURSO CONNECTED</span></div>
