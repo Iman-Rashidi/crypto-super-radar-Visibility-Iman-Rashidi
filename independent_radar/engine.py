@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 import requests
+from independent_radar.news_radar import NewsRadar
 
 DEX = "https://api.dexscreener.com"
 COINGECKO = "https://api.coingecko.com/api/v3"
@@ -67,6 +68,7 @@ class RadarEngine:
         self.db_path=str(db_path or os.getenv("INDEPENDENT_RADAR_DB_PATH",str(data_dir/"independent_radar.db")))
         self.session=session or requests
         self.initialize()
+        self.news = NewsRadar(self.db_path, session=self.session)
 
     @contextmanager
     def connect(self):
