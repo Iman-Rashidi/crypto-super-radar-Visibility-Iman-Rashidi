@@ -446,7 +446,7 @@ class NewsRadar:
                     f"<b>سناریوی مثبت:</b> {esc(analysis['bull_case_fa'])}\n"
                     f"<b>سناریوی منفی:</b> {esc(analysis['bear_case_fa'])}\n"
                     f"<b>واکنش قیمت:</b> {esc(analysis['market_reaction_fa'])}\n"
-                    f"<b>شکار و غربال توکن مرتبط:</b> {esc('; '.join(str(x.get('symbol')) + ' / ' + str(x.get('chain')) + ' / امتیاز ' + str(x.get('score')) + '/100 / ' + str(x.get('status')) + ' / نقدینگی ' + str(x.get('liquidity_usd')) + ' دلار / ' + str(x.get('url') or '') for x in token_hunt) if token_hunt else 'نماد جدید قابل جست‌وجو پیدا نشد')}\n"
+                    f"<b>شکار و غربال توکن مرتبط:</b> {esc('; '.join(str(x.get('name') or x.get('symbol')) + ' (' + str(x.get('symbol')) + ') / ' + str(x.get('chain')) + ' / قرارداد ' + str(x.get('contract')) + ' / امتیاز ' + str(x.get('score')) + '/100 / ' + {'QUALIFIED_RESEARCH':'واجد شرایط پژوهشی','EARLY_SIGNAL':'نشانه اولیه','STRONG_SETUP':'شتاب قوی','HIGH_RISK':'ریسک بالا','POSSIBLE_DUMP':'احتمال تخلیه','NEW_UNVERIFIED':'جدید و تأییدنشده','WATCH':'فقط پایش'}.get(str(x.get('status')), 'نامشخص') + ' / نقدینگی ' + str(x.get('liquidity_usd')) + ' دلار / ' + str(x.get('url') or '') for x in token_hunt) if token_hunt else 'نماد جدید قابل جست‌وجو پیدا نشد')}\n"
                     f"خلاصه خبر: {esc(summary_fa)}\n"
                     f"منبع: {esc(item['source'])} · {tier_fa}\n"
                     f"زمان: {esc(item['published_at'])}\n"
