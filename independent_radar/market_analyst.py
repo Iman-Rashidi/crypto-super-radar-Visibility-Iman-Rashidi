@@ -6,7 +6,7 @@ from difflib import SequenceMatcher
 from urllib.parse import quote
 
 MARKET_TICKERS = {
-    "BTC": "BTC-USD", "ETH": "ETH-USD", "SOL": "SOL-USD", "XRP": "XRP-USD",
+    "BTC": "BTC-USD", "ETH": "ETH-USD", "SOL": "SOL-USD", "XRP": "XRP-USD", "DOGE": "DOGE-USD",
     "NASDAQ": "^IXIC", "S&P 500": "^GSPC", "DAX": "^GDAXI",
     "GOLD": "GC=F", "OIL": "CL=F", "USD": "DX-Y.NYB", "EUR/USD": "EURUSD=X",
     "NVDA": "NVDA", "AAPL": "AAPL", "MSFT": "MSFT", "AMZN": "AMZN",
@@ -63,7 +63,8 @@ def source_quality(domain, corroborating_sources=None):
     return min(98, base + min(18, 6 * len(set(corroborating_sources or []))))
 
 def analyze_news(title, description="", source_domain="", corroborating_sources=None):
-    text = (_plain(title) + " " + _plain(description)).lower()
+    raw_text = _plain(title) + " " + _plain(description)
+    text = raw_text.lower()
     matched = [rule for rule in RULES if any(word in text for word in rule[1])]
     if matched:
         event_type, words, base_score, label = max(matched, key=lambda rule: rule[2])
@@ -105,9 +106,17 @@ def analyze_news(title, description="", source_domain="", corroborating_sources=
     elif event_type == "BANKRUPTCY":
         assets = ["BTC", "ETH", "NASDAQ", "S&P 500", "GOLD"]
         direction, rationale = "RISK_OFF", "ورشکستگی یا نکول می‌تواند ریسک سرایت و کاهش تمایل به دارایی‌های پرریسک را افزایش دهد."
-    elif event_type in ("EARNINGS", "M_AND_A"):
+    elif event_type == "EARNINGS":
         assets = ["NASDAQ", "S&P 500"]
-        rationale = "اثر اصلی معمولاً بر سهام شرکت هدف و همتایان آن است؛ بدون شناسایی قطعی ناشر یا نماد، جهت شاخص کل قابل تعیین نیست."
+        if any(w in text for w in ("beat expectations", "beats estimates", "earnings beat", "above expectations", "raises guidance", "raised guidance")):
+            direction, rationale = "POSITIVE", "نتیجه بهتر از انتظار یا افزایش راهنمای مالی می‌تواند از سهام ناشر حمایت کند؛ پایداری اثر به کیفیت درآمد و واکنش بازار وابسته است."
+        elif any(w in text for w in ("miss expectations", "misses estimates", "earnings miss", "below expectations", "cuts guidance", "cut guidance", "profit warning")):
+            direction, rationale = "NEGATIVE", "نتیجه ضعیف‌تر از انتظار یا کاهش راهنمای مالی می‌تواند بر سهام ناشر فشار وارد کند؛ شدت اثر به میزان انحراف و انتظارات قبلی بستگی دارد."
+        else:
+            direction, rationale = "MIXED", "بدون مقایسه روشن با انتظارات یا راهنمای مالی، جهت اثر گزارش درآمد قابل تعیین نیست."
+    elif event_type == "M_AND_A":
+        assets = ["NASDAQ", "S&P 500"]
+        direction, rationale = "MIXED", "اثر ادغام و تملک به قیمت معامله، تأمین مالی، نهاد هدف و واکنش سهامداران بستگی دارد؛ جهت شاخص کل از تیتر به‌تنهایی قابل تعیین نیست."
     elif event_type == "GEOPOLITICS_TRADE":
         assets = ["GOLD", "OIL", "USD", "NASDAQ", "S&P 500", "BTC"]
         direction, rationale = "RISK_OFF", "افزایش ریسک ژئوپلیتیک یا تجاری می‌تواند نوسان و تقاضای دارایی‌های امن را بالا ببرد؛ اثر بر نفت وابسته به عرضه است."
@@ -127,9 +136,11 @@ def analyze_news(title, description="", source_domain="", corroborating_sources=
         if re.search(r"\b" + re.escape(company) + r"\b", text):
             assets.append(ticker)
     for ticker in MARKET_TICKERS:
-        if ticker in {"BTC", "ETH", "SOL", "XRP"}:
+        if ticker in {"BTC", "ETH", "SOL", "XRP", "DOGE"}:
             continue
-        if re.search(r"\$" + re.escape(ticker) + r"\b", text):
+        cashtag = re.search(r"\$" + re.escape(ticker) + r"\b", raw_text)
+        uppercase_symbol = re.search(r"(?<![A-Za-z0-9])" + re.escape(ticker) + r"(?![A-Za-z0-9])", raw_text)
+        if cashtag or uppercase_symbol:
             assets.append(ticker)
     assets = list(dict.fromkeys(asset for asset in assets if asset in MARKET_TICKERS))
 
