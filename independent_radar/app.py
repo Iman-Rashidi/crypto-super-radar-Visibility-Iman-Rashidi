@@ -1,0 +1,177 @@
+"""Hugging Face Gradio dashboard for the independent, research-only radar."""
+from __future__ import annotations
+import html, json, os
+from datetime import datetime, timezone
+import gradio as gr
+from independent_radar.engine import MARKET_IDS, RadarEngine
+
+ENGINE=RadarEngine()
+CSS="""
+@import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap');
+:root{color-scheme:light}
+body,.gradio-container{background:#f8fafc!important;color:#0f172a!important;font-family:Vazirmatn,Tahoma,Arial,sans-serif!important}
+.gradio-container{max-width:1480px!important;margin:auto!important}footer{display:none!important}
+.gradio-container *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}
+#ir-shell{direction:rtl;text-align:right;color:#0f172a}
+#ir-shell .hero{display:flex;align-items:center;gap:18px;padding:24px;border:1px solid #dbeafe;border-radius:22px;background:linear-gradient(120deg,#fff,#eff6ff);box-shadow:0 12px 30px rgba(15,23,42,.06)}
+#ir-shell .radar-mark{width:76px;height:76px;flex:0 0 76px;border-radius:20px;background:#0f2747;display:grid;place-items:center}
+#ir-shell h1{font-size:27px;font-weight:800;margin:0;color:#0f172a}
+#ir-shell .subtitle{color:#475569;margin-top:5px;font-size:13px}
+#ir-shell .pill{display:inline-block;background:#dcfce7;color:#166534;border:1px solid #86efac;padding:5px 12px;border-radius:30px;font-size:11px;font-weight:700}
+#ir-shell .section-title{font-size:17px;font-weight:800;margin:24px 0 12px;color:#0f172a;border-right:4px solid #2563eb;padding-right:10px}
+#ir-shell .cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+#ir-shell .card{background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:15px;box-shadow:0 4px 14px rgba(15,23,42,.035);min-width:0}
+#ir-shell .metric-label{font-size:11px;color:#64748b}
+#ir-shell .metric-value{font-size:21px;font-weight:800;color:#0f172a;margin-top:5px;overflow-wrap:anywhere}
+#ir-shell .markets{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+#ir-shell .market{background:#fff;border:1px solid #e2e8f0;border-radius:15px;padding:14px}
+#ir-shell .market b{font-size:14px;color:#0f172a}
+#ir-shell .price{font-size:18px;font-weight:800;color:#0f172a;margin-top:8px;direction:ltr;text-align:right}
+#ir-shell .positive{color:#15803d!important}#ir-shell .negative{color:#b91c1c!important}#ir-shell .neutral{color:#64748b!important}
+#ir-shell .table-wrap{overflow-x:auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px}
+#ir-shell table{width:100%;border-collapse:collapse;min-width:760px}
+#ir-shell th{background:#f1f5f9;color:#334155;text-align:right;padding:12px;font-size:11px}
+#ir-shell td{border-top:1px solid #e2e8f0;padding:12px;color:#334155;font-size:12px;vertical-align:top}
+#ir-shell .muted{color:#64748b;font-size:11px}
+#ir-shell .tag{display:inline-block;padding:3px 8px;border-radius:20px;font-size:10px;font-weight:700;background:#e0f2fe;color:#075985}
+#ir-shell .tag.good{background:#dcfce7;color:#166534}#ir-shell .tag.warn{background:#fef3c7;color:#92400e}#ir-shell .tag.bad{background:#fee2e2;color:#991b1b}
+#ir-shell .notice{background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:14px;padding:12px;font-size:12px}
+@media(max-width:850px){#ir-shell .markets{grid-template-columns:repeat(2,minmax(0,1fr))}#ir-shell .cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){#ir-shell .hero{padding:14px;gap:10px}#ir-shell .radar-mark{width:56px;height:56px;flex-basis:56px}#ir-shell h1{font-size:20px}}
+"""
+
+def esc(value):
+    return html.escape(str(value if value is not None else "—"),quote=True)
+
+def fmt_num(value):
+    try:
+        n=float(value)
+        return f"{n:,.4f}" if abs(n)<1 else f"{n:,.2f}"
+    except (TypeError,ValueError):
+        return "—"
+
+def tag(status):
+    cls="good" if status=="QUALIFIED_RESEARCH" else ("bad" if status=="HIGH_RISK" else "warn")
+    return f'<span class="tag {cls}">{esc(status)}</span>'
+
+def dashboard_html(engine=ENGINE):
+    discoveries=engine.get_discoveries()
+    watchlist=engine.get_watchlist()
+    try:
+        markets=engine.market_snapshot()
+        market_error=""
+    except Exception as exc:
+        markets={}
+        market_error=f"دریافت بازار عمومی موقتاً ناموفق بود: {type(exc).__name__}"
+    market_cards=[]
+    for symbol,coin_id in MARKET_IDS.items():
+        item=markets.get(coin_id) or {}
+        price=item.get("usd"); change=item.get("usd_24h_change")
+        tone="positive" if isinstance(change,(int,float)) and change>=0 else ("negative" if isinstance(change,(int,float)) else "neutral")
+        change_text=f"{change:+.2f}%" if isinstance(change,(int,float)) else "—"
+        market_cards.append(f'<div class="market"><bdi dir="ltr"><b>{symbol}</b></bdi><div class="price">${fmt_num(price)}</div><div class="{tone}">{change_text} · ۲۴ ساعت</div></div>')
+    rows=[]
+    for row in discoveries:
+        try: flags=", ".join(json.loads(row.get("risk_flags_json") or "[]"))
+        except (TypeError,ValueError): flags=""
+        rows.append("<tr>"
+            f"<td><b>{esc(row.get('token_name'))}</b> <bdi dir='ltr'>{esc(row.get('token_symbol'))}</bdi>"
+            f"<div class='muted'>{esc(row.get('chain_id'))} · <span dir='ltr'>{esc(row.get('token_address'))}</span></div></td>"
+            f"<td dir='ltr'>{fmt_num(row.get('price_usd'))}</td><td>${fmt_num(row.get('liquidity_usd'))}</td>"
+            f"<td>${fmt_num(row.get('volume_24h_usd'))}</td><td>{esc(row.get('change_24h_pct'))}%</td>"
+            f"<td><b>{esc(row.get('score'))}/100</b></td><td>{tag(row.get('status'))}<div class='muted'>{esc(flags)}</div></td>"
+            f"<td><a href='{esc(row.get('pair_url'))}' target='_blank' rel='noopener'>نمودار</a></td></tr>")
+    rows_html="".join(rows) or "<tr><td colspan='8'>هنوز کشفی ثبت نشده است؛ جست‌وجوی دستی یا اسکن خودکار را اجرا کن.</td></tr>"
+    watch_rows=[]
+    for row in watchlist:
+        watch_rows.append(f"<tr><td>{esc(row.get('token_name') or 'در انتظار داده')}</td>"
+            f"<td><bdi dir='ltr'>{esc(row.get('token_symbol') or row.get('token_address'))}</bdi></td>"
+            f"<td>{esc(row.get('chain_id'))}</td><td>{fmt_num(row.get('price_usd'))}</td>"
+            f"<td>{tag(row.get('status') or 'PENDING')}</td></tr>")
+    watch_html="".join(watch_rows) or "<tr><td colspan='5'>واچ‌لیست خالی است.</td></tr>"
+    qualified=sum(row.get("status")=="QUALIFIED_RESEARCH" for row in discoveries)
+    stamp=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return f"""
+<div id="ir-shell" dir="rtl" lang="fa">
+ <div class="hero"><div class="radar-mark">
+  <svg width="58" height="58" viewBox="0 0 64 64" aria-label="aircraft radar">
+   <circle cx="32" cy="32" r="27" fill="none" stroke="#38bdf8" stroke-width="1.5"/>
+   <circle cx="32" cy="32" r="18" fill="none" stroke="#38bdf8" stroke-opacity=".7"/>
+   <circle cx="32" cy="32" r="9" fill="none" stroke="#38bdf8" stroke-opacity=".55"/>
+   <path d="M32 5V59M5 32H59" stroke="#38bdf8" stroke-opacity=".35"/>
+   <path d="M32 32L53 11" stroke="#34d399" stroke-width="2.5" stroke-linecap="round"/>
+   <path d="M41 13L53 11L51 23L47 18Z" fill="#f8fafc"/>
+   <path d="M28 34L31 28L34 34L43 39L43 42L34 40L33 48L30 48L30 40L21 42L21 39Z" fill="#f8fafc" transform="rotate(-35 32 38)"/>
+   <circle cx="32" cy="32" r="2.5" fill="#34d399"/>
+  </svg></div>
+  <div><h1>INDEPENDENT RADAR</h1><div class="subtitle">موتور مستقل کشف رمزارز · جست‌وجوی دستی و خودکار · هشدار تلگرام · بدون سفارش‌گذاری</div>
+  <div style="margin-top:10px"><span class="pill">● موتور پژوهشی مستقل · NO_TRADE</span></div></div>
+ </div>
+ <div class="section-title">نمای کلی رادار</div><div class="cards">
+  <div class="card"><div class="metric-label">دارایی‌های کشف‌شده</div><div class="metric-value">{len(discoveries)}</div></div>
+  <div class="card"><div class="metric-label">فرصت‌های واجد شرایط پژوهشی</div><div class="metric-value">{qualified}</div></div>
+  <div class="card"><div class="metric-label">موارد واچ‌لیست</div><div class="metric-value">{len(watchlist)}</div></div>
+  <div class="card"><div class="metric-label">اتصال هشدار تلگرام</div><div class="metric-value" style="font-size:14px">{esc(engine.telegram_status())}</div></div>
+ </div>
+ <div class="section-title">نبض زنده بازارهای اصلی</div><div class="markets">{''.join(market_cards)}</div>
+ <div class="section-title">کشف‌های جدید و رتبه‌بندی</div>
+ <div class="table-wrap"><table><thead><tr><th>دارایی / شبکه</th><th>قیمت USD</th><th>نقدینگی</th><th>حجم ۲۴ساعته</th><th>تغییر ۲۴ساعت</th><th>امتیاز</th><th>وضعیت و ریسک</th><th>منبع</th></tr></thead><tbody>{rows_html}</tbody></table></div>
+ <div class="section-title">واچ‌لیست شخصی</div><div class="table-wrap"><table><thead><tr><th>نام</th><th>نماد / قرارداد</th><th>شبکه</th><th>قیمت USD</th><th>وضعیت</th></tr></thead><tbody>{watch_html}</tbody></table></div>
+ <div class="notice" style="margin-top:18px">این موتور فقط داده عمومی را غربال می‌کند. امتیاز، ممیزی امنیت قرارداد نیست و هیچ تضمینی برای رشد یا امکان فروش نمی‌دهد. هیچ کیف پول، API صرافی یا مسیر سفارش‌گذاری در این نسخه وجود ندارد.</div>
+ <div class="muted" style="margin-top:10px">آخرین رندر داشبورد: {stamp} · منبع داده: DexScreener و CoinGecko · {esc(market_error)}</div>
+</div>"""
+
+def refresh_view():
+    return "داشبورد به‌روزرسانی شد.",dashboard_html()
+
+def do_search(query):
+    try:
+        rows=ENGINE.search(query)
+        return f"جست‌وجوی دستی کامل شد؛ {len(rows)} جفت‌ارز ذخیره شد.",dashboard_html()
+    except Exception as exc:
+        return f"جست‌وجو ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
+
+def do_scan():
+    try:
+        result=ENGINE.scan_latest()
+        sent=sum(x.get("status")=="SENT" for x in result["alerts"])
+        status=f"اسکن خودکار: {result['found']} دارایی، {result['qualified']} واجد شرایط، {sent} هشدار ارسال‌شده."
+        if any(x.get("status")=="NOT_CONFIGURED" for x in result["alerts"]):
+            status+=" تلگرام با Secretهای مستقل پیکربندی نشده است."
+        if result["errors"]: status+=" خطاهای محدود: "+", ".join(result["errors"])
+        return status,dashboard_html()
+    except Exception as exc:
+        return f"اسکن ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
+
+def add_watch(chain,address):
+    try:
+        ENGINE.add_watchlist(chain,address)
+        return "دارایی به واچ‌لیست مستقل اضافه شد.",dashboard_html()
+    except Exception as exc:
+        return f"افزودن ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
+
+def build_app():
+    with gr.Blocks(title="Independent Radar — Crypto Discovery",css=CSS,
+        theme=gr.themes.Soft(primary_hue="blue",secondary_hue="slate",neutral_hue="slate")) as demo:
+        status=gr.Markdown("آماده؛ موتور مستقل و بدون اتصال معاملاتی.")
+        with gr.Row():
+            query=gr.Textbox(label="جست‌وجوی دستی نام، نماد یا قرارداد",placeholder="مثلاً PEPE یا آدرس قرارداد",scale=4)
+            search_btn=gr.Button("جست‌وجوی رادار",variant="primary")
+            scan_btn=gr.Button("اسکن توکن‌های تازه")
+            refresh_btn=gr.Button("به‌روزرسانی")
+        with gr.Row():
+            chain=gr.Dropdown(choices=sorted(["solana","ethereum","base","bsc","arbitrum","polygon","optimism","avalanche","sui","ton"]),value="solana",label="شبکه واچ‌لیست")
+            address=gr.Textbox(label="آدرس قرارداد",placeholder="Token contract address")
+            add_btn=gr.Button("افزودن به واچ‌لیست")
+        dashboard=gr.HTML(dashboard_html())
+        search_btn.click(do_search,inputs=query,outputs=[status,dashboard])
+        scan_btn.click(do_scan,outputs=[status,dashboard])
+        refresh_btn.click(refresh_view,outputs=[status,dashboard])
+        add_btn.click(add_watch,inputs=[chain,address],outputs=[status,dashboard])
+        demo.load(refresh_view,outputs=[status,dashboard])
+        timer=gr.Timer(600)
+        timer.tick(do_scan,outputs=[status,dashboard])
+    return demo
+
+if __name__=="__main__":
+    build_app().queue().launch(server_name="0.0.0.0",server_port=int(os.getenv("PORT","7860")))
