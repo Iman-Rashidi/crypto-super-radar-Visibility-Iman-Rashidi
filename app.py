@@ -361,7 +361,7 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 @media(max-width:560px){.csr .section{font-size:15px!important}.csr .value{font-size:16px!important}}
 </style>
 <div class="csr" dir="rtl" lang="fa">
-<div class="head"><div><h1>◈ CRYPTO SUPER RADAR</h1><div class="sub">داشبورد نظارتی زنده · فقط‌خواندنی · Turso Cloud</div></div><span class="" + db_tone + "">" + db_label + "</span></div>
+<div class="head"><div><h1>◈ CRYPTO SUPER RADAR</h1><div class="sub">داشبورد نظارتی زنده · فقط‌خواندنی · Turso Cloud</div></div><span class="badge __DB_TONE__">__DB_LABEL__</span></div>
 <div class="section">وضعیت چرخه و سلامت ربات</div><div class="grid"><div class="card"><span class="badge __CYCLE_TONE__">__CYCLE_LABEL__</span><p class="sub">وضعیت چرخه از رکورد دیتابیس</p></div><div class="card">__CYCLE__</div></div>
 <div class="section">کارنامه BloFin Demo · CHALLENGE_1_V2</div>
 <div class="stats">
@@ -377,6 +377,8 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 '''
     replacements = {
         "__CYCLE_TONE__": cycle_tone,
+        "__DB_TONE__": db_tone,
+        "__DB_LABEL__": safe(db_label),
         "__CYCLE_LABEL__": safe(cycle_label),
         "__CYCLE__": safe(cycle),
         "__COUNT__": count,
