@@ -1,3 +1,9 @@
+---
+title: CRYPTO SUPER RADAR — Read-Only Dashboard
+sdk: docker
+app_port: 7860
+---
+
 # CRYPTO SUPER RADAR
 
 **Quantitative Crypto Intelligence Platform — Persian-first, zero-cost public-data prototype**

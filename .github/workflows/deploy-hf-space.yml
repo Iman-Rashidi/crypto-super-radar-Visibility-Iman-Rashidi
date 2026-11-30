@@ -1,0 +1,122 @@
+name: Deploy read-only dashboard to Hugging Face Space
+
+on:
+  push:
+    branches:
+      - staging/challenge1-integration-2026-11-16
+    paths:
+      - Dockerfile
+      - README.md
+      - pyproject.toml
+      - requirements.txt
+      - crypto_super_radar/**
+      - tests/test_hf_space_deployment.py
+      - .github/workflows/deploy-hf-space.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: hf-space-read-only-dashboard
+  cancel-in-progress: false
+
+jobs:
+  wait-for-offline-ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Wait for Offline CI on this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 140); do
+            runs="$(gh run list --repo "$GH_REPO" --workflow offline-tests.yml --commit "$TARGET_SHA" --limit 10 --json databaseId,headSha,status,conclusion)"
+            run_id="$(printf '%s' "$runs" | jq -r --arg sha "$TARGET_SHA" '[.[] | select(.headSha == $sha)] | .[0].databaseId // empty')"
+            if [[ -n "$run_id" ]]; then
+              state="$(gh run view "$run_id" --repo "$GH_REPO" --json status,conclusion)"
+              status="$(printf '%s' "$state" | jq -r '.status')"
+              conclusion="$(printf '%s' "$state" | jq -r '.conclusion // ""')"
+              echo "Offline CI run $run_id: status=$status conclusion=$conclusion"
+              if [[ "$status" == "completed" ]]; then
+                [[ "$conclusion" == "success" ]] || { echo "Offline CI did not pass; HF deployment is blocked."; exit 1; }
+                exit 0
+              fi
+            fi
+            sleep 15
+          done
+          echo "Timed out waiting for Offline CI on $TARGET_SHA; HF deployment is blocked."
+          exit 1
+
+  deploy:
+    needs: wait-for-offline-ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Hugging Face deployment client
+        run: python -m pip install --disable-pip-version-check "huggingface_hub>=0.26"
+      - name: Set Space safety variables, sync available secrets, and upload source
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          CSR_ADMIN_TOKEN: ${{ secrets.CSR_ADMIN_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$HF_TOKEN" || { echo "HF_TOKEN is missing; no Space changes were made."; exit 1; }
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          repo_id = "Iman121/crypto-super-radar-dashboard"
+          api = HfApi(token=os.environ["HF_TOKEN"])
+
+          # These are Space Variables, not browser-visible application values.
+          for key in (
+              "CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED",
+              "BLOFIN_DEMO_TRADING_ENABLED",
+              "BLOFIN_DEMO_AUTOPILOT_ENABLED",
+              "BLOFIN_DEMO_SMOKE_TEST_ENABLED",
+          ):
+              api.add_space_variable(repo_id=repo_id, key=key, value="false")
+          api.add_space_variable(
+              repo_id=repo_id, key="BLOFIN_DEMO_AUTOPILOT_ROLE", value="READ_ONLY"
+          )
+
+          # Only non-empty GitHub Secrets are synchronized. Values are never printed.
+          synced = []
+          for key in ("TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN", "CSR_ADMIN_TOKEN"):
+              value = os.environ.get(key, "")
+              if value:
+                  api.add_space_secret(repo_id=repo_id, key=key, value=value)
+                  synced.append(key)
+          print("Space safety variables set to false; synchronized secret names: " + ", ".join(synced))
+
+          api.upload_folder(
+              folder_path=".",
+              repo_id=repo_id,
+              repo_type="space",
+              allow_patterns=[
+                  "Dockerfile",
+                  "README.md",
+                  "pyproject.toml",
+                  "requirements.txt",
+                  "crypto_super_radar/**",
+              ],
+              ignore_patterns=["**/__pycache__/**", "**/*.pyc"],
+              commit_message="Deploy read-only dashboard from staging commit " + os.environ.get("GITHUB_SHA", "unknown"),
+          )
+          print("Hugging Face Space source upload completed.")
+          PY
