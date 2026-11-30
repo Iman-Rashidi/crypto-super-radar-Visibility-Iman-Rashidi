@@ -5,6 +5,7 @@ from unittest.mock import patch
 from independent_radar.engine import RadarEngine, score_pair
 from independent_radar.news_radar import NewsRadar
 from independent_radar.market_analyst import analyze_news, source_quality
+from independent_radar.market_intelligence import analyze_candles, MarketIntelligence
 
 class FakeResponse:
     def __init__(self,payload,content=b""): self.payload=payload; self.content=content
@@ -455,5 +456,38 @@ class IndependentRadarTests(unittest.TestCase):
         source=(Path(__file__).resolve().parents[1]/"independent_radar"/"app.py").read_text(encoding="utf-8")
         self.assertIn("_LOGGER.exception",source)
         self.assertIn("_LAST_SCAN_STATUS",source)
+
+
+    def test_multi_timeframe_candle_analysis_returns_indicators_and_trend(self):
+        candles=[]
+        for i in range(80):
+            close=100+i*0.8
+            candles.append({"open":close-0.2,"high":close+1,"low":close-1,
+                "close":close,"volume":1000+(i%5)*100})
+        result=analyze_candles(candles)
+        self.assertEqual(result["status"],"AVAILABLE")
+        self.assertEqual(result["trend"],"BULLISH")
+        self.assertIsNotNone(result["rsi14"])
+        self.assertIsNotNone(result["ema20"])
+        self.assertIsNotNone(result["atr14"])
+
+    def test_multi_factor_report_does_not_invent_holder_or_whale_data(self):
+        intelligence=MarketIntelligence(session=FakeSession({}))
+        report=intelligence.analyze(row={"chain_id":"solana","token_address":"Mint123",
+            "token_symbol":"TEST","pair_address":""})
+        self.assertEqual(report["trade_authorization"],"NO_TRADE")
+        self.assertIsNone(report["holders"]["holder_count"])
+        self.assertEqual(report["whale"]["status"],"UNAVAILABLE")
+        message=intelligence.format_persian(report)
+        self.assertIn("تعداد کل هولدرها",message)
+        self.assertIn("خرید/فروش کیف پول‌های نهنگ",message)
+        self.assertIn("NO_TRADE",message)
+
+    def test_multi_factor_dashboard_has_on_demand_analysis_controls(self):
+        from pathlib import Path
+        source=(Path(__file__).resolve().parents[1]/"independent_radar"/"app.py").read_text(encoding="utf-8")
+        self.assertIn("تحلیل چندعاملی + ارسال تلگرام",source)
+        self.assertIn("do_market_intelligence",source)
+        self.assertIn("related_news",source)
 
 if __name__=="__main__": unittest.main()
