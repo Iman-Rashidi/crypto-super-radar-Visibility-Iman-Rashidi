@@ -31,7 +31,7 @@ The app does not read `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, Turso credential
 
 ## Signal validation
 
-The independent radar stores directional research hypotheses for `EARLY_SIGNAL`, `STRONG_SETUP`, and `POSSIBLE_DUMP` in its own SQLite validation tables. It records later public-price snapshots and evaluates direction at 1h, 4h, and 24h. Repeated same-status alerts for one token are deduplicated for 24 hours.
+The independent radar stores directional research hypotheses for `EARLY_SIGNAL`, `STRONG_SETUP`, and `POSSIBLE_DUMP` in its own SQLite validation tables. It records later public-price snapshots and evaluates direction at 1h, 4h, and 24h. Repeated same-status alerts for one token are deduplicated for 36 hours so the 24-hour horizon can complete before a new same-status hypothesis is opened.
 
 This is forward snapshot validation, not a historical backtest and not simulated execution. It does not claim TP/SL hits, exchange fills, or realized PnL. The dashboard shows gross market movement translated into directional return and subtracts an explicit 1.00% round-trip cost assumption for sensitivity only; this is not a measured fee or slippage quote. Missing snapshots are marked as data gaps and excluded from win-rate calculations. Only validated horizons enter the accuracy and average-return statistics.
 
