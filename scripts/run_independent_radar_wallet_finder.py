@@ -20,7 +20,7 @@ from independent_radar.market_intelligence import MarketIntelligence
 from independent_radar.whale_behavior import (
     analyze_wallet_flows, build_decision, build_persian_report,
     compare_snapshots, fetch_related_news, fetch_sol_price_usd,
-    fetch_token_market,
+    fetch_token_market, fetch_market_benchmarks,
 )
 
 TARGETS = [
@@ -378,6 +378,8 @@ def main() -> int:
     history = compare_snapshots(output, previous_report)
     output["history_comparison"] = history
     sol_price = fetch_sol_price_usd()
+    benchmarks = fetch_market_benchmarks()
+    output["market_benchmarks"] = benchmarks
     for target in results:
         market = fetch_token_market(target.get("token_address"), target.get("symbol"))
         news = fetch_related_news(target.get("token_address"), target.get("symbol"), target.get("name"))
@@ -417,7 +419,7 @@ def main() -> int:
         target["decision"] = decision
         target["history_comparison"] = token_history
         target["persian_analysis"] = build_persian_report(
-            target, market, flows, technical, sentiment, news, decision, token_history
+            target, market, flows, technical, sentiment, news, decision, token_history, benchmarks
         )
     output["summary"]["targets_with_market_price"] = sum(
         (x.get("market_snapshot") or {}).get("price_usd") is not None for x in results
