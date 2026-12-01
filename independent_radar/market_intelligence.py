@@ -25,6 +25,10 @@ SOLANA_STABLE_MINTS = {
     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": "USDC",
     "Es9vMFrzaCERmJfrF4H2FYD4kCoNkY11McCe8BenwNYB": "USDT",
 }
+SOLANA_QUOTE_MINTS = {
+    **SOLANA_STABLE_MINTS,
+    "So11111111111111111111111111111111111111112": "WSOL",
+}
 SOLANA_DEX_PROGRAMS = {
     "675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v": "RAYDIUM_AMM_V4",
     "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc": "ORCA_WHIRLPOOL",
@@ -225,10 +229,11 @@ class MarketIntelligence:
         result["errors"] = errors
         return result
 
-    def _solana_wallet_activity(self, mint, accounts):
+    def _solana_wallet_activity(self, mint, accounts, signature_limit=3, max_accounts=10):
         """Aggregate sampled token-account evidence by owner; never assert whale trades."""
         audit = {
-            "accounts_requested": min(len(accounts), 10),
+            "accounts_requested": min(len(accounts), max_accounts),
+            "signature_limit_per_account": signature_limit,
             "owner_resolved_accounts": 0,
             "account_info_failures": 0,
             "signature_fetch_failures": 0,
@@ -237,7 +242,7 @@ class MarketIntelligence:
             "transactions_unavailable": 0,
         }
         owners = {}
-        for account in accounts[:10]:
+        for account in accounts[:max_accounts]:
             token_account = account.get("address")
             if not token_account:
                 continue
@@ -261,11 +266,11 @@ class MarketIntelligence:
                 entry["token_balance"] += balance
             entry["token_accounts"].append(token_account)
             try:
-                signatures = self._rpc("getSignaturesForAddress", [token_account, {"limit": 3, "commitment": "confirmed"}]) or []
+                signatures = self._rpc("getSignaturesForAddress", [token_account, {"limit": signature_limit, "commitment": "confirmed"}]) or []
             except Exception:
                 audit["signature_fetch_failures"] += 1
                 continue
-            for signature in signatures[:3]:
+            for signature in signatures[:signature_limit]:
                 sig = signature.get("signature")
                 if not sig:
                     continue
@@ -312,7 +317,7 @@ class MarketIntelligence:
                 all_mints = set(pre_by_mint) | set(post_by_mint)
                 deltas = {asset: post_by_mint.get(asset, 0.0) - pre_by_mint.get(asset, 0.0) for asset in all_mints}
                 delta = deltas.get(mint, 0.0)
-                quote_deltas = {SOLANA_STABLE_MINTS[asset]: value for asset, value in deltas.items() if asset in SOLANA_STABLE_MINTS and abs(value) >= 1e-12}
+                quote_deltas = {SOLANA_QUOTE_MINTS[asset]: value for asset, value in deltas.items() if asset in SOLANA_QUOTE_MINTS and abs(value) >= 1e-12}
                 message = (tx.get("transaction") or {}).get("message") or {}
                 program_ids = set()
                 for instruction in message.get("instructions", []) or []:
@@ -334,7 +339,7 @@ class MarketIntelligence:
                     continue
                 quote_account_deltas = {}
                 for (index, asset), value in account_deltas.items():
-                    if asset not in SOLANA_STABLE_MINTS or abs(value) < 1e-12:
+                    if asset not in SOLANA_QUOTE_MINTS or abs(value) < 1e-12:
                         continue
                     if 0 <= index < len(account_keys):
                         quote_account_deltas[account_keys[index]] = (asset, value)
@@ -581,7 +586,7 @@ class MarketIntelligence:
                         account_details.append(f"{address}: {rendered}")
                     delta_text += " · شواهد ATAها: " + "؛ ".join(account_details)
                 quote_deltas = event.get("quote_asset_deltas") or {}
-                quote_text = "، ".join(f"{asset}: {amount:+.8g}" for asset, amount in quote_deltas.items()) or "تغییر خالص استیبل‌کوین مالک ثبت نشده"
+                quote_text = "، ".join(f"{asset}: {amount:+.8g}" for asset, amount in quote_deltas.items()) or "تغییر خالص دارایی مظنه ثبت نشده"
                 programs = ", ".join(event.get("dex_programs_seen") or []) or "برنامه DEX شناسایی نشد"
                 block_time = event.get("block_time")
                 try:
