@@ -61,6 +61,22 @@ def main() -> int:
     for index, target in enumerate(TARGETS):
         started = datetime.now(timezone.utc).isoformat()
         try:
+            diagnostics = {}
+            for method, params in (
+                ("getTokenSupply", [target["token_address"], {"commitment": "confirmed"}]),
+                ("getTokenLargestAccounts", [target["token_address"], {"commitment": "confirmed"}]),
+            ):
+                probe = requests.post(
+                    SOLANA_RPC,
+                    json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+                    timeout=15,
+                )
+                diagnostics[method] = {
+                    "http_status": probe.status_code,
+                    "body": probe.text[:360],
+                }
+                probe.raise_for_status()
+            print(json.dumps({"symbol": target["symbol"], "rpc_methods": diagnostics}, ensure_ascii=False), flush=True)
             holders = intelligence._solana_holders(target["token_address"])
             audit = holders.get("wallet_sampling_audit") or {}
             results.append({
@@ -91,6 +107,9 @@ def main() -> int:
             "wallets_found": results[-1].get("wallets_found", 0),
             "transactions_examined": results[-1].get("transactions_examined"),
             "audit": results[-1].get("holders", {}).get("wallet_sampling_audit", {}),
+            "error_type": results[-1].get("error_type"),
+            "error": results[-1].get("error"),
+            "holders_reason": results[-1].get("holders", {}).get("reason"),
         }, ensure_ascii=False), flush=True)
         if index < len(TARGETS) - 1:
             time.sleep(2)
