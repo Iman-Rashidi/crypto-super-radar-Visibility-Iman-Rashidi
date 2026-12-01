@@ -185,7 +185,7 @@ def fetch_market_benchmarks(session=None):
     return result
 
 
-def analyze_wallet_flows(target, market, sol_price_usd=None):
+def analyze_wallet_flows(target, market, sol_price_usd=None, sentiment=None, news=None, benchmarks=None):
     whales = target.get("whale_wallets") or []
     price = _number((market or {}).get("price_usd"))
     wallets = []
@@ -239,19 +239,57 @@ def analyze_wallet_flows(target, market, sol_price_usd=None):
         balance = _number(whale.get("token_balance"))
         buy_count, sell_count = len(buys), len(sells)
         price_change = _number((market or {}).get("price_change_24h_pct"))
+        volume = _number((market or {}).get("volume_24h_usd"))
+        liquidity = _number((market or {}).get("liquidity_usd"))
+        market_buys = _number((market or {}).get("buys_24h"))
+        market_sells = _number((market or {}).get("sells_24h"))
+        market_buy_sell_ratio = market_buys / market_sells if market_buys is not None and market_sells and market_sells > 0 else None
+        mood = _number((sentiment or {}).get("value"))
+        news_items = (news or {}).get("items") or []
+        negative_news = sum(x.get("rule_based_tone") == "NEGATIVE" for x in news_items)
+        positive_news = sum(x.get("rule_based_tone") == "POSITIVE" for x in news_items)
+        btc_change = _number(((benchmarks or {}).get("BTC") or {}).get("change_24h_pct"))
+        sol_change = _number(((benchmarks or {}).get("SOL") or {}).get("change_24h_pct"))
+        motive_evidence = []
+        if price_change is not None:
+            motive_evidence.append(f"تغییر قیمت توکن در ۲۴ساعت: {price_change:.2f}٪")
+        if market_buy_sell_ratio is not None:
+            motive_evidence.append(f"نسبت تعداد خرید/فروش بازار: {market_buy_sell_ratio:.2f}")
+        if volume is not None and liquidity and liquidity > 0:
+            motive_evidence.append(f"نسبت حجم ۲۴ساعت به نقدینگی: {volume / liquidity:.2f}")
+        if btc_change is not None:
+            motive_evidence.append(f"تغییر BTC در ۲۴ساعت: {btc_change:.2f}٪")
+        if sol_change is not None:
+            motive_evidence.append(f"تغییر SOL در ۲۴ساعت: {sol_change:.2f}٪")
+        if mood is not None:
+            motive_evidence.append(f"شاخص ترس و طمع کل بازار: {mood:.0f}")
+        if negative_news:
+            motive_evidence.append(f"تعداد خبرهای با لحن منفی ماشینی: {negative_news}")
+        if positive_news:
+            motive_evidence.append(f"تعداد خبرهای با لحن مثبت ماشینی: {positive_news}")
         if buy_count and not sell_count:
             behaviour = "BUY_PRESSURE_CANDIDATE"
-            motive = ("احتمال انباشت یا خرید در افت" if price_change is not None and price_change < 0
-                      else "احتمال موقعیت‌گیری روی مومنتوم" if price_change is not None and price_change > 0
-                      else "احتمال انباشت؛ جهت بازار هم‌زمان تأیید نشده")
+            if price_change is not None and price_change < 0 and negative_news:
+                motive = "سناریوی محتمل: خرید در افت هم‌زمان با فشار خبری منفی؛ می‌تواند انباشت خلاف‌روند باشد، اما احتمال انتقال/هج نیز منتفی نیست"
+            elif price_change is not None and price_change < 0:
+                motive = "سناریوی محتمل: خرید در افت یا میانگین‌کم‌کردن؛ برای تأیید باید تکرار خرید و برگشت قیمت دیده شود"
+            elif price_change is not None and price_change > 0 and market_buy_sell_ratio is not None and market_buy_sell_ratio >= 1.2:
+                motive = "سناریوی محتمل: موقعیت‌گیری روی مومنتوم صعودی؛ خطر تعقیب قیمت و ورود دیرهنگام وجود دارد"
+            else:
+                motive = "سناریوی محتمل: افزایش موجودی؛ جهت‌گیری و هدف معامله از نمونه محدود قابل تعیین نیست"
         elif sell_count and not buy_count:
             behaviour = "SELL_PRESSURE_CANDIDATE"
-            motive = ("احتمال کاهش ریسک یا خروج دفاعی" if price_change is not None and price_change < 0
-                      else "احتمال برداشت سود یا کاهش ریسک" if price_change is not None and price_change > 0
-                      else "احتمال توزیع یا جابه‌جایی؛ انگیزه نامشخص")
+            if price_change is not None and price_change > 0:
+                motive = "سناریوی محتمل: برداشت سود یا کاهش ریسک در قدرت قیمت؛ لزوماً به معنی دیدگاه نزولی بلندمدت نیست"
+            elif price_change is not None and price_change < 0 and negative_news:
+                motive = "سناریوی محتمل: خروج دفاعی در افت هم‌زمان با اخبار منفی؛ احتمال واکنش به ریسک خبر وجود دارد"
+            elif price_change is not None and price_change < 0:
+                motive = "سناریوی محتمل: کاهش ریسک/فروش در ضعف قیمت؛ ممکن است حدضرر، لیکوییدیشن یا انتقال باشد"
+            else:
+                motive = "سناریوی محتمل: کاهش موجودی؛ انگیزه توزیع، برداشت سود یا جابه‌جایی نامشخص است"
         elif buy_count and sell_count:
             behaviour = "TWO_WAY_FLOW_OR_ROTATION"
-            motive = "احتمال چرخش موجودی، معاملات چندمرحله‌ای یا مدیریت نقدینگی؛ جهت خالص و توالی زمانی باید بررسی شود"
+            motive = "سناریوی محتمل: چرخش موجودی، بازارسازی، آربیتراژ یا معاملات چندمرحله‌ای؛ توالی زمانی و خالص جریان لازم است"
         elif transfers_in or transfers_out:
             behaviour = "TRANSFER_ONLY_NO_TRADE_PROOF"
             motive = "انتقال دارایی مشاهده شده؛ خرید، فروش یا انگیزه معاملاتی از این شواهد قابل استنتاج نیست"
@@ -267,6 +305,13 @@ def analyze_wallet_flows(target, market, sol_price_usd=None):
             "transfer_in_events": transfers_in, "transfer_out_events": transfers_out,
             "behaviour_candidate": behaviour,
             "motive_hypothesis": motive,
+            "motive_evidence": motive_evidence,
+            "motive_context": {"token_price_change_24h_pct": price_change,
+                "market_buy_sell_count_ratio": market_buy_sell_ratio,
+                "volume_24h_usd": volume, "liquidity_usd": liquidity,
+                "global_fear_greed": mood, "negative_news_count": negative_news,
+                "positive_news_count": positive_news, "btc_change_24h_pct": btc_change,
+                "sol_change_24h_pct": sol_change},
             "motive_confidence": "LOW_UNVERIFIED",
             "event_coverage": "PARTIAL_RECENT_SIGNATURE_SAMPLE",
         })
@@ -536,6 +581,8 @@ def build_persian_report(target, market, flows, technical, sentiment, news, deci
             f"مالک {wallet.get('wallet')} · موجودی {fmt(wallet.get('token_balance'), 4)} · سهم {fmt(wallet.get('supply_share_pct'), 3)}٪ · ارزش فعلی برآوردی ${fmt(wallet.get('current_value_usd_estimated'), 2)}"
         )
         lines.append(f"رفتار: {wallet.get('behaviour_candidate')} · فرضیه انگیزه: {wallet.get('motive_hypothesis')} · اطمینان: {wallet.get('motive_confidence')}")
+        if wallet.get("motive_evidence"):
+            lines.append("شواهد زمینه‌ای: " + "؛ ".join(wallet.get("motive_evidence", [])))
         lines.append(f"تعداد نامزد خرید/فروش: {len(wallet.get('recent_buy_candidates', []))}/{len(wallet.get('recent_sell_candidates', []))} · انتقال ورودی/خروجی: {len(wallet.get('transfer_in_events', []))}/{len(wallet.get('transfer_out_events', []))}")
         all_events = (wallet.get("recent_buy_candidates", []) + wallet.get("recent_sell_candidates", [])
                       + wallet.get("transfer_in_events", []) + wallet.get("transfer_out_events", []))
@@ -548,7 +595,7 @@ def build_persian_report(target, market, flows, technical, sentiment, news, deci
             delta = fmt(event.get("token_delta"), 8)
             quote = "، ".join(f"{asset}: {fmt(amount, 8)}" for asset, amount in (event.get("quote_asset_deltas") or {}).items()) or "مظنه نامشخص"
             signature = event.get("signature") or "امضا ناموجود"
-            lines.append(f"رویداد {event.get('interpretation')} · زمان {event_time} · تغییر مالک {delta} توکن · مظنه {quote} · امضا {signature} · https://solscan.io/tx/{signature}")
+            lines.append(f"رویداد {event.get('interpretation')} · زمان {event_time} · تغییر مالک {delta} توکن · مظنه {quote} · ارزش مظنه برآوردی {fmt(event.get('quote_value_usd'), 4)} دلار · امضا {signature} · https://solscan.io/tx/{signature}")
     lines += [
         "",
         "۸) مقایسه با اجرای قبلی",
