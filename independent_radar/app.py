@@ -383,7 +383,7 @@ def render_independent_radar_tab():
         # Keep the light theme scoped to this tab; do not override the legacy dashboard.
         scoped_css = CSS.replace(
             "body,.gradio-container{background:#f8fafc!important;color:#0f172a!important;font-family:Vazirmatn,Tahoma,Arial,sans-serif!important}",
-            "#ir-shell{background:#f8fafc!important;color:#0f172a!important;font-family:Vazirmatn,Tahoma,Arial,sans-serif!important}"
+            "#ir-shell{background:#07111f!important;color:#e5edf7!important;font-family:Vazirmatn,Tahoma,Arial,sans-serif!important}"
         ).replace(".gradio-container{max-width:1480px!important;margin:auto!important}footer{display:none!important}", "")
         scoped_css = scoped_css.replace(".gradio-container *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}", "#ir-shell *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}")
         gr.HTML("<style>" + scoped_css + "</style>")
