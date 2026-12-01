@@ -7076,7 +7076,7 @@ let blofinInstrumentRecords=[];
                 const job=await response.json();
                 renderExecutionJob(job);
                 const events=job.events||[];
-                executionReadiness.textContent=events.map(e=>formatTime(e.time_utc)+' · '+(e.message_fa||e.stage)).join('\n');
+                executionReadiness.textContent=events.map(e=>formatTime(e.time_utc)+' · '+(e.message_fa||e.stage)).join('\\n');
                 if(job.status==='completed'||job.status==='failed'){
                   await refreshExecutionReadiness();
                   if(!monitorActive){monitorActive=true;monitorToggle.textContent='توقف مانیتور زنده';fetchLiveMonitor();}
