@@ -338,33 +338,62 @@ def analyze_wallet_flows(target, market, sol_price_usd=None, sentiment=None, new
 
 
 def compare_snapshots(current, previous):
-    previous_targets = {x.get("token_address"): x for x in (previous or {}).get("targets", [])}
+    if not previous:
+        return {"status": "NO_PREVIOUS_SNAPSHOT", "previous_snapshot_at": None,
+                "compared_wallets": 0, "wallet_changes": []}
+    current_targets = {x.get("token_address"): x for x in current.get("targets", [])}
+    previous_targets = {x.get("token_address"): x for x in previous.get("targets", [])}
     rows = []
-    for target in current.get("targets", []):
-        old = previous_targets.get(target.get("token_address"))
-        old_wallets = {x.get("wallet"): x for x in (old or {}).get("top_wallets", [])}
-        for wallet in target.get("top_wallets", []):
-            prior = old_wallets.get(wallet.get("wallet"))
-            if not prior:
-                continue
-            before = _number(prior.get("token_balance"))
-            after = _number(wallet.get("token_balance"))
-            if before is None or after is None:
-                continue
-            delta = after - before
+    skipped = []
+    for mint, target in current_targets.items():
+        old = previous_targets.get(mint)
+        if not old:
+            continue
+        if target.get("coverage") != "FULL_PROGRAM_ACCOUNT_SCAN" or old.get("coverage") != "FULL_PROGRAM_ACCOUNT_SCAN":
+            skipped.append({"symbol": target.get("symbol"), "reason": "PARTIAL_OR_UNMATCHED_HOLDER_COVERAGE"})
+            continue
+        old_wallets = {
+            x.get("wallet"): x for x in (old.get("whale_wallets") or old.get("top_wallets") or [])
+            if x.get("wallet")
+        }
+        new_wallets = {
+            x.get("wallet"): x for x in (target.get("whale_wallets") or target.get("top_wallets") or [])
+            if x.get("wallet")
+        }
+        for address in sorted(set(old_wallets) | set(new_wallets)):
+            prior = old_wallets.get(address)
+            wallet = new_wallets.get(address)
+            before = _number(prior.get("token_balance")) if prior else None
+            after = _number(wallet.get("token_balance")) if wallet else None
+            if prior and wallet:
+                if before is None or after is None:
+                    continue
+                delta = after - before
+                classification = "BALANCE_INCREASE" if delta > 0 else "BALANCE_DECREASE" if delta < 0 else "UNCHANGED"
+            elif wallet:
+                delta = None
+                classification = "NEW_IN_CURRENT_WHALE_SET_NOT_NEW_WALLET"
+            else:
+                delta = None
+                classification = "NOT_IN_CURRENT_WHALE_SET_NOT_PROOF_OF_SELL"
+            prior_share = _number(prior.get("supply_share_pct")) if prior else None
+            current_share = _number(wallet.get("supply_share_pct")) if wallet else None
             rows.append({
-                "symbol": target.get("symbol"), "wallet": wallet.get("wallet"),
+                "symbol": target.get("symbol"), "wallet": address,
                 "previous_balance": before, "current_balance": after,
                 "balance_delta": delta,
-                "change_pct": (delta / before * 100) if before else None,
-                "previous_share_pct": _number(prior.get("supply_share_pct")),
-                "current_share_pct": _number(wallet.get("supply_share_pct")),
-                "classification": "BALANCE_INCREASE" if delta > 0 else "BALANCE_DECREASE" if delta < 0 else "UNCHANGED",
-                "note": "مقایسه دو Snapshot؛ تغییر موجودی به‌تنهایی خرید یا فروش را ثابت نمی‌کند و ممکن است انتقال، سوزاندن یا تغییر عرضه باشد.",
+                "change_pct": (delta / before * 100) if delta is not None and before else None,
+                "previous_share_pct": prior_share, "current_share_pct": current_share,
+                "classification": classification,
+                "note": "مقایسه دو Snapshot کامل؛ افزایش/کاهش موجودی به‌تنهایی خرید یا فروش را ثابت نمی‌کند. ورود/خروج از فهرست نهنگ‌ها نیز به‌تنهایی به معنی ایجاد کیف‌پول یا فروش نیست.",
             })
-    return {"status": "AVAILABLE" if rows else "NO_COMPARABLE_WALLETS",
-            "previous_snapshot_at": (previous or {}).get("snapshot_at"),
-            "compared_wallets": len(rows), "wallet_changes": rows}
+    return {
+        "status": "AVAILABLE" if rows else "NO_COMPARABLE_WALLETS",
+        "previous_snapshot_at": previous.get("snapshot_at"),
+        "compared_wallets": len(rows), "wallet_changes": rows,
+        "skipped_targets": skipped,
+        "coverage_rule": "ONLY_FULL_PROGRAM_ACCOUNT_SCAN_SNAPSHOTS",
+    }
 
 
 def build_decision(target, market, flows, technical, sentiment, news):
