@@ -41,6 +41,20 @@ def _num(value):
         return None
 
 
+def _token_amount(ui_token_amount):
+    """Read Solana token amounts across parsed and raw JSON amount formats."""
+    data = ui_token_amount or {}
+    for key in ("uiAmount", "uiAmountString"):
+        value = _num(data.get(key))
+        if value is not None:
+            return value
+    raw = _num(data.get("amount"))
+    decimals = _num(data.get("decimals"))
+    if raw is None or decimals is None or decimals < 0 or decimals > 30:
+        return None
+    return raw / (10 ** int(decimals))
+
+
 def _ema(values, period):
     if len(values) < period:
         return None
@@ -270,11 +284,11 @@ class MarketIntelligence:
                 post_rows = [x for x in meta.get("postTokenBalances", []) if x.get("owner") == owner]
                 pre_by_mint, post_by_mint = {}, {}
                 for row in pre_rows:
-                    value = _num((row.get("uiTokenAmount") or {}).get("uiAmount"))
+                    value = _token_amount(row.get("uiTokenAmount"))
                     if value is not None:
                         pre_by_mint[row.get("mint")] = pre_by_mint.get(row.get("mint"), 0.0) + value
                 for row in post_rows:
-                    value = _num((row.get("uiTokenAmount") or {}).get("uiAmount"))
+                    value = _token_amount(row.get("uiTokenAmount"))
                     if value is not None:
                         post_by_mint[row.get("mint")] = post_by_mint.get(row.get("mint"), 0.0) + value
                 all_mints = set(pre_by_mint) | set(post_by_mint)
@@ -291,44 +305,55 @@ class MarketIntelligence:
                     for instruction in group.get("instructions", []) or []:
                         if instruction.get("programId"): program_ids.add(instruction["programId"])
                 dex_programs = sorted(SOLANA_DEX_PROGRAMS[p] for p in program_ids if p in SOLANA_DEX_PROGRAMS)
-                # A known DEX elsewhere in the transaction is not enough:
-                # require the target token account to be referenced by that DEX instruction.
+                # Require the SAME DEX instruction to reference both the target
+                # token account and a stablecoin account with an opposing balance delta.
                 account_keys = []
                 for key in message.get("accountKeys", []) or []:
                     account_keys.append(key.get("pubkey") if isinstance(key, dict) else key)
-                dex_target_account_match = False
-                for instruction in message.get("instructions", []) or []:
-                    program_id = instruction.get("programId")
-                    if program_id not in SOLANA_DEX_PROGRAMS:
+                loaded = meta.get("loadedAddresses") or {}
+                account_keys.extend(loaded.get("writable", []) or [])
+                account_keys.extend(loaded.get("readonly", []) or [])
+                quote_account_deltas = {}
+                for row in pre_rows + post_rows:
+                    asset = row.get("mint")
+                    index = row.get("accountIndex")
+                    if asset not in SOLANA_STABLE_MINTS or not isinstance(index, int):
                         continue
-                    refs = instruction.get("accounts", []) or []
-                    resolved_refs = {
-                        ref if isinstance(ref, str) else account_keys[ref]
-                        for ref in refs
-                        if isinstance(ref, str) or (isinstance(ref, int) and 0 <= ref < len(account_keys))
-                    }
-                    if token_account in resolved_refs:
-                        dex_target_account_match = True
-                        break
-                if not dex_target_account_match:
-                    for group in meta.get("innerInstructions", []) or []:
-                        for instruction in group.get("instructions", []) or []:
-                            if instruction.get("programId") not in SOLANA_DEX_PROGRAMS:
-                                continue
-                            refs = instruction.get("accounts", []) or []
-                            resolved_refs = {
-                                ref if isinstance(ref, str) else account_keys[ref]
-                                for ref in refs
-                                if isinstance(ref, str) or (isinstance(ref, int) and 0 <= ref < len(account_keys))
-                            }
-                            if token_account in resolved_refs:
-                                dex_target_account_match = True
-                                break
-                        if dex_target_account_match:
-                            break
+                    if 0 <= index < len(account_keys):
+                        quote_account_deltas.setdefault(account_keys[index], deltas.get(asset, 0.0))
+                instruction_groups = [message.get("instructions", []) or []]
+                instruction_groups.extend(
+                    group.get("instructions", []) or []
+                    for group in meta.get("innerInstructions", []) or []
+                )
+                matched_dex_programs = set()
+                for instructions in instruction_groups:
+                    for instruction in instructions:
+                        program_id = instruction.get("programId")
+                        if program_id not in SOLANA_DEX_PROGRAMS:
+                            continue
+                        refs = instruction.get("accounts", []) or []
+                        resolved_refs = {
+                            ref if isinstance(ref, str) else account_keys[ref]
+                            for ref in refs
+                            if isinstance(ref, str) or (isinstance(ref, int) and 0 <= ref < len(account_keys))
+                        }
+                        has_target = token_account in resolved_refs
+                        has_opposing_quote = any(
+                            account in resolved_refs and (
+                                (delta > 0 and quote_delta < 0) or
+                                (delta < 0 and quote_delta > 0)
+                            )
+                            for account, quote_delta in quote_account_deltas.items()
+                        )
+                        if has_target and has_opposing_quote:
+                            matched_dex_programs.add(SOLANA_DEX_PROGRAMS[program_id])
+                dex_instruction_match = bool(matched_dex_programs)
                 quote_out = any(value < 0 for value in quote_deltas.values())
                 quote_in = any(value > 0 for value in quote_deltas.values())
-                swap_candidate = bool(dex_programs and dex_target_account_match and quote_deltas and ((delta > 0 and quote_out) or (delta < 0 and quote_in)))
+                swap_candidate = bool(dex_instruction_match and quote_deltas and ((delta > 0 and quote_out) or (delta < 0 and quote_in)))
+                if dex_instruction_match:
+                    dex_programs = sorted(matched_dex_programs)
                 interpretation = ("BUY_CANDIDATE_UNVERIFIED" if swap_candidate and delta > 0 else "SELL_CANDIDATE_UNVERIFIED" if swap_candidate and delta < 0 else "TRANSFER_OR_OTHER")
                 logs = meta.get("logMessages") or []
                 swap_hint = any("Instruction: Swap" in str(line) for line in logs)
