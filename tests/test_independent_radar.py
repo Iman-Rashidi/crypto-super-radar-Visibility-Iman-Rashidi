@@ -755,4 +755,56 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertEqual(event["direction"],"NO_NET_OWNER_DELTA")
         self.assertEqual(event["interpretation"],"BUY_CANDIDATE_UNVERIFIED")
 
+
+    def test_shared_signature_is_evaluated_for_every_sampled_owner_ata(self):
+        class RPCIntelligence(MarketIntelligence):
+            def __init__(self):
+                super().__init__()
+                self.transaction_fetches = 0
+
+            def _rpc(self, method, params):
+                if method == "getAccountInfo":
+                    return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress":
+                    return [{"signature":"SharedAtaSignature123"}]
+                if method == "getTransaction":
+                    self.transaction_fetches += 1
+                    return {
+                        "slot": 12348,
+                        "transaction":{"message":{
+                            "accountKeys":["TokenAccountA","TokenAccountB","USDCAccountA"],
+                            "instructions":[{
+                                "programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v",
+                                "accounts":["TokenAccountB","USDCAccountA"]
+                            }]
+                        }},
+                        "meta":{
+                            "preTokenBalances":[
+                                {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":10}},
+                                {"accountIndex":1,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":0}},
+                                {"accountIndex":2,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}
+                            ],
+                            "postTokenBalances":[
+                                {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":10}},
+                                {"accountIndex":1,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":5}},
+                                {"accountIndex":2,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":49}}
+                            ]
+                        }
+                    }
+                raise AssertionError(method)
+
+        intelligence = RPCIntelligence()
+        wallets = intelligence._solana_wallet_activity("Mint123", [
+            {"address":"TokenAccountA","uiAmount":10},
+            {"address":"TokenAccountB","uiAmount":5},
+        ])
+        self.assertEqual(len(wallets), 1)
+        self.assertEqual(len(wallets[0]["recent_events"]), 1)
+        event = wallets[0]["recent_events"][0]
+        self.assertEqual(event["interpretation"], "BUY_CANDIDATE_UNVERIFIED")
+        self.assertEqual(event["matched_token_account"], "TokenAccountB")
+        self.assertEqual(len(event["sampled_account_deltas"]), 2)
+        self.assertEqual(intelligence.transaction_fetches, 1)
+        self.assertEqual(intelligence._last_wallet_activity_audit["transactions_examined"], 1)
+
 if __name__=="__main__": unittest.main()
