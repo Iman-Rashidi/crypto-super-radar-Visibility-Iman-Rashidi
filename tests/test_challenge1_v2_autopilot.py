@@ -220,7 +220,7 @@ class FakeEntryExecutor:
 
 
 class Challenge1V2EntryIntegrationTests(unittest.TestCase):
-    def test_demo_advisory_statuses_pass_only_when_demo_advisory_mode_is_explicit(self):
+    def test_demo_advisory_statuses_are_blocked_even_when_demo_flag_is_explicit(self):
         for status in ("APPROVED_WITH_GROQ_ADVISORY", "APPROVED_WITH_GROQ_ADVISORY_VETO"):
             with self.subTest(status=status):
                 db=sqlite3.connect(":memory:")
@@ -240,7 +240,7 @@ class Challenge1V2EntryIntegrationTests(unittest.TestCase):
                               executor=executor,environ=env)
                 self.assertEqual(executor.called,0)
                 self.assertFalse(out["orders_submitted"])
-                self.assertEqual(out["symbols"][0]["entry_skipped_reason"],"GROQ_APPROVAL_NOT_PRESENT")
+                self.assertEqual(out["symbols"][0]["entry_skipped_reason"],"ALPHA_OPPORTUNITY_SCORE_OR_MARKET_PROOF_BELOW_THRESHOLD")
                 db.close()
 
     def test_demo_advisory_status_is_blocked_when_live_flag_is_true(self):
