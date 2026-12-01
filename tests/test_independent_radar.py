@@ -301,6 +301,28 @@ class IndependentRadarTests(unittest.TestCase):
         }
         message=MarketIntelligence.format_persian(report)
         self.assertIn("NOT VERIFIED",message)
+
+    def test_whale_report_does_not_render_zero_owner_delta_as_outflow(self):
+        report={
+            "asset":"TEST","chain":"solana","snapshot_at":"2026-12-01T04:00:00+00:00",
+            "multi_timeframe_bias":"UNKNOWN","timeframe_coverage_pct":0,
+            "technical":{},"derivatives":{"status":"UNAVAILABLE"},
+            "holders":{"holder_count":None,"top10_account_concentration_pct":75.0,
+                "wallet_activity":[{"wallet":"WalletOwner123","token_balance":125,
+                    "recent_events":[{"direction":"NO_NET_OWNER_DELTA","token_delta":0,
+                        "sampled_account_token_delta":25,
+                        "interpretation":"BUY_CANDIDATE_UNVERIFIED",
+                        "quote_asset_deltas":{"USDC":-10},
+                        "dex_programs_seen":["RAYDIUM_AMM_V4"],
+                        "block_time":1796100100,"signature":"SwapSignature123"}]}]},
+            "whale":{"status":"UNKNOWN","note":"نامزد خرید اثبات نشده است."},
+            "market_psychology":{"status":"UNAVAILABLE"},"related_news":[],
+        }
+        message=MarketIntelligence.format_persian(report)
+        self.assertIn("بدون تغییر خالص در مجموع حساب‌های مالک",message)
+        self.assertIn("تغییر خالص مالک: +0",message)
+        self.assertIn("تغییر ATA نمونه: +25",message)
+        self.assertNotIn("خروج خالص در مجموع حساب‌های مالک",message)
         self.assertIn("نمونه مالکان یکتا: 2",message)
         self.assertIn("رویدادهای ورود/خروج: 3/2",message)
         self.assertIn("خرید/فروش را اثبات نمی‌کند",message)
@@ -316,6 +338,7 @@ class IndependentRadarTests(unittest.TestCase):
                 "sampled_outflow_events":0,"wallet_activity":[{
                     "wallet":"WalletOwner123","token_balance":125,
                     "recent_events":[{"direction":"INFLOW","token_delta":25,
+                        "sampled_account_token_delta":25,
                         "interpretation":"BUY_CANDIDATE_UNVERIFIED",
                         "quote_asset_deltas":{"USDC":-10},
                         "dex_programs_seen":["RAYDIUM_AMM_V4"],
