@@ -187,7 +187,7 @@ class IndependentRadarTests(unittest.TestCase):
                 if method == "getSignaturesForAddress":
                     return [{"signature":"SwapSignature123"}]
                 if method == "getTransaction":
-                    return {"slot":12346,"blockTime":1796100100,"transaction":{"message":{"instructions":[{"programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v"}]}},"meta":{
+                    return {"slot":12346,"blockTime":1796100100,"transaction":{"message":{"instructions":[{"programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v","accounts":["TokenAccountA"]}]}},"meta":{
                         "preTokenBalances":[
                             {"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},
                             {"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}
@@ -203,6 +203,22 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertEqual(event["quote_asset_deltas"],{"USDC":-10})
         self.assertEqual(event["dex_programs_seen"],["RAYDIUM_AMM_V4"])
 
+    def test_solana_dex_instruction_unrelated_to_target_account_is_not_swap_candidate(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo": return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress": return [{"signature":"UnrelatedDexSignature123"}]
+                if method == "getTransaction":
+                    return {"transaction":{"message":{"instructions":[{
+                        "programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v",
+                        "accounts":["UnrelatedPoolAccount"]}]}},"meta":{
+                        "preTokenBalances":[{"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},
+                            {"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}],
+                        "postTokenBalances":[{"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}},
+                            {"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":40}}]}}
+                raise AssertionError(method)
+        wallets=RPCIntelligence()._solana_wallet_activity("Mint123",[{"address":"TokenAccountA","uiAmount":125}])
+        self.assertEqual(wallets[0]["recent_events"][0]["interpretation"],"TRANSFER_OR_OTHER")
     def test_solana_transfer_with_stablecoin_delta_without_known_dex_program_is_not_swap_candidate(self):
         class RPCIntelligence(MarketIntelligence):
             def _rpc(self, method, params):
