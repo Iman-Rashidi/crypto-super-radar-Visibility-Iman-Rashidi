@@ -378,19 +378,74 @@ def build_decision(target, market, flows, technical, sentiment, news):
         risk_flags.append("جریان فروش نامزد و تأییدنشده مشاهده شده")
     if flow == "NO_VERIFIED_SWAP_EVIDENCE":
         risk_flags.append("خرید/فروش نهنگ از شواهد موجود اثبات نشده")
+    score = 50
+    score_components = []
+    if flow == "ACCUMULATION_CANDIDATE_UNVERIFIED":
+        score += 12
+        score_components.append({"factor": "whale_flow", "delta": 12, "evidence": "نامزد انباشت؛ خریدها هنوز تأییدنشده"})
+    elif flow == "DISTRIBUTION_CANDIDATE_UNVERIFIED":
+        score -= 15
+        score_components.append({"factor": "whale_flow", "delta": -15, "evidence": "نامزد توزیع؛ فروش‌ها هنوز تأییدنشده"})
+    if bullish_tf > bearish_tf:
+        delta = min(10, (bullish_tf - bearish_tf) * 4)
+        score += delta
+        score_components.append({"factor": "multi_timeframe_trend", "delta": delta})
+    elif bearish_tf > bullish_tf:
+        delta = -min(10, (bearish_tf - bullish_tf) * 4)
+        score += delta
+        score_components.append({"factor": "multi_timeframe_trend", "delta": delta})
+    if buy_sell_ratio is not None:
+        delta = 5 if buy_sell_ratio >= 1.25 else -5 if buy_sell_ratio <= 0.8 else 0
+        score += delta
+        score_components.append({"factor": "dex_buy_sell_count", "delta": delta, "ratio": buy_sell_ratio})
+    mood = _number((sentiment or {}).get("value"))
+    if mood is not None and mood <= 20:
+        score -= 5
+        score_components.append({"factor": "global_fear", "delta": -5, "value": mood})
+        risk_flags.append("ترس شدید در احساسات کل بازار؛ ریسک نوسان و نقدشوندگی بالاتر")
+    elif mood is not None and mood >= 80:
+        score -= 5
+        score_components.append({"factor": "global_greed", "delta": -5, "value": mood})
+        risk_flags.append("طمع شدید بازار؛ خطر تعقیب قیمت و خرید هیجانی")
+    news_items = (news or {}).get("items") or []
+    negative_news = sum(x.get("rule_based_tone") == "NEGATIVE" for x in news_items)
+    positive_news = sum(x.get("rule_based_tone") == "POSITIVE" for x in news_items)
+    if negative_news >= 2:
+        score -= 8
+        score_components.append({"factor": "news_tone", "delta": -8, "negative_items": negative_news})
+        risk_flags.append("چند خبر با لحن منفی ماشینی؛ ارتباط و صحت خبرها باید دستی/منبعی تأیید شود")
+    elif positive_news >= 2:
+        score += 3
+        score_components.append({"factor": "news_tone", "delta": 3, "positive_items": positive_news})
+    if liquidity_to_fdv is not None and liquidity_to_fdv < 0.03:
+        score -= 10
+        score_components.append({"factor": "liquidity_depth", "delta": -10})
+    elif liquidity_to_fdv is not None and liquidity_to_fdv >= 0.10:
+        score += 4
+        score_components.append({"factor": "liquidity_depth", "delta": 4})
+    if top1 is not None and top1 >= 50:
+        score -= 30
+        score_components.append({"factor": "top_holder_concentration", "delta": -30})
+    elif top1 is not None and top1 >= 20:
+        score -= 15
+        score_components.append({"factor": "top_holder_concentration", "delta": -15})
+    score = max(0, min(100, round(score)))
     if price is None or liquidity is None or target.get("status") != "AVAILABLE":
         signal = "NO_SIGNAL_INSUFFICIENT_DATA"
         score = None
     elif top1 is not None and top1 >= 50:
-        signal, score = "EXTREME_CONCENTRATION_RISK", 20
+        signal = "EXTREME_CONCENTRATION_RISK"
     elif flow == "DISTRIBUTION_CANDIDATE_UNVERIFIED" and bearish_tf >= 2:
-        signal, score = "DISTRIBUTION_RISK_WATCH", 25
-    elif flow == "ACCUMULATION_CANDIDATE_UNVERIFIED" and bullish_tf >= 2 and (buy_sell_ratio is None or buy_sell_ratio >= 1):
-        signal, score = "ACCUMULATION_WATCH_NOT_ENTRY", 70
+        signal = "DISTRIBUTION_RISK_WATCH"
+    elif flow == "ACCUMULATION_CANDIDATE_UNVERIFIED" and bullish_tf >= 2 and score >= 60:
+        signal = "ACCUMULATION_WATCH_NOT_ENTRY"
+    elif score <= 30:
+        signal = "RISK_OFF_WATCH"
     else:
-        signal, score = "WAIT_FOR_CONFIRMATION", 45
+        signal = "WAIT_FOR_CONFIRMATION"
     return {
         "signal": signal, "score_0_100": score,
+        "score_components": score_components,
         "confidence": "LOW" if flow == "NO_VERIFIED_SWAP_EVIDENCE" or price is None else "LOW_TO_MEDIUM",
         "model": "RULE_BASED_EVIDENCE_HEURISTIC_V1_NOT_BACKTESTED",
         "contract_risk": contract_risk,
@@ -409,6 +464,8 @@ def build_decision(target, market, flows, technical, sentiment, news):
             if signal == "ACCUMULATION_WATCH_NOT_ENTRY" else
             "صبر کن؛ شواهد فعلی برای تصمیم جهت‌دار کافی نیست."
             if signal == "WAIT_FOR_CONFIRMATION" else
+            "ریسک بازار بالاست؛ از ورود عجولانه خودداری کن و منتظر بهبود نقدینگی و ساختار قیمت بمان."
+            if signal == "RISK_OFF_WATCH" else
             "هیچ سیگنالی صادر نکن؛ ابتدا داده قیمت، نقدینگی و پوشش هولدر را کامل کن."
         ),
         "not_financial_advice": True,
