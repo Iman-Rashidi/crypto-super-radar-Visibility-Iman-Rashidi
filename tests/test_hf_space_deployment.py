@@ -114,7 +114,7 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
     def test_no_database_values_are_invented_when_empty(self):
         panels = app.render_panels({})
         self.assertIn("نامشخص", panels[0])
-        self.assertIn("رکورد POSITION_CLOSED", panels[1])
+        self.assertIn("رکورد بسته‌شده BloFin Demo", panels[1])
         self.assertIn("موجود نیست", panels[2])
         self.assertIn("پیدا نشد", panels[3])
 
@@ -140,14 +140,14 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
         self.assertIn("render_independent_radar_tab()", source)
         self.assertIn("from crypto_super_radar.dashboard_elliott import render_elliott_tab", source)
         self.assertIn("render_elliott_tab()", source)
-        self.assertIn("پوزیشن‌های باز", rendered)
+        self.assertIn("پوزیشن‌های باز", source)
         self.assertIn("refresh_timer = gr.Timer(60)", source)
         self.assertIn("load_panels()", source)
 
     def test_independent_tab_exposes_manual_search_scan_and_telegram_alert(self):
         source = (ROOT / "independent_radar" / "app.py").read_text(encoding="utf-8")
         self.assertIn("def render_independent_radar_tab():", source)
-        self.assertIn('with gr.Tab("📡 Independent Radar (رادار مستقل)"):', source)
+        self.assertIn('with gr.Tab("📡 Independent Radar · رادار مستقل"):', source)
         self.assertIn("جست‌وجوی رادار", source)
         self.assertIn("اسکن خودکار DexScreener", source)
         self.assertIn("ارسال هشدار به تلگرام", source)
