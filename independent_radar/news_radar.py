@@ -448,6 +448,10 @@ class NewsRadar:
                 priority,impact_score,confidence_score,direction,affected_assets_json,analysis_fa,
                 market_reaction_json,bull_case_fa,bear_case_fa,market_reaction_fa,
                 corroborating_sources_json,source_quality,event_label_fa FROM news_items WHERE alerted_at IS NULL
+                AND (event_key IS NULL OR NOT EXISTS (
+                    SELECT 1 FROM news_items sent WHERE sent.event_key=news_items.event_key AND sent.alerted_at IS NOT NULL))
+                AND guid IN (SELECT MIN(p.guid) FROM news_items p WHERE p.alerted_at IS NULL
+                    GROUP BY COALESCE(p.event_key,p.guid))
                 ORDER BY published_at DESC LIMIT ?""", (max(1,min(limit,40)),)).fetchall()
         result=[]
         for row in rows:

@@ -51,13 +51,22 @@ def _deliver_cycle_digest(discovery, news_result):
         try:
             dt=datetime.fromisoformat(str(stamp).replace("Z","+00:00"))
             if dt.tzinfo is None: dt=dt.replace(tzinfo=timezone.utc)
-            if (now-dt.astimezone(timezone.utc)).total_seconds()<=900:
+            if 0 <= (now-dt.astimezone(timezone.utc)).total_seconds() <= 900:
                 fresh_tokens.append(row)
         except (TypeError,ValueError):
             continue
     # Avoid repeating the same dashboard snapshot every ten-minute polling cycle.
     if not pending and not fresh_tokens: return {"status":"SKIPPED_NO_NEW_ITEMS"}
-    result=send_cycle_digest(ENGINE.session,token,chat,pending,fresh_tokens)
+    fresh_tokens=fresh_tokens[:4]
+    wallet_report=None
+    solana_candidate=next((row for row in fresh_tokens if row.get("chain_id")=="solana" and row.get("token_address")),None)
+    if solana_candidate:
+        try:
+            wallet_report=INTELLIGENCE._solana_holders(solana_candidate["token_address"],sample_limit=2,tx_limit=1)
+        except Exception as exc:
+            wallet_report={"status":"UNAVAILABLE","wallet_activity":[],"reason":type(exc).__name__}
+    pending=pending[:4]
+    result=send_cycle_digest(ENGINE.session,token,chat,pending,fresh_tokens,wallet_report)
     if result.get("status")=="SENT":
         ENGINE.news.mark_digest_alerted([item.get("guid") for item in pending])
     return result

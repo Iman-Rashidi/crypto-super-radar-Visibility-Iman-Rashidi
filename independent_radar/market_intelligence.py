@@ -201,12 +201,12 @@ class MarketIntelligence:
         result["errors"] = errors
         return result
 
-    def _solana_wallet_activity(self, mint, accounts):
+    def _solana_wallet_activity(self, mint, accounts, sample_limit=5, tx_limit=3):
         """Sample recent token-account activity for up to five largest accounts.
         Balance changes are not labelled as buys/sells unless transaction evidence supports a swap.
         """
         wallets = []
-        for account in accounts[:5]:
+        for account in accounts[:max(1, min(int(sample_limit), 5))]:
             token_account = account.get("address")
             if not token_account:
                 continue
@@ -216,9 +216,9 @@ class MarketIntelligence:
                 owner = ((parsed.get("info") or {}).get("owner"))
                 if not owner:
                     continue
-                signatures = self._rpc("getSignaturesForAddress", [token_account, {"limit": 3, "commitment": "confirmed"}]) or []
+                signatures = self._rpc("getSignaturesForAddress", [token_account, {"limit": max(1, min(int(tx_limit), 3)), "commitment": "confirmed"}]) or []
                 events = []
-                for signature in signatures[:3]:
+                for signature in signatures[:max(1, min(int(tx_limit), 3))]:
                     sig = signature.get("signature")
                     if not sig:
                         continue
@@ -244,7 +244,7 @@ class MarketIntelligence:
                 continue
         return wallets
 
-    def _solana_holders(self, mint):
+    def _solana_holders(self, mint, sample_limit=5, tx_limit=3):
         if not mint:
             return {"status": "NOT_APPLICABLE"}
         try:
@@ -253,13 +253,13 @@ class MarketIntelligence:
             amount = _num(((supply or {}).get("value") or {}).get("uiAmount"))
             accounts = ((largest or {}).get("value") or [])
             top_amount = sum(_num(x.get("uiAmount")) or 0 for x in accounts[:10])
-            wallets = self._solana_wallet_activity(mint, accounts)
+            wallets = self._solana_wallet_activity(mint, accounts, sample_limit=sample_limit, tx_limit=tx_limit)
             unique_wallets = len({item["wallet"] for item in wallets})
             return {"status": "PARTIAL", "top_token_accounts_sampled": len(accounts[:10]),
                     "top10_account_concentration_pct": (top_amount / amount * 100) if amount else None,
                     "sampled_unique_wallet_owners": unique_wallets,
                     "wallet_activity": wallets, "holder_count": None,
-                    "note": "تعداد کل هولدرها از RPC عمومی قابل تأیید نیست؛ فقط مالکان نمونه ۵ حساب بزرگ و حداکثر ۳ تراکنش اخیر هر حساب بررسی شده‌اند. ورود/خروج توکن به‌تنهایی خرید/فروش قطعی نیست."}
+                    "note": f"تعداد کل هولدرها از RPC عمومی قابل تأیید نیست؛ فقط مالکان نمونه {min(len(accounts), sample_limit)} حساب بزرگ و حداکثر {tx_limit} تراکنش اخیر هر حساب بررسی شده‌اند. ورود/خروج توکن به‌تنهایی خرید/فروش قطعی نیست."}
         except Exception as exc:
             return {"status": "UNAVAILABLE", "reason": type(exc).__name__,
                     "note": "داده هولدر/تمرکز از RPC عمومی دریافت نشد."}
