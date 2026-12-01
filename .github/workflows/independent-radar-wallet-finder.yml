@@ -2,6 +2,8 @@ name: Independent Radar read-only wallet finder
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '*/30 * * * *'
   push:
     branches:
       - independent-radar/report-integrity-2026-12-01
@@ -35,7 +37,7 @@ jobs:
         run: python -m unittest discover -s tests -p 'test_independent_radar_wallet_finder.py' -v
       - name: Run wallet finder for DER, Upcember and SHT
         env:
-          INDEPENDENT_RADAR_SOLANA_RPC: https://solana.leorpc.com/?api_key=FREE
+          INDEPENDENT_RADAR_SOLANA_RPC: ${{ secrets.INDEPENDENT_RADAR_SOLANA_RPC }}
           WALLET_FINDER_OUTPUT: wallet-finder-report.json
         run: python scripts/run_independent_radar_wallet_finder.py
       - name: Upload wallet finder evidence report
@@ -45,4 +47,4 @@ jobs:
           name: independent-radar-wallet-finder-report
           path: wallet-finder-report.json
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 90
