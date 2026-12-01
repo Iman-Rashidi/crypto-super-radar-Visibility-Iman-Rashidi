@@ -87,6 +87,7 @@ def test_persist_result_writes_profile_observation_and_base_cycle_without_order_
     assert row[2] == 1
     payload = json.loads(row[3])
     assert payload["execution_authority"] == "NONE_TELEMETRY_ONLY"
+    assert payload["symbol"] == "XRP-USDT"
     base = connection.execute(
         "SELECT orders_submitted FROM challenge1_v2_autopilot_cycles"
     ).fetchone()
