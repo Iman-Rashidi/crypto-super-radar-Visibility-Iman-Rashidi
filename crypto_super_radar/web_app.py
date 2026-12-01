@@ -14683,6 +14683,7 @@ def _start_notion_sync_worker() -> None:
 
 def main():
     """Run the Render dashboard HTTP server only; trading workers remain external."""
+    # Render deployment contract: bind to PORT and expose the existing /health route.
     port = int(os.getenv("PORT", "10000"))
     host = os.getenv("HOST", "0.0.0.0")
     server = ThreadingHTTPServer((host, port), Handler)
