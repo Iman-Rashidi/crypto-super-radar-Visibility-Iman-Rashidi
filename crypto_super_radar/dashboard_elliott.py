@@ -187,7 +187,8 @@ def build_figure(frame: pd.DataFrame, symbol: str, timeframe: str, analysis: dic
     fig.update_layout(
         title=f"{symbol} · {timeframe} · نمودار کندلی و ساختار موج",
         xaxis_title="زمان UTC", yaxis_title="قیمت USDT",
-        template="plotly_white", paper_bgcolor="#ffffff", plot_bgcolor="#ffffff",\n        font={"color": "#0f172a"}, height=620, hovermode="x unified",
+        template="plotly_white", paper_bgcolor="#ffffff", plot_bgcolor="#ffffff",
+        font={"color": "#0f172a"}, height=620, hovermode="x unified",
         margin={"l": 25, "r": 25, "t": 65, "b": 35},
         xaxis_rangeslider_visible=False, legend={"orientation": "h"},
     )
