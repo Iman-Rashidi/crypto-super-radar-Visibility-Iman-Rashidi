@@ -113,7 +113,7 @@ jobs:
           set -euo pipefail
           PYTHONTRACEMALLOC=5 python -W always::ResourceWarning -m unittest discover -s tests -p 'test_independent_radar*.py' -v
           python -m unittest discover -s tests -p 'test_hf_space_deployment.py' -v
-          python -m unittest discover -s tests -p 'test_elliott_dashboard.py' -v
+          python -m unittest discover -s tests -p 'test_dashboard_elliott.py' -v
           python - <<'PY'
           from unittest.mock import patch
           import independent_radar.app as radar_app
