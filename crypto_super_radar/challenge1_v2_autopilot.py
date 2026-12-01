@@ -616,7 +616,11 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
         and _enabled(env.get("CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE"))
         and not _enabled(env.get("BLOFIN_LIVE_ENABLED"))
     )
-    easy_demo_entry_mode = trading_active and _enabled(env.get("CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE"))
+    easy_demo_entry_mode = (
+        trading_active
+        and _enabled(env.get("CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE"))
+        and not _enabled(env.get("BLOFIN_LIVE_ENABLED"))
+    )
     if requested_personality == "RISK_TAKER_V1" and trading_active and not risk_taker_profile_active:
         raise RuntimeError("RISK_TAKER_V1 requires Demo-only Easy Entry mode and BLOFIN_LIVE_ENABLED=false.")
     if trading_active and executor is None:
@@ -811,8 +815,9 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
             "m15_candle_momentum":"ADVISORY" if easy_demo_entry_mode else "STANDARD",
             "m15_rsi_alignment":"ADVISORY" if easy_demo_entry_mode else "STANDARD",
             "hard_safety_gates":["fresh_market_data","funding_freshness","spread_cap",
-                "atr_shock_cap","valid_stop_geometry","groq_signal_approval",
+                "atr_shock_cap","valid_stop_geometry","technical_reviewer_approval",
                 "isolated_margin","isolated_max_1x","full_size_exchange_sl",
+                "technical_reviewer_approval",
                 "risk_per_trade_max_0_5pct","aggregate_risk_max_0_5pct",
                 "margin_usage_max_10pct","four_position_capacity","same_candle_idempotency"],
         },
