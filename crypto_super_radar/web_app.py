@@ -2268,7 +2268,7 @@ def _live_market_radar_payload(symbol: str, interval: str, *, force_refresh: boo
     flow_errors = []
 
     with concurrent.futures.ThreadPoolExecutor(
-        max_workers=4, thread_name_prefix="live-radar-feed"
+        max_workers=2, thread_name_prefix="live-radar-feed"
     ) as executor:
         binance_future = executor.submit(
             binance_provider.candles,
@@ -10242,10 +10242,52 @@ def _start_blofin_demo_autopilot() -> None:
         BLOFIN_AUTOPILOT_THREAD.start()
 
 
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """Threaded HTTP server with a hard cap on concurrent request handlers."""
+
+    daemon_threads = True
+    block_on_close = False
+    request_queue_size = 16
+    max_concurrent_requests = 4
+
+    def __init__(self, server_address, RequestHandlerClass, bind_and_activate=True):
+        self._request_slots = threading.BoundedSemaphore(self.max_concurrent_requests)
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate)
+
+    def process_request(self, request, client_address):
+        if not self._request_slots.acquire(blocking=False):
+            body = b'{"status":"BUSY","retry_after_seconds":3}'
+            response = (
+                b"HTTP/1.1 503 Service Unavailable\\r\\n"
+                b"Content-Type: application/json; charset=utf-8\\r\\n"
+                b"Content-Length: " + str(len(body)).encode("ascii") + b"\\r\\n"
+                b"Retry-After: 3\\r\\n"
+                b"Connection: close\\r\\n\\r\\n" + body
+            )
+            try:
+                request.sendall(response)
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._request_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_slots.release()
+
+
 def main():
     port = int(os.getenv("PORT", "10000"))
     host = os.getenv("HOST", "0.0.0.0")
-    server = ThreadingHTTPServer((host, port), Handler)
+    server = BoundedThreadingHTTPServer((host, port), Handler)
     _start_notion_sync_worker()
     _start_blofin_demo_position_manager()
     _start_blofin_demo_autopilot()
