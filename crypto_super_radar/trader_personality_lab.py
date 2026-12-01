@@ -201,5 +201,70 @@ def calculate_market_fear_greed(
     }
 
 
+def rank_alpha_opportunity(
+    result: Mapping[str, Any], *, learning_context: str = "",
+) -> dict[str, Any]:
+    """Rank one ALPHA candidate from auditable directional evidence and verified history.
+
+    Missing components are excluded and weights are renormalized. This score only
+    ranks opportunities; it cannot relax market-proof, Groq, or execution risk gates.
+    """
+    parts = _mapping(result.get("score_parts"))
+    psychology = _mapping(result.get("market_psychology_evidence"))
+    fear_greed = _mapping(result.get("fear_greed"))
+    signal = str(result.get("signal") or "NO_TRADE").upper()
+    base = _finite_number(result.get("confidence_score"))
+    if base is None:
+        base = _finite_number(result.get("confirmation_score"))
+    components: dict[str, Any] = {}
+
+    if base is not None:
+        components["base_signal"] = {"score": max(0.0, min(100.0, base)), "weight": 0.55}
+    momentum = _finite_number(parts.get("momentum_alignment_score", parts.get("momentum_score")))
+    if momentum is not None:
+        components["momentum"] = {"score": max(0.0, min(100.0, momentum)), "weight": 0.20}
+    divergence = _finite_number(parts.get("volume_divergence_score", parts.get("divergence_score")))
+    if divergence is not None:
+        components["volume_divergence"] = {"score": max(0.0, min(100.0, divergence)), "weight": 0.15}
+    fg = _finite_number(fear_greed.get("index"))
+    if fg is None:
+        fg = _finite_number(psychology.get("directional_alignment_score"))
+    if fg is not None:
+        # Convert market-wide fear/greed into a side-aware contrarian risk signal.
+        aligned = fg if signal == "LONG" else 100.0 - fg if signal == "SHORT" else 50.0
+        components["market_psychology"] = {"score": max(0.0, min(100.0, aligned)), "weight": 0.10}
+
+    weight_sum = sum(item["weight"] for item in components.values())
+    raw_score = (
+        sum(item["score"] * item["weight"] for item in components.values()) / weight_sum
+        if weight_sum else None
+    )
+    historical_win_rate = None
+    historical_samples = 0
+    import re
+    sample_match = re.search(r"VERIFIED_FINAL_SAMPLES=(\d+)", str(learning_context))
+    win_match = re.search(r"WIN_RATE_PCT=([0-9]+(?:\.[0-9]+)?)", str(learning_context))
+    if sample_match and win_match:
+        historical_samples = int(sample_match.group(1))
+        historical_win_rate = float(win_match.group(1))
+    history_adjustment = 0.0
+    if historical_samples >= 5 and historical_win_rate is not None:
+        if historical_win_rate >= 65.0:
+            history_adjustment = 3.0
+        elif historical_win_rate < 35.0:
+            history_adjustment = -3.0
+    final_score = round(max(0.0, min(100.0, raw_score + history_adjustment)), 2) if raw_score is not None else None
+    return {
+        "status": "AVAILABLE" if final_score is not None else "UNAVAILABLE",
+        "rank_score": final_score,
+        "components": components,
+        "learning_adjustment": history_adjustment,
+        "verified_history_samples": historical_samples,
+        "verified_history_win_rate_pct": historical_win_rate,
+        "method": "weighted_available_evidence_with_verified_history_adjustment",
+        "execution_authority": "RANKING_ONLY_GROQ_AND_RISK_GATES_UNCHANGED",
+    }
+
+
 # Backward-compatible alias for legacy read-only consumers.
 evaluate_risk_taker_observation = evaluate_alpha_observation

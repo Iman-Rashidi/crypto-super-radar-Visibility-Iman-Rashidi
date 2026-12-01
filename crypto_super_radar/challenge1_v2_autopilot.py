@@ -13,8 +13,8 @@ from typing import Any
 
 from .ai_second_opinion import GROQ_DEFAULT_MODEL, GROQ_FALLBACK_MODEL, GROQ_ALLOWED_MODELS
 from .position_manager import PositionManager, ActionType
-from .trader_personality_lab import evaluate_alpha_observation
-from .alpha_learning import alpha_experience_id, record_alpha_decision, record_alpha_outcome
+from .trader_personality_lab import evaluate_alpha_observation, rank_alpha_opportunity
+from .alpha_learning import alpha_experience_id, record_alpha_decision, record_alpha_outcome, alpha_learning_context
 
 SYMBOLS = ("BTC-USDT", "ETH-USDT", "SOL-USDT", "XRP-USDT", "LINK-USDT")
 TABLE = "challenge1_v2_autopilot_cycles"
@@ -196,7 +196,7 @@ def _safe_record(record: Mapping[str, Any]) -> dict[str, Any]:
         "entry_skipped_reason", "mode", "exit_manager_summary", "demo_entry_context",
         "easy_demo_entry_mode", "entry_gate_policy", "elliott_rejection_reason",
         "trader_personality_profile", "trader_personality_active", "personality_execution_mode",
-        "fear_greed", "market_psychology_evidence", "learning_experience_id", "learning_memory_status", "instrument_id",
+        "fear_greed", "market_psychology_evidence", "learning_experience_id", "learning_memory_status", "instrument_id", "opportunity_ranking",
         "elliott_evidence_snapshot", "challenge1_v2_evidence", "challenge1_evidence",
         "elliott_wave", "wave_evidence", "trend_evidence", "filter_evidence",
         "confirmation_filters", "confirmed_filters", "failed_filters", "opposing_factors",
@@ -216,6 +216,7 @@ def persist_result(connection: Any, *, cycle_id: str, symbol: str, result: Mappi
     observation = evaluate_alpha_observation(
         result, cycle_id=cycle_id, observed_at_utc=finished_at, symbol=symbol,
     )
+    observation["opportunity_ranking"] = result.get("opportunity_ranking") or {"status": "UNAVAILABLE"}
     safe["personality_observation"] = observation
     experience_id = str(result.get("learning_experience_id") or alpha_experience_id(cycle_id, symbol))
     safe["learning_experience_id"] = experience_id
@@ -752,6 +753,11 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
             # Demo advisory approvals and vetoes are never accepted by the ALPHA execution gate.
             approved = standard_approved
             alpha_observation = evaluate_alpha_observation(safe, cycle_id=cycle_id, observed_at_utc=_utc_now(), symbol=symbol)
+            history_context = alpha_learning_context(connection, symbol) if connection is not None else "LEARNING_HISTORY_UNAVAILABLE"
+            alpha_rank = rank_alpha_opportunity(safe, learning_context=history_context)
+            alpha_observation["opportunity_ranking"] = alpha_rank
+            alpha_observation["learning_context_status"] = ("VERIFIED_HISTORY_USED" if alpha_rank.get("verified_history_samples", 0) >= 5 else "INSUFFICIENT_VERIFIED_HISTORY")
+            safe["opportunity_ranking"] = alpha_rank
             safe["alpha_observation"] = alpha_observation
             experience_id = alpha_experience_id(cycle_id, symbol)
             safe["learning_experience_id"] = experience_id
