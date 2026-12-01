@@ -14,7 +14,7 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
-from http.server import ThreadingHTTPServer
+from crypto_super_radar.web_app import BoundedThreadingHTTPServer
 from http.client import HTTPConnection
 from urllib.parse import quote
 
@@ -30,7 +30,7 @@ class QuietHandler(Handler):
 class WebAppHttpTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        cls.server = BoundedThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
         cls.host, cls.port = cls.server.server_address
@@ -50,6 +50,37 @@ class WebAppHttpTests(unittest.TestCase):
         response_headers = dict(response.getheaders())
         connection.close()
         return status, response_headers, payload
+
+    def test_server_rejects_excess_concurrency_with_retryable_503(self):
+        acquired = []
+        try:
+            for _ in range(self.server.max_concurrent_requests):
+                self.assertTrue(self.server._request_slots.acquire(blocking=False))
+                acquired.append(True)
+            status, headers, payload = self.request("GET", "/health")
+            self.assertEqual(status, 503)
+            self.assertEqual(headers.get("Retry-After"), "3")
+            self.assertEqual(json.loads(payload)["status"], "BUSY")
+        finally:
+            for _ in acquired:
+                self.server._request_slots.release()
+
+    def test_demo_execution_job_history_is_bounded_without_evicting_active_jobs(self):
+        jobs = {
+            "active": {"status": "running", "updated_at_utc": "2026-12-01T00:00:00Z"},
+            "old-1": {"status": "completed", "updated_at_utc": "2026-12-01T00:01:00Z"},
+            "old-2": {"status": "completed", "updated_at_utc": "2026-12-01T00:02:00Z"},
+        }
+        with patch.object(web_app, "BLOFIN_EXECUTION_JOBS", jobs), patch.object(
+            web_app, "BLOFIN_EXECUTION_JOBS_MAX", 3
+        ):
+            web_app._set_blofin_execution_job(
+                "new", "completed", stage="DONE", message_fa="done"
+            )
+            self.assertEqual(len(jobs), 3)
+            self.assertIn("active", jobs)
+            self.assertIn("new", jobs)
+            self.assertNotIn("old-1", jobs)
 
     def test_head_health_probe_succeeds_without_body(self):
         status, headers, payload = self.request("HEAD", "/")
