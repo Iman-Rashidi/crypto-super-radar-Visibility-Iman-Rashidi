@@ -330,7 +330,7 @@ class NewsRadar:
         }
         return result
 
-    def scan_and_notify(self, send_alerts=True, limit=12):
+    def scan_and_notify(self, send_alerts=False, limit=12):
         found = self.fetch()
         new_items, sent, analyzed = 0, 0, []
         diagnostics = getattr(self, "last_fetch_diagnostics", {})
@@ -419,59 +419,13 @@ class NewsRadar:
                      analysis["confidence_score"], analysis["direction"], json.dumps(analysis["affected_assets"]),
                      analysis["analysis_fa"], json.dumps(reactions), item["guid"]))
             analyzed.append({
-                "title_fa": title_fa, "summary_fa": summary_fa, "source": item["source"],
+                "guid": item["guid"], "title": item["title"], "title_fa": title_fa, "summary_fa": summary_fa, "source": item["source"],
                 "source_domain": item["source_domain"], "url": item["url"], "published_at": item["published_at"],
                 **analysis, "market_reactions": reactions, "corroborating_sources": corroborating,
                 "signal_fa": signal_fa, "news_token_candidates": token_hunt,
             })
-            if not send_alerts or not token or not chat or analysis["priority"] == "LOW":
-                continue
-            if duplicate_event or (prior_event and prior_event[1]):
-                continue
-            try:
-                esc = lambda value: html.escape(str(value or "—"), quote=True)
-                assets = ", ".join(analysis["affected_assets"]) or "دارایی مشخصی شناسایی نشد"
-                priority_fa = {"CRITICAL":"بحرانی","HIGH":"زیاد","MEDIUM":"متوسط","LOW":"کم"}.get(analysis["priority"],"نامشخص")
-                direction_fa = {"POSITIVE":"مثبت","NEGATIVE":"منفی","RISK_ON":"ریسک‌پذیری بیشتر",
-                    "RISK_OFF":"ریسک‌گریزی","MIXED":"ترکیبی/نامشخص"}.get(analysis["direction"],"نامشخص")
-                tier_fa = {"OFFICIAL_SOURCE":"منبع رسمی","TRUSTED_MEDIA":"رسانه معتبر",
-                    "UNVERIFIED_SOURCE":"منبع تأییدنشده"}.get(item["source_tier"],"منبع نامشخص")
-                corroboration_fa = (("هم‌پوشانی رسانه‌ای: " + str(len(corroborating)) + " منبع")
-                    if len(corroborating) > 1 else "تأیید مستقل دوم موجود نیست")
-                message = (
-                    f"🌍 <b>رادار مستقل · تحلیل رویداد بازار</b>\n"
-                    f"<b>{esc(title_fa)}</b>\n\n"
-                    f"اولویت: <b>{priority_fa}</b> · نوع رویداد: {esc(analysis['event_label_fa'])}\n"
-                    f"بازار/دارایی‌های در معرض اثر: {esc(assets)}\n"
-                    f"جهت احتمالی: <b>{direction_fa}</b>\n"
-                    f"شدت اثر: <b>{analysis['impact_score']}/100</b> · اطمینان: <b>{analysis['confidence_score']}/100</b>\n"
-                    f"اعتبار منبع: {analysis['source_quality']}/100 · {corroboration_fa}: {esc(', '.join(corroborating[:5]))}\n\n"
-                    f"<b>سیگنال خبری:</b> {esc(signal_fa)}\n"
-                    f"<b>تحلیل:</b> {esc(analysis['analysis_fa'])}\n"
-                    f"<b>سناریوی مثبت:</b> {esc(analysis['bull_case_fa'])}\n"
-                    f"<b>سناریوی منفی:</b> {esc(analysis['bear_case_fa'])}\n"
-                    f"<b>واکنش قیمت:</b> {esc(analysis['market_reaction_fa'])}\n"
-                    f"<b>شکار و غربال توکن مرتبط:</b> {esc('; '.join(str(x.get('name') or x.get('symbol')) + ' (' + str(x.get('symbol')) + ') / ' + str(x.get('chain')) + ' / قرارداد ' + str(x.get('contract')) + ' / امتیاز ' + str(x.get('score')) + '/100 / ' + {'QUALIFIED_RESEARCH':'واجد شرایط پژوهشی','EARLY_SIGNAL':'نشانه اولیه','STRONG_SETUP':'شتاب قوی','HIGH_RISK':'ریسک بالا','POSSIBLE_DUMP':'احتمال تخلیه','NEW_UNVERIFIED':'جدید و تأییدنشده','WATCH':'فقط پایش'}.get(str(x.get('status')), 'نامشخص') + ' / نقدینگی ' + str(x.get('liquidity_usd')) + ' دلار / ' + str(x.get('url') or '') for x in token_hunt) if token_hunt else 'نماد جدید قابل جست‌وجو پیدا نشد')}\n"
-                    f"خلاصه خبر: {esc(summary_fa)}\n"
-                    f"منبع: {esc(item['source'])} · {tier_fa}\n"
-                    f"زمان: {esc(item['published_at'])}\n"
-                    f"<a href=\"{esc(item['url'])}\">متن منبع</a>\n"
-                    "نتیجه: تحلیل پژوهشی؛ بدون توصیه شخصی و بدون سفارش خودکار. NO_TRADE."
-                )
-                response = self.session.post(
-                    f"https://api.telegram.org/bot{token}/sendMessage",
-                    json={"chat_id": chat, "text": message, "parse_mode": "HTML", "disable_web_page_preview": True},
-                    timeout=15,
-                )
-                response.raise_for_status()
-                payload = response.json()
-                if not payload.get("ok"):
-                    raise RuntimeError("Telegram API rejected message")
-                with sqlite3.connect(self.db_path, timeout=20) as db:
-                    db.execute("UPDATE news_items SET alerted_at=? WHERE guid=?", (_utc(), item["guid"]))
-                sent += 1
-            except Exception as exc:
-                errors.append("Telegram: " + type(exc).__name__)
+            # Telegram delivery is centralized in the cycle digest orchestrator.
+
         return {
             "found": len(found), "new": new_items, "sent": sent, "analyzed": analyzed,
             "high_priority": sum(x["priority"] in ("HIGH", "CRITICAL") for x in analyzed),
@@ -480,6 +434,38 @@ class NewsRadar:
             "token_hunt": getattr(self, "last_token_hunt_diagnostics", {"queries": 0, "matched_pairs": 0, "errors": []}),
             "errors": errors[:8], "sources": diagnostics,
         }
+
+
+    def get_pending_digest_analysis(self, limit=20):
+        with sqlite3.connect(self.db_path, timeout=20) as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute("""SELECT guid,title,title_fa,summary_fa,source,url,published_at,event_type,
+                priority,impact_score,confidence_score,direction,affected_assets_json,analysis_fa,
+                market_reaction_json FROM news_items WHERE alerted_at IS NULL
+                ORDER BY published_at DESC LIMIT ?""", (max(1,min(limit,40)),)).fetchall()
+        result=[]
+        for row in rows:
+            item=dict(row)
+            try: item["affected_assets"]=json.loads(item.get("affected_assets_json") or "[]")
+            except (TypeError,ValueError): item["affected_assets"]=[]
+            item["event_label_fa"]={"MONETARY_POLICY":"سیاست پولی","INFLATION":"تورم","EMPLOYMENT":"اشتغال",
+                "ETF_FLOWS":"جریان ETF","CRYPTO_REGULATION":"مقررات رمزارز","SECURITY_INCIDENT":"رخداد امنیتی",
+                "BANKRUPTCY":"ورشکستگی/نکول","EARNINGS":"گزارش درآمد","M_AND_A":"ادغام و تملک",
+                "GEOPOLITICS_TRADE":"ژئوپلیتیک و تجارت","ENERGY_SUPPLY":"عرضه انرژی",
+                "MARKET_COMMENTARY":"اظهارنظر بازار","CRYPTO_ADOPTION":"پذیرش رمزارز","GENERAL":"خبر عمومی"
+                }.get(item.get("event_type"),"رویداد بازار")
+            try: item["market_reaction_fa"]=json.loads(item.get("market_reaction_json") or "{}")
+            except (TypeError,ValueError): item["market_reaction_fa"]={}
+            result.append(item)
+        return result
+
+    def mark_digest_alerted(self, guids):
+        values=sorted({str(g) for g in (guids or []) if g})
+        if not values: return 0
+        with sqlite3.connect(self.db_path,timeout=20) as db:
+            db.executemany("UPDATE news_items SET alerted_at=? WHERE guid=? AND alerted_at IS NULL",
+                           [(_utc(),g) for g in values])
+        return len(values)
 
     def get_recent_analysis(self, limit=20):
         with sqlite3.connect(self.db_path, timeout=20) as db:

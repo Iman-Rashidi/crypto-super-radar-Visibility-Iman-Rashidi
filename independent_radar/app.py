@@ -6,6 +6,7 @@ import gradio as gr
 from independent_radar.engine import MARKET_IDS, RadarEngine
 from independent_radar.market_intelligence import MarketIntelligence
 from independent_radar.signal_validation import SignalValidator
+from independent_radar.telegram_digest import send_cycle_digest
 
 ENGINE=RadarEngine()
 INTELLIGENCE=MarketIntelligence(session=ENGINE.session)
@@ -37,17 +38,27 @@ def capture_validation_snapshots(rows):
     return SIGNAL_VALIDATOR.record_discoveries(batch)
 
 
+def _deliver_cycle_digest(discovery, news_result):
+    token=os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN","").strip()
+    chat=os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID","").strip()
+    if not token or not chat: return {"status":"NOT_CONFIGURED"}
+    pending=ENGINE.news.get_pending_digest_analysis(12)
+    result=send_cycle_digest(ENGINE.session,token,chat,pending,discovery.get("items",[]))
+    if result.get("status")=="SENT":
+        ENGINE.news.mark_digest_alerted([item.get("guid") for item in pending])
+    return result
+
 def _background_scan_loop():
     global _LAST_SCAN_STATUS
     while True:
         try:
             with _SCANNER_LOCK:
-                discovery=ENGINE.scan_latest(send_alerts=True)
-                capture_validation_snapshots(discovery.get("items", []))
-                news=ENGINE.news.scan_and_notify(send_alerts=True)
-                _LAST_SCAN_STATUS=("اسکن خودکار موفق · کشف: {} · خبر: {} · ارسال خبر: {} · خطا: {}"
-                    .format(discovery.get("found",0),news.get("found",0),news.get("sent",0),
-                            len(discovery.get("errors",[]))+len(news.get("errors",[]))))
+                discovery=ENGINE.scan_latest(send_alerts=False)
+                capture_validation_snapshots(discovery.get("items",[]))
+                news=ENGINE.news.scan_and_notify(send_alerts=False)
+                digest=_deliver_cycle_digest(discovery,news)
+                _LAST_SCAN_STATUS=("چرخه اسکن · کشف: {} · خبر: {} · تحلیل: {} · تلگرام: {}"
+                    .format(discovery.get("found",0),news.get("found",0),len(news.get("analyzed",[])),digest.get("status","UNKNOWN")))
         except Exception as exc:
             _LAST_SCAN_STATUS="شکست اسکن خودکار: "+type(exc).__name__
             _LOGGER.exception("Independent Radar background scan failed")
@@ -97,6 +108,25 @@ body,.gradio-container{background:#f8fafc!important;color:#0f172a!important;font
 .token-report h4{font-size:14px;margin:14px 0 5px;color:#1e40af}
 .token-report p{margin:6px 0}.token-report ul{padding-right:22px;margin:6px 0}
 .token-report a{color:#0369a1;text-decoration:underline}
+
+/* Professional crypto terminal palette */
+#ir-shell{background:#07111f;color:#e5edf7;padding:18px;border:1px solid #1e344d;border-radius:22px}
+#ir-shell .hero{background:radial-gradient(circle at 85% 20%,rgba(20,184,166,.18),transparent 30%),linear-gradient(115deg,#081526,#10243c 65%,#0b1d30);border-color:#25435e;box-shadow:0 18px 48px rgba(0,0,0,.32)}
+#ir-shell .radar-mark{background:#0b1b2c;border:1px solid #1f5360}
+#ir-shell h1{letter-spacing:1.2px;color:#f8fafc}#ir-shell .subtitle{color:#9db6cc}
+#ir-shell .pill{background:#073b3a;color:#5eead4;border:1px solid #0f766e}
+#ir-shell .section-title{color:#e2edf7;border-right-color:#2dd4bf}
+#ir-shell .card,#ir-shell .market,#ir-shell .table-wrap{background:#0d1b2b;border-color:#20374f;box-shadow:0 8px 24px rgba(0,0,0,.18)}
+#ir-shell .metric-label,#ir-shell .muted{color:#8fa7bc}
+#ir-shell .metric-value,#ir-shell .market b,#ir-shell .price{color:#e7f0fa}
+#ir-shell th{background:#13263a;color:#c5d5e5}#ir-shell td{border-top-color:#20374f;color:#cbd8e6}
+#ir-shell .tag{background:#12354a;color:#7dd3fc}#ir-shell .tag.good{background:#073b32;color:#6ee7b7}
+#ir-shell .tag.warn{background:#493514;color:#fcd34d}#ir-shell .tag.bad{background:#4b2029;color:#fda4af}
+#ir-shell .notice{background:#2b2415;border-color:#6b4c1e;color:#fcd38d}
+#ir-shell #ir-status{background:#0b1b2c;border-color:#25435e;color:#b8cce0}
+.token-report{background:#0d1b2b;border-color:#20374f;color:#cbd8e6}
+.token-report h3{color:#e2edf7}.token-report h4{color:#5eead4}.token-report a{color:#67e8f9}
+
 """
 
 def esc(value):
@@ -237,41 +267,33 @@ def do_scan():
         return f"اسکن ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
 
 def do_alerts():
-    """Explicitly scan eligible discoveries and send only research alerts to Telegram."""
     try:
-        result=ENGINE.scan_latest(send_alerts=True)
-        capture_validation_snapshots(result.get("items", []))
-        sent=sum(x.get("status")=="SENT" for x in result["alerts"])
-        pending=sum(x.get("status")=="NOT_CONFIGURED" for x in result["alerts"])
-        status=f"ارسال هشدار تلگرام: {sent} پیام با تأیید API ارسال شد."
-        if pending:
-            status+=f" {pending} هشدار به‌دلیل تنظیم‌نبودن Secretهای مستقل ارسال نشد."
-        if result["errors"]:
-            status+=" خطاهای محدود: "+", ".join(result["errors"])
+        discovery=ENGINE.scan_latest(send_alerts=False)
+        capture_validation_snapshots(discovery.get("items",[]))
+        news=ENGINE.news.scan_and_notify(send_alerts=False)
+        digest=_deliver_cycle_digest(discovery,news)
+        if digest.get("status")=="SENT":
+            status=f"گزارش یکپارچه ارسال شد؛ شناسه پیام {digest.get('message_id')} · خبر {digest.get('news_count')} · توکن {digest.get('token_count')}."
+        elif digest.get("status")=="NOT_CONFIGURED":
+            status="Secretهای مستقل تلگرام تنظیم نشده‌اند؛ گزارشی ارسال نشد."
+        else: status="ارسال گزارش یکپارچه ناموفق بود: "+str(digest.get("reason","UNKNOWN"))
         return status,dashboard_html()
-    except Exception as exc:
-        return f"ارسال هشدار ناموفق بود؛ خطای فنی: {type(exc).__name__}.",dashboard_html()
+    except Exception as exc: return f"ارسال گزارش یکپارچه ناموفق بود: {type(exc).__name__}.",dashboard_html()
 
 def do_news_scan():
     try:
-        result=ENGINE.news.scan_and_notify(send_alerts=True)
+        discovery=ENGINE.scan_latest(send_alerts=False)
+        capture_validation_snapshots(discovery.get("items",[]))
+        result=ENGINE.news.scan_and_notify(send_alerts=False)
+        digest=_deliver_cycle_digest(discovery,result)
         sources=result.get("sources") or {}
-        status=("رادار خبر: {} رویداد؛ {} جدید؛ {} تحلیل؛ {} اولویت بالا/بحرانی؛ "
-            "{} متوسط؛ {} پیام ارسال‌شده؛ {} محتوای کم‌ارزش فیلتر شد. "
-            "شکار توکن: {} درخواست، {} جفت‌ارز منطبق. "
-            "Google News: {}/{} جست‌وجو؛ RSS: {}/{} منبع؛ تازگی: {} ساعت."
-        ).format(
-            result["found"],result["new"],len(result.get("analyzed",[])),
-            result.get("high_priority",0),result.get("medium_priority",0),result["sent"],
-            result.get("filtered_out",0),result.get("token_hunt",{}).get("queries",0),
-            result.get("token_hunt",{}).get("matched_pairs",0),
-            sources.get("google_news_queries_ok",0),sources.get("google_news_queries_total",0),
-            sources.get("fallback_feeds_ok",0),sources.get("fallback_feeds_total",0),
-            sources.get("freshness_window_hours",24))
-        if result["errors"]: status+=" خطاهای منابع/تلگرام: "+", ".join(result["errors"])
+        status=("چرخه یکپارچه: {} خبر · {} تحلیل · {} اولویت بالا/بحرانی · {} متوسط · {} توکن · تلگرام {} · Google News {}/{} · RSS {}/{}"
+          ).format(result.get("found",0),len(result.get("analyzed",[])),result.get("high_priority",0),result.get("medium_priority",0),
+          discovery.get("found",0),digest.get("status","UNKNOWN"),sources.get("google_news_queries_ok",0),sources.get("google_news_queries_total",0),
+          sources.get("fallback_feeds_ok",0),sources.get("fallback_feeds_total",0))
+        if result.get("errors"): status+=" · خطا: "+", ".join(result["errors"][:4])
         return status,dashboard_html()
-    except Exception as exc:
-        return "اسکن خبر ناموفق بود؛ خطای فنی: {}.".format(type(exc).__name__),dashboard_html()
+    except Exception as exc: return "اسکن گزارش یکپارچه ناموفق بود: {}.".format(type(exc).__name__),dashboard_html()
 
 def do_market_intelligence(symbol,chain,address):
     try:
@@ -353,7 +375,7 @@ def render_independent_radar_tab():
             query=gr.Textbox(label="جست‌وجوی دستی نام، نماد یا قرارداد",placeholder="مثلاً PEPE یا آدرس قرارداد",scale=4)
             search_btn=gr.Button("جست‌وجوی رادار",variant="primary")
             scan_btn=gr.Button("اسکن خودکار DexScreener")
-            alert_btn=gr.Button("ارسال هشدار به تلگرام · فقط واجد شرایط",variant="secondary")
+            alert_btn=gr.Button("ارسال گزارش یکپارچه تلگرام",variant="secondary")
             test_telegram_btn=gr.Button("تست پیام تلگرام",variant="secondary")
             refresh_btn=gr.Button("به‌روزرسانی",variant="secondary")
         with gr.Row():
@@ -363,7 +385,7 @@ def render_independent_radar_tab():
             intel_btn=gr.Button("تحلیل چندعاملی + ارسال تلگرام",variant="primary")
         intel_report=gr.HTML("<div class='notice'>برای تحلیل یک نماد CEX یا آدرس قرارداد DEX از این بخش استفاده کن.</div>")
         with gr.Row(elem_id="ir-news-controls"):
-            news_btn=gr.Button("📰 اسکن خبر و ارسال فارسی",variant="secondary")
+            news_btn=gr.Button("📰 ساخت و ارسال گزارش یکپارچه",variant="secondary")
             sample_news_btn=gr.Button("🧪 ارسال نمونه هشدار فارسی",variant="primary")
         with gr.Row():
             chain=gr.Dropdown(choices=sorted(["solana","ethereum","base","bsc","arbitrum","polygon","optimism","avalanche","sui","ton"]),value="solana",label="شبکه واچ‌لیست")
