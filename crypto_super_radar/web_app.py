@@ -72,6 +72,9 @@ BLOFIN_EXECUTION_GUARD = threading.Lock()
 # Serializes the final Demo order-write with emergency stop requests.
 BLOFIN_ORDER_SUBMISSION_LOCK = threading.Lock()
 BLOFIN_EXECUTION_JOBS: dict[str, dict] = {}
+# Bounded process-local snapshots; durable execution history is stored separately.
+BLOFIN_EXECUTION_JOBS_MAX = 25
+BLOFIN_AI_OBSERVER_SLOT = threading.BoundedSemaphore(1)
 BLOFIN_AUTOPILOT_LOCK = threading.Lock()
 BLOFIN_AUTOPILOT_START_LOCK = threading.Lock()
 BLOFIN_AUTOPILOT_THREAD = None
@@ -622,6 +625,7 @@ CRYPTO_MARKET_CACHE_LOCK = threading.Lock()
 
 LIVE_MARKET_RADAR_CACHE: dict[tuple[str, str], dict] = {}
 LIVE_MARKET_RADAR_CACHE_TTL_SECONDS = 8
+LIVE_MARKET_RADAR_CACHE_MAX_ENTRIES = 12
 LIVE_MARKET_RADAR_CACHE_LOCK = threading.RLock()
 GEM_HUNTER_CACHE_TTL_SECONDS = 60
 GEM_HUNTER_CACHE = {"expires_at": 0.0, "payload": None}
@@ -2265,7 +2269,7 @@ def _live_market_radar_payload(symbol: str, interval: str, *, force_refresh: boo
     flow_errors = []
 
     with concurrent.futures.ThreadPoolExecutor(
-        max_workers=4, thread_name_prefix="live-radar-feed"
+        max_workers=2, thread_name_prefix="live-radar-feed"
     ) as executor:
         binance_future = executor.submit(
             binance_provider.candles,
@@ -2326,7 +2330,7 @@ def _live_market_radar_payload(symbol: str, interval: str, *, force_refresh: boo
     cached_payload = {**copy.deepcopy(payload), "_cached_at": time.monotonic()}
     with LIVE_MARKET_RADAR_CACHE_LOCK:
         LIVE_MARKET_RADAR_CACHE[key] = cached_payload
-        while len(LIVE_MARKET_RADAR_CACHE) > 60:
+        while len(LIVE_MARKET_RADAR_CACHE) > LIVE_MARKET_RADAR_CACHE_MAX_ENTRIES:
             oldest = next(iter(LIVE_MARKET_RADAR_CACHE))
             LIVE_MARKET_RADAR_CACHE.pop(oldest, None)
     return payload
@@ -2895,6 +2899,20 @@ def _set_blofin_execution_job(job_id: str, status: str, **values) -> None:
             current["events"] = events[-100:]
         current["updated_at_utc"] = now
         BLOFIN_EXECUTION_JOBS[job_id] = current
+
+        # Keep recent in-memory job snapshots bounded on small Render instances.
+        # Never evict active work; durable events remain available in Turso.
+        if len(BLOFIN_EXECUTION_JOBS) > BLOFIN_EXECUTION_JOBS_MAX:
+            terminal = [
+                (key, str(item.get("updated_at_utc") or ""))
+                for key, item in BLOFIN_EXECUTION_JOBS.items()
+                if key != job_id
+                and str(item.get("status") or "").lower() not in {"queued", "running"}
+            ]
+            terminal.sort(key=lambda pair: pair[1])
+            excess = len(BLOFIN_EXECUTION_JOBS) - BLOFIN_EXECUTION_JOBS_MAX
+            for old_job_id, _ in terminal[:excess]:
+                BLOFIN_EXECUTION_JOBS.pop(old_job_id, None)
 
 
 def _blofin_demo_live_monitor_snapshot(inst_id: str = "BTC-USDT") -> dict:
@@ -5231,7 +5249,12 @@ def _blofin_demo_entry_fee_usdt(reader: Any, order: dict[str, Any]) -> float | N
             return None
         total_fee += fee
     with BLOFIN_POSITION_MANAGER_CACHE_LOCK:
-        BLOFIN_POSITION_MANAGER_CACHE["entry_fees"][order_id] = total_fee
+        fee_cache = BLOFIN_POSITION_MANAGER_CACHE["entry_fees"]
+        fee_cache[order_id] = total_fee
+        # Order IDs are unbounded over a long-running process; retain a bounded
+        # recent window while keeping the newest fee lookups available.
+        while len(fee_cache) > 200:
+            fee_cache.pop(next(iter(fee_cache)), None)
     return total_fee
 
 
@@ -5249,7 +5272,10 @@ def _blofin_demo_contract_value(reader: Any, instrument_id: str) -> float | None
     if not math.isfinite(value) or value <= 0:
         return None
     with BLOFIN_POSITION_MANAGER_CACHE_LOCK:
-        BLOFIN_POSITION_MANAGER_CACHE["contract_values"][instrument_id] = value
+        contract_cache = BLOFIN_POSITION_MANAGER_CACHE["contract_values"]
+        contract_cache[instrument_id] = value
+        while len(contract_cache) > 100:
+            contract_cache.pop(next(iter(contract_cache)), None)
     return value
 
 
@@ -9684,18 +9710,34 @@ def _start_challenge1_observer_job(
     with BLOFIN_AI_OBSERVER_START_LOCK:
         if job_id in BLOFIN_AI_OBSERVER_STARTED:
             return
+        # The post-decision AI audit is optional and may be memory intensive.
+        # Run at most one; skip it while busy without affecting trade execution.
+        if not BLOFIN_AI_OBSERVER_SLOT.acquire(blocking=False):
+            return
         BLOFIN_AI_OBSERVER_STARTED.add(job_id)
         if len(BLOFIN_AI_OBSERVER_STARTED) > 2000:
             # Bounded process-local deduplication; durable event IDs provide final idempotency.
             BLOFIN_AI_OBSERVER_STARTED.clear()
             BLOFIN_AI_OBSERVER_STARTED.add(job_id)
+
+    def _run_with_slot() -> None:
+        try:
+            _run_challenge1_observer_job(job_id, instrument_id, challenge_record, snapshot)
+        finally:
+            BLOFIN_AI_OBSERVER_SLOT.release()
+
     worker = threading.Thread(
-        target=_run_challenge1_observer_job,
-        args=(job_id, instrument_id, copy.deepcopy(challenge_record), snapshot),
+        target=_run_with_slot,
         daemon=True,
         name=f"challenge1-observer-{job_id[:24]}",
     )
-    worker.start()
+    try:
+        worker.start()
+    except Exception:
+        with BLOFIN_AI_OBSERVER_START_LOCK:
+            BLOFIN_AI_OBSERVER_STARTED.discard(job_id)
+        BLOFIN_AI_OBSERVER_SLOT.release()
+        raise
 
 
 def _queue_blofin_position_manager_heartbeats(
@@ -10209,10 +10251,58 @@ def _start_blofin_demo_autopilot() -> None:
         BLOFIN_AUTOPILOT_THREAD.start()
 
 
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """Threaded HTTP server with a hard cap on concurrent request handlers."""
+
+    daemon_threads = True
+    block_on_close = False
+    request_queue_size = 16
+    max_concurrent_requests = 4
+
+    def __init__(self, server_address, RequestHandlerClass, bind_and_activate=True):
+        self._request_slots = threading.BoundedSemaphore(self.max_concurrent_requests)
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate)
+
+    def process_request(self, request, client_address):
+        if not self._request_slots.acquire(blocking=False):
+            body = b'{"status":"BUSY","retry_after_seconds":3}'
+            response = (
+                b"HTTP/1.1 503 Service Unavailable\r\n"
+                b"Content-Type: application/json; charset=utf-8\r\n"
+                b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n"
+                b"Retry-After: 3\r\n"
+                b"Connection: close\r\n\r\n" + body
+            )
+            try:
+                request.sendall(response)
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        worker = threading.Thread(
+            target=self.process_request_thread,
+            args=(request, client_address),
+            daemon=self.daemon_threads,
+        )
+        try:
+            worker.start()
+        except Exception:
+            self._request_slots.release()
+            self.handle_error(request, client_address)
+            self.shutdown_request(request)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_slots.release()
+
+
 def main():
     port = int(os.getenv("PORT", "10000"))
     host = os.getenv("HOST", "0.0.0.0")
-    server = ThreadingHTTPServer((host, port), Handler)
+    server = BoundedThreadingHTTPServer((host, port), Handler)
     _start_notion_sync_worker()
     _start_blofin_demo_position_manager()
     _start_blofin_demo_autopilot()

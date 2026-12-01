@@ -14,7 +14,7 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
-from http.server import ThreadingHTTPServer
+from crypto_super_radar.web_app import BoundedThreadingHTTPServer
 from http.client import HTTPConnection
 from urllib.parse import quote
 
@@ -30,7 +30,7 @@ class QuietHandler(Handler):
 class WebAppHttpTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        cls.server = BoundedThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
         cls.host, cls.port = cls.server.server_address
@@ -50,6 +50,53 @@ class WebAppHttpTests(unittest.TestCase):
         response_headers = dict(response.getheaders())
         connection.close()
         return status, response_headers, payload
+
+    def test_server_rejects_excess_concurrency_with_retryable_503(self):
+        with patch.object(self.server, "_request_slots", threading.BoundedSemaphore(0)):
+            status, headers, payload = self.request("GET", "/health")
+        self.assertEqual(status, 503)
+        self.assertEqual(headers.get("Retry-After"), "3")
+        self.assertEqual(json.loads(payload)["status"], "BUSY")
+
+    def test_demo_execution_job_history_is_bounded_without_evicting_active_jobs(self):
+        jobs = {
+            "active": {"status": "running", "updated_at_utc": "2026-12-01T00:00:00Z"},
+            "old-1": {"status": "completed", "updated_at_utc": "2026-12-01T00:01:00Z"},
+            "old-2": {"status": "completed", "updated_at_utc": "2026-12-01T00:02:00Z"},
+        }
+        with patch.object(web_app, "BLOFIN_EXECUTION_JOBS", jobs), patch.object(
+            web_app, "BLOFIN_EXECUTION_JOBS_MAX", 3
+        ):
+            web_app._set_blofin_execution_job(
+                "new", "completed", stage="DONE", message_fa="done"
+            )
+            self.assertEqual(len(jobs), 3)
+            self.assertIn("active", jobs)
+            self.assertIn("new", jobs)
+            self.assertNotIn("old-1", jobs)
+
+    def test_position_manager_lookup_caches_remain_bounded(self):
+        cache = {"entry_fees": {}, "contract_values": {}}
+        reader = MagicMock()
+        reader.get_tradable_instrument.return_value = {"contractValue": "1"}
+        with patch.object(web_app, "BLOFIN_POSITION_MANAGER_CACHE", cache):
+            for index in range(205):
+                order_id = f"order-{index}"
+                reader.get_fills_history.return_value = [{
+                    "orderId": order_id, "fee": "0.001", "feeCurrency": "USDT"
+                }]
+                fee = web_app._blofin_demo_entry_fee_usdt(
+                    reader, {"exchange_order_id": order_id, "instrument_id": "BTC-USDT"}
+                )
+                self.assertEqual(fee, 0.001)
+            for index in range(105):
+                self.assertEqual(
+                    web_app._blofin_demo_contract_value(reader, f"TEST-{index}-USDT"),
+                    1.0,
+                )
+            self.assertLessEqual(len(cache["entry_fees"]), 200)
+            self.assertLessEqual(len(cache["contract_values"]), 100)
+            self.assertNotIn("order-0", cache["entry_fees"])
 
     def test_head_health_probe_succeeds_without_body(self):
         status, headers, payload = self.request("HEAD", "/")
