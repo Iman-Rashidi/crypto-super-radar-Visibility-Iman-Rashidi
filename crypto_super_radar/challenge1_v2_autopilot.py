@@ -773,7 +773,7 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
                     trader_personality_profile=requested_personality,
                     trader_personality_active=bool(alpha_profile_active),
                     personality_execution_mode=(
-                        "ALPHA_EASY_ENTRY_STRICT_EXIT"
+                        "ALPHA_EASY_ENTRY_GROQ_STRICT_EXIT"
                         if alpha_profile_active else "BASELINE"
                     ))
             elif trading_active and requested_personality == "ALPHA" and not alpha_profile_active:
@@ -828,7 +828,7 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
         "open_position_limit":4,"position_limit_enforced":trading_active,
         "trader_personality_profile":requested_personality,
         "trader_personality_active":bool(alpha_profile_active),
-        "entry_mode":"ALPHA_EASY_ENTRY_STRICT_EXIT" if alpha_profile_active else ("EASY_DEMO_ENTRY_STRICT_EXIT" if easy_demo_entry_mode else "STANDARD"),
+        "entry_mode":"ALPHA_EASY_ENTRY_GROQ_STRICT_EXIT" if alpha_profile_active else ("EASY_DEMO_ENTRY_STRICT_EXIT" if easy_demo_entry_mode else "STANDARD"),
         "entry_gate_policy":{
             "opposed_4h":"ADVISORY" if easy_demo_entry_mode else "STANDARD",
             "btc_master_guard":"ADVISORY" if easy_demo_entry_mode else "STANDARD",
