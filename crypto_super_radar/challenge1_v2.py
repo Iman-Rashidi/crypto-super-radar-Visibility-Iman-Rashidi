@@ -23,6 +23,7 @@ def _easy_demo_entry_enabled() -> bool:
     return (
         str(os.getenv("CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE", "")).strip().lower() == "true"
         and str(os.getenv("BLOFIN_DEMO_TRADING_ENABLED", "")).strip().lower() == "true"
+        and str(os.getenv("BLOFIN_LIVE_ENABLED", "")).strip().lower() != "true"
     )
 
 
@@ -66,13 +67,23 @@ def adx_meets_entry_threshold(value: float) -> bool:
     return math.isfinite(numeric) and numeric >= MIN_ADX_1H
 
 
+def active_entry_score_threshold() -> float:
+    """Resolve the entry floor; the lower floor is exclusive to guarded RISK_TAKER Demo."""
+    risk_taker_demo = (
+        str(os.getenv("CHALLENGE_1_V2_TRADER_PERSONALITY", "")).strip().upper() == "RISK_TAKER_V1"
+        and _easy_demo_entry_enabled()
+        and str(os.getenv("BLOFIN_LIVE_ENABLED", "")).strip().lower() != "true"
+    )
+    return 40.0 if risk_taker_demo else MIN_ENTRY_SCORE
+
+
 def entry_score_meets_threshold(value: float) -> bool:
-    """Return whether a V2 trade plan meets the shared entry-score floor."""
+    """Return whether a V2 trade plan meets the active, mode-scoped entry-score floor."""
     try:
         numeric = float(value)
     except (TypeError, ValueError, OverflowError):
         return False
-    return math.isfinite(numeric) and numeric >= MIN_ENTRY_SCORE
+    return math.isfinite(numeric) and numeric >= active_entry_score_threshold()
 
 
 def _validate(frame: pd.DataFrame, label: str, minimum: int) -> pd.DataFrame:
@@ -1508,9 +1519,11 @@ def analyze_signal(
         "btc_alignment": 5 if btc_ok else 0,
     }
     confidence_score = min(100.0, sum(score_parts.values()))
+    score_threshold = active_entry_score_threshold()
     if not entry_score_meets_threshold(confidence_score):
-        return {"signal": "NO_TRADE", "reason": "weighted score below 55", "regime": regime,
-                "confidence_score": confidence_score, "score_parts": score_parts}
+        return {"signal": "NO_TRADE", "reason": f"weighted score below {score_threshold:g}", "regime": regime,
+                "confidence_score": confidence_score, "score_parts": score_parts,
+                "weighted_score_threshold": score_threshold}
     hour = m15.index[-1].hour
     ema200_1h = float(regime["ema200_1h"])
     features = {
@@ -1552,7 +1565,11 @@ def analyze_signal(
         "elliott_wave": wave_evidence,
         "wave_alignment": wave_evidence["wave_alignment"],
         "easy_demo_entry_mode": _easy_demo_entry_enabled(),
-        "entry_gate_policy": "WEIGHTED_SCORE_55_PLUS_15M_TREND_AND_TWO_RISK_GATES",
+        "entry_gate_policy": (
+            "RISK_TAKER_DEMO_SCORE_40_PLUS_15M_TREND_AND_TWO_RISK_GATES"
+            if active_entry_score_threshold() == 40.0
+            else "WEIGHTED_SCORE_55_PLUS_15M_TREND_AND_TWO_RISK_GATES"
+        ),
         "advisory_entry_gates": (
             ["opposed_4h", "btc_master_guard", "elliott_wave",
              "m15_candle_momentum", "m15_rsi_alignment"]
@@ -1560,7 +1577,7 @@ def analyze_signal(
         ),
         "elliott_is_advisory": True,
         "trend_15m_passed": True,
-        "weighted_score_threshold": MIN_ENTRY_SCORE,
+        "weighted_score_threshold": active_entry_score_threshold(),
     }
     return {
         "signal": direction, "signal_id": signal_id, "instrument_id": symbol,

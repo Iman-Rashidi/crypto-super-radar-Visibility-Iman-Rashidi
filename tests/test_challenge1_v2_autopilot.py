@@ -11,11 +11,11 @@ class Challenge1V2FourSlotPolicyTests(unittest.TestCase):
     def test_runtime_policy_is_four_slots_and_blocks_the_fifth(self):
         policy = build_v2_demo_risk_policy()
         self.assertEqual(policy.max_concurrent_positions, 4)
-        self.assertEqual(policy.max_leverage, 3)
-        self.assertEqual(policy.risk_per_trade_pct, 0.0025)
-        self.assertEqual(policy.max_aggregate_risk_pct, 0.01)
+        self.assertEqual(policy.max_leverage, 1)
+        self.assertEqual(policy.risk_per_trade_pct, 0.005)
+        self.assertEqual(policy.max_aggregate_risk_pct, 0.005)
         self.assertEqual(policy.daily_loss_limit_pct, 0.02)
-        self.assertEqual(policy.max_margin_usage_pct, 0.25)
+        self.assertEqual(policy.max_margin_usage_pct, 0.10)
         self.assertEqual(policy.min_reward_risk, 1.4)
         executor = BloFinDemoExecutor(client=object(), store=object(), policy=policy, trading_enabled=True)
         self.assertEqual(executor.policy.max_concurrent_positions, 4)
@@ -38,12 +38,12 @@ class Challenge1V2FourSlotPolicyTests(unittest.TestCase):
 
     def test_v2_policy_uses_quarter_percent_risk_and_four_slot_caps(self):
         policy = build_v2_demo_risk_policy()
-        self.assertEqual(policy.risk_per_trade_pct, 0.0025)
+        self.assertEqual(policy.risk_per_trade_pct, 0.005)
         self.assertEqual(policy.max_position_notional_usdt, 5000.0)
-        self.assertEqual(policy.max_aggregate_risk_pct, 0.01)
+        self.assertEqual(policy.max_aggregate_risk_pct, 0.005)
         self.assertEqual(policy.daily_loss_limit_pct, 0.02)
-        self.assertEqual(policy.max_margin_usage_pct, 0.25)
-        self.assertEqual(policy.max_leverage, 3)
+        self.assertEqual(policy.max_margin_usage_pct, 0.10)
+        self.assertEqual(policy.max_leverage, 1)
         self.assertEqual(policy.max_concurrent_positions, 4)
         self.assertEqual(policy.min_reward_risk, 1.4)
 
@@ -649,14 +649,18 @@ class Challenge1V2EasyDemoAutopilotPolicyTests(unittest.TestCase):
             "CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED": "true",
             "BLOFIN_DEMO_TRADING_ENABLED": "true",
             "CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE": "true",
+            "CHALLENGE_1_V2_TRADER_PERSONALITY": "RISK_TAKER_V1",
+            "BLOFIN_LIVE_ENABLED": "false",
         }
         out = run_cycle(object(), db, analyzer=lambda *_: signal,
                         symbols=("BTC-USDT",), executor=executor, environ=env)
-        self.assertEqual(out["entry_mode"], "EASY_DEMO_ENTRY_STRICT_EXIT")
+        self.assertEqual(out["entry_mode"], "RISK_TAKER_V1_EASY_ENTRY_STRICT_EXIT")
+        self.assertEqual(out["trader_personality_profile"], "RISK_TAKER_V1")
+        self.assertTrue(out["trader_personality_active"])
         self.assertEqual(out["open_position_limit"], 4)
-        self.assertEqual(out["risk_policy"]["risk_per_trade_pct"], 0.0025)
-        self.assertEqual(out["risk_policy"]["leverage"], 2)
-        self.assertEqual(out["risk_policy"]["max_aggregate_risk_pct"], 0.01)
+        self.assertEqual(out["risk_policy"]["risk_per_trade_pct"], 0.005)
+        self.assertEqual(out["risk_policy"]["leverage"], 1)
+        self.assertEqual(out["risk_policy"]["max_aggregate_risk_pct"], 0.005)
         self.assertEqual(out["entry_gate_policy"]["elliott_wave"], "ADVISORY")
         self.assertIn("full_size_exchange_sl", out["entry_gate_policy"]["hard_safety_gates"])
         self.assertFalse(out["orders_submitted"])
@@ -672,7 +676,7 @@ class Challenge1V2EasyDemoAutopilotPolicyTests(unittest.TestCase):
         out = run_cycle(object(), db, analyzer=lambda *_: signal,
                         symbols=("BTC-USDT",), environ=env)
         self.assertEqual(out["entry_mode"], "STANDARD")
-        self.assertEqual(out["risk_policy"]["leverage"], 2)
+        self.assertEqual(out["risk_policy"]["leverage"], 1)
         self.assertFalse(out["orders_submitted"])
         db.close()
 
