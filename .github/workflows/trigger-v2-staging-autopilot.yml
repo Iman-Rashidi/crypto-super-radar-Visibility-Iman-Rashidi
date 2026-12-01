@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   dispatch-staging-v2:
-    # Fail closed during ALPHA upgrade; re-enable only after explicit owner approval.
+    # Fail closed unless the repository owner enables the explicit Demo execution variable.
     if: ${{ vars.CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
