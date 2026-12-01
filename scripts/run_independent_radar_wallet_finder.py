@@ -47,19 +47,25 @@ def rpc_endpoints():
 def rpc_call(method, params):
     errors = []
     for endpoint in rpc_endpoints():
-        try:
-            response = requests.post(
-                endpoint,
-                json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
-                timeout=RPC_TIMEOUT_SECONDS,
-            )
-            response.raise_for_status()
-            payload = response.json()
-            if payload.get("error"):
-                raise RuntimeError("JSON_RPC_ERROR:" + str(payload["error"])[:180])
-            return payload.get("result"), endpoint
-        except Exception as exc:
-            errors.append({"endpoint": endpoint, "error_type": type(exc).__name__, "error": str(exc)[:180]})
+        for attempt in range(2):
+            try:
+                response = requests.post(
+                    endpoint,
+                    json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+                    timeout=RPC_TIMEOUT_SECONDS,
+                )
+                if response.status_code == 429 and attempt == 0:
+                    time.sleep(2)
+                    continue
+                response.raise_for_status()
+                payload = response.json()
+                if payload.get("error"):
+                    raise RuntimeError("JSON_RPC_ERROR:" + str(payload["error"])[:180])
+                return payload.get("result"), endpoint
+            except Exception as exc:
+                errors.append({"endpoint": endpoint, "attempt": attempt + 1,
+                               "error_type": type(exc).__name__, "error": str(exc)[:180]})
+                break
     raise RuntimeError("ALL_SOLANA_RPC_ENDPOINTS_FAILED:" + json.dumps(errors, ensure_ascii=False)[:900])
 
 
