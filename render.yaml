@@ -7,6 +7,12 @@ services:
     region: frankfurt
     branch: staging/challenge1-integration-2026-11-16
     autoDeploy: false
-    buildCommand: pip install -r requirements.txt
-    startCommand: python -m crypto_super_radar.web_app
+    numInstances: 1
+    buildCommand: >-
+      tar -xJf dist/crypto-super-radar-source.tar.xz -C . &&
+      cp -R crypto_super_radar/. crypto-super-radar/crypto_super_radar/ &&
+      cp README.md pyproject.toml requirements.txt crypto-super-radar/ &&
+      cd crypto-super-radar &&
+      pip install -r requirements.txt
+    startCommand: cd crypto-super-radar && python -m crypto_super_radar.web_app
     healthCheckPath: /health
