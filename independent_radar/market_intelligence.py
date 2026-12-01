@@ -568,6 +568,18 @@ class MarketIntelligence:
                 delta_text = ("تغییر خالص مالک: " + (f"{owner_delta:+.8g}" if isinstance(owner_delta, (int, float)) else "ناموجود"))
                 if account_delta is not None:
                     delta_text += " · تغییر ATA نمونه: " + (f"{account_delta:+.8g}" if isinstance(account_delta, (int, float)) else "ناموجود")
+                matched_account = event.get("matched_token_account") or event.get("token_account")
+                if matched_account:
+                    delta_text += " · ATA تطبیق‌یافته: " + html.escape(str(matched_account))
+                account_rows = event.get("sampled_account_deltas") or []
+                if len(account_rows) > 1:
+                    account_details = []
+                    for row in account_rows:
+                        address = html.escape(str(row.get("token_account") or "ATA نامشخص"))
+                        value = row.get("delta")
+                        rendered = f"{value:+.8g}" if isinstance(value, (int, float)) else "ناموجود"
+                        account_details.append(f"{address}: {rendered}")
+                    delta_text += " · شواهد ATAها: " + "؛ ".join(account_details)
                 quote_deltas = event.get("quote_asset_deltas") or {}
                 quote_text = "، ".join(f"{asset}: {amount:+.8g}" for asset, amount in quote_deltas.items()) or "تغییر خالص استیبل‌کوین مالک ثبت نشده"
                 programs = ", ".join(event.get("dex_programs_seen") or []) or "برنامه DEX شناسایی نشد"
