@@ -419,7 +419,7 @@ class NewsRadar:
                     confidence_score=?,direction=?,affected_assets_json=?,analysis_fa=?,market_reaction_json=?,\n                    bull_case_fa=?,bear_case_fa=?,market_reaction_fa=?,corroborating_sources_json=?,source_quality=?,event_label_fa=? WHERE guid=?""",
                     (event_key, analysis["event_type"], analysis["priority"], analysis["impact_score"],
                      analysis["confidence_score"], analysis["direction"], json.dumps(analysis["affected_assets"]),
-                     analysis["analysis_fa"], json.dumps(reactions), item["guid"]))
+                     analysis["analysis_fa"], json.dumps(reactions), analysis.get("bull_case_fa"),\n                     analysis.get("bear_case_fa"), analysis.get("market_reaction_fa"), json.dumps(corroborating),\n                     analysis.get("source_quality"), analysis.get("event_label_fa"), item["guid"]))
             analyzed.append({
                 "guid": item["guid"], "title": item["title"], "title_fa": title_fa, "summary_fa": summary_fa, "source": item["source"],
                 "source_domain": item["source_domain"], "url": item["url"], "published_at": item["published_at"],
@@ -443,14 +443,14 @@ class NewsRadar:
             db.row_factory = sqlite3.Row
             rows = db.execute("""SELECT guid,title,title_fa,summary_fa,source,url,published_at,event_type,
                 priority,impact_score,confidence_score,direction,affected_assets_json,analysis_fa,
-                market_reaction_json FROM news_items WHERE alerted_at IS NULL
+                market_reaction_json,bull_case_fa,bear_case_fa,market_reaction_fa,\n                corroborating_sources_json,source_quality,event_label_fa FROM news_items WHERE alerted_at IS NULL
                 ORDER BY published_at DESC LIMIT ?""", (max(1,min(limit,40)),)).fetchall()
         result=[]
         for row in rows:
             item=dict(row)
             try: item["affected_assets"]=json.loads(item.get("affected_assets_json") or "[]")
             except (TypeError,ValueError): item["affected_assets"]=[]
-            item["event_label_fa"]={"MONETARY_POLICY":"سیاست پولی","INFLATION":"تورم","EMPLOYMENT":"اشتغال",
+            item["event_label_fa"]=item.get("event_label_fa") or {"MONETARY_POLICY":"سیاست پولی","INFLATION":"تورم","EMPLOYMENT":"اشتغال",
                 "ETF_FLOWS":"جریان ETF","CRYPTO_REGULATION":"مقررات رمزارز","SECURITY_INCIDENT":"رخداد امنیتی",
                 "BANKRUPTCY":"ورشکستگی/نکول","EARNINGS":"گزارش درآمد","M_AND_A":"ادغام و تملک",
                 "GEOPOLITICS_TRADE":"ژئوپلیتیک و تجارت","ENERGY_SUPPLY":"عرضه انرژی",
