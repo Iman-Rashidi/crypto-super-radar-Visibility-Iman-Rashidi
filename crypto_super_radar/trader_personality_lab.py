@@ -27,6 +27,7 @@ def _mapping(value: Any) -> Mapping[str, Any]:
 
 def evaluate_risk_taker_observation(
     result: Mapping[str, Any], *, cycle_id: str = "", observed_at_utc: str = "",
+    symbol: str = "",
 ) -> dict[str, Any]:
     """Create one auditable profile observation without changing the trade decision."""
     signal = str(result.get("signal") or "NO_TRADE").strip().upper()
@@ -40,7 +41,6 @@ def evaluate_risk_taker_observation(
 
     proof = _mapping(result.get("market_data_proof"))
     quote = _mapping(result.get("market_quote"))
-    contract = _mapping(result.get("contract_specs"))
     score_parts = _mapping(result.get("score_parts"))
     sentiment = _mapping(result.get("fear_greed") or result.get("sentiment"))
     whale = _mapping(result.get("whale_flow") or result.get("whale_activity"))
@@ -78,7 +78,7 @@ def evaluate_risk_taker_observation(
         "profile_version": 1,
         "cycle_id": str(cycle_id or ""),
         "observed_at_utc": str(observed_at_utc or ""),
-        "symbol": str(result.get("symbol") or result.get("instrument_id") or ""),
+        "symbol": str(result.get("symbol") or result.get("instrument_id") or symbol or ""),
         "signal": signal,
         "base_status": status,
         "base_signal_score": score,
@@ -101,5 +101,9 @@ def evaluate_risk_taker_observation(
             "filled_size": str(execution.get("filled_size") or ""),
             "position_id": str(execution.get("position_id") or ""),
         },
+        "profile_mode": (
+            "ACTIVE_DEMO_POLICY" if result.get("trader_personality_active") is True
+            else "SHADOW_OBSERVER"
+        ),
         "execution_authority": "NONE_TELEMETRY_ONLY",
     }
