@@ -135,3 +135,21 @@ def test_baseline_and_live_context_keep_55_point_entry_floor():
     with patch.dict(os.environ, live, clear=True):
         assert not entry_score_meets_threshold(40.0)
         assert entry_score_meets_threshold(55.0)
+
+
+def test_submitted_unfilled_order_is_not_mislabeled_as_missed_opportunity():
+    observed = evaluate_risk_taker_observation(
+        valid_candidate(
+            orders_submitted=True,
+            execution_result={
+                "status": "NEW",
+                "exchange_order_id": "demo-order-pending",
+                "filled_size": "0",
+                "position_id": "",
+            },
+        )
+    )
+    assert observed["profile_decision"] == "ORDER_SUBMITTED_FILL_UNCONFIRMED"
+    assert observed["base_orders_submitted"] is True
+    assert observed["missed_opportunity_candidate"] is False
+    assert observed["execution_evidence"]["exchange_order_id"] == "demo-order-pending"
