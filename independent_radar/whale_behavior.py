@@ -1,0 +1,400 @@
+"""Evidence-based whale behaviour, token-market context and Persian decision report.
+
+Research-only. Never signs transactions, places orders, or asserts intent as fact.
+"""
+from __future__ import annotations
+
+import html
+import re
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from urllib.parse import quote
+
+import requests
+
+GECKO = "https://api.geckoterminal.com/api/v2"
+DEXSCREENER = "https://api.dexscreener.com/latest/dex/tokens/"
+GOOGLE_NEWS = "https://news.google.com/rss/search?q="
+POSITIVE_TERMS = ("partnership", "integration", "launch", "listing", "adoption",
+                  "upgrade", "funding", "approval", "collaboration", "launches")
+NEGATIVE_TERMS = ("hack", "exploit", "rug", "scam", "investigation", "lawsuit",
+                  "delist", "breach", "drain", "vulnerability", "fraud", "freeze")
+
+
+def _number(value):
+    try:
+        result = float(value)
+        return result if result == result and abs(result) != float("inf") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _get_json(session, url, params=None, timeout=10):
+    response = session.get(url, params=params, timeout=timeout,
+                           headers={"User-Agent": "IndependentRadar/3.0"})
+    response.raise_for_status()
+    return response.json()
+
+
+def _pool_metrics(attributes, pool_address, dex_id=None):
+    tx = attributes.get("transactions") or {}
+    h24 = tx.get("h24") or {}
+    return {
+        "status": "AVAILABLE",
+        "source": "GECKOTERMINAL",
+        "pool_address": pool_address,
+        "pool_name": attributes.get("name"),
+        "dex_id": dex_id,
+        "price_usd": _number(attributes.get("base_token_price_usd")),
+        "liquidity_usd": _number(attributes.get("reserve_in_usd")),
+        "fdv_usd": _number(attributes.get("fdv_usd")),
+        "market_cap_usd": _number(attributes.get("market_cap_usd")),
+        "volume_24h_usd": _number((attributes.get("volume_usd") or {}).get("h24")),
+        "buys_24h": h24.get("buys"),
+        "sells_24h": h24.get("sells"),
+        "price_change_5m_pct": _number((attributes.get("price_change_percentage") or {}).get("m5")),
+        "price_change_1h_pct": _number((attributes.get("price_change_percentage") or {}).get("h1")),
+        "price_change_6h_pct": _number((attributes.get("price_change_percentage") or {}).get("h6")),
+        "price_change_24h_pct": _number((attributes.get("price_change_percentage") or {}).get("h24")),
+        "pool_created_at": attributes.get("pool_created_at"),
+        "snapshot_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def fetch_token_market(mint, session=None):
+    session = session or requests
+    errors = []
+    try:
+        payload = _get_json(session, f"{GECKO}/networks/solana/tokens/{mint}/pools",
+                            params={"include": "base_token,quote_token,dex"}, timeout=12)
+        pools = payload.get("data") or []
+        ranked = []
+        for item in pools:
+            attrs = item.get("attributes") or {}
+            reserve = _number(attrs.get("reserve_in_usd")) or 0
+            ranked.append((reserve, item))
+        if ranked:
+            _, chosen = max(ranked, key=lambda x: x[0])
+            attrs = chosen.get("attributes") or {}
+            rel = chosen.get("relationships") or {}
+            dex_id = ((rel.get("dex") or {}).get("data") or {}).get("id")
+            pool_id = chosen.get("id") or ""
+            pool_address = pool_id.split("_", 1)[-1] if "_" in pool_id else pool_id
+            result = _pool_metrics(attrs, pool_address, dex_id)
+            result["pools_discovered"] = len(pools)
+            result["liquidity_ranked_pool_count"] = len(ranked)
+            if result["price_usd"] is not None:
+                return result
+            errors.append("GECKOTERMINAL_PRICE_MISSING")
+        else:
+            errors.append("GECKOTERMINAL_NO_POOLS")
+    except Exception as exc:
+        errors.append("GECKOTERMINAL:" + type(exc).__name__)
+
+    try:
+        payload = _get_json(session, DEXSCREENER + mint, timeout=12)
+        pairs = payload.get("pairs") or []
+        pairs = [p for p in pairs if p.get("chainId") == "solana"]
+        pairs.sort(key=lambda p: _number((p.get("liquidity") or {}).get("usd")) or 0, reverse=True)
+        if pairs:
+            p = pairs[0]
+            tx = p.get("txns") or {}
+            h24 = tx.get("h24") or {}
+            pc = p.get("priceChange") or {}
+            return {
+                "status": "AVAILABLE", "source": "DEXSCREENER",
+                "pool_address": p.get("pairAddress"), "pool_name": p.get("pairAddress"),
+                "dex_id": p.get("dexId"), "price_usd": _number(p.get("priceUsd")),
+                "liquidity_usd": _number((p.get("liquidity") or {}).get("usd")),
+                "fdv_usd": _number(p.get("fdv")), "market_cap_usd": _number(p.get("marketCap")),
+                "volume_24h_usd": _number((p.get("volume") or {}).get("h24")),
+                "buys_24h": h24.get("buys"), "sells_24h": h24.get("sells"),
+                "price_change_5m_pct": _number(pc.get("m5")),
+                "price_change_1h_pct": _number(pc.get("h1")),
+                "price_change_6h_pct": _number(pc.get("h6")),
+                "price_change_24h_pct": _number(pc.get("h24")),
+                "pool_created_at": p.get("pairCreatedAt"),
+                "pools_discovered": len(pairs),
+                "snapshot_at": datetime.now(timezone.utc).isoformat(),
+            }
+    except Exception as exc:
+        errors.append("DEXSCREENER:" + type(exc).__name__)
+    return {"status": "UNAVAILABLE", "errors": errors,
+            "note": "قیمت و نقدینگی معتبر دریافت نشد؛ ارزش دلاری دارایی محاسبه نمی‌شود."}
+
+
+def fetch_related_news(mint, symbol, name=None, session=None, limit=8):
+    session = session or requests
+    terms = [f'"{mint}"', f'"{symbol}"']
+    if name and name.upper() != symbol.upper():
+        terms.append(f'"{name}" crypto')
+    query = " OR ".join(terms)
+    try:
+        response = session.get(GOOGLE_NEWS + quote(query) + "&hl=en-US&gl=US&ceid=US:en",
+                               timeout=10, headers={"User-Agent": "IndependentRadar/3.0"})
+        response.raise_for_status()
+        root = ET.fromstring(response.content)
+        items = []
+        for item in root.findall(".//item")[:limit]:
+            title = (item.findtext("title") or "").strip()
+            description = (item.findtext("description") or "").strip()
+            text = (title + " " + description).lower()
+            pos = sum(term in text for term in POSITIVE_TERMS)
+            neg = sum(term in text for term in NEGATIVE_TERMS)
+            sentiment = "POSITIVE" if pos > neg else "NEGATIVE" if neg > pos else "NEUTRAL"
+            items.append({
+                "title": title, "description": re.sub("<[^>]+>", " ", description)[:500],
+                "link": item.findtext("link"), "published_at": item.findtext("pubDate"),
+                "source": (item.findtext("source") or "").strip(),
+                "rule_based_tone": sentiment,
+                "tone_confidence": "LOW",
+                "relevance": "CONTRACT_OR_SYMBOL_QUERY_UNVERIFIED",
+            })
+        return {"status": "AVAILABLE" if items else "NO_MATCHES",
+                "source": "GOOGLE_NEWS_RSS", "items": items,
+                "note": "جست‌وجوی نماد ممکن است خبرهای هم‌نام را برگرداند؛ ارتباط هر خبر با قرارداد باید بررسی شود."}
+    except Exception as exc:
+        return {"status": "UNAVAILABLE", "reason": type(exc).__name__, "items": []}
+
+
+def analyze_wallet_flows(target, market):
+    whales = target.get("whale_wallets") or []
+    price = _number((market or {}).get("price_usd"))
+    wallets = []
+    totals = {"buy_candidate_token": 0.0, "sell_candidate_token": 0.0,
+              "buy_candidate_events": 0, "sell_candidate_events": 0,
+              "transfer_in_events": 0, "transfer_out_events": 0,
+              "quote_usd_known": 0.0, "quote_usd_unknown_events": 0}
+    for whale in whales:
+        events = whale.get("recent_events") or []
+        buys, sells, transfers_in, transfers_out = [], [], [], []
+        for event in events:
+            kind = event.get("interpretation")
+            delta = _number(event.get("token_delta")) or 0.0
+            quote = event.get("quote_asset_deltas") or {}
+            usd_known = 0.0
+            quote_known = False
+            for asset, amount in quote.items():
+                amount = _number(amount)
+                if amount is None:
+                    continue
+                if asset in ("USDC", "USDT"):
+                    usd_known = usd_known + abs(amount)
+                    quote_known = True
+                elif asset == "WSOL" and price is not None:
+                    usd_known = usd_known + abs(amount) * price
+                    quote_known = True
+            normalized = dict(event)
+            normalized["quote_value_usd"] = usd_known if quote_known else None
+            if kind == "BUY_CANDIDATE_UNVERIFIED":
+                buys.append(normalized)
+                totals["buy_candidate_token"] += max(delta, 0)
+                totals["buy_candidate_events"] += 1
+                if quote_known:
+                    totals["quote_usd_known"] += usd_known
+                else:
+                    totals["quote_usd_unknown_events"] += 1
+            elif kind == "SELL_CANDIDATE_UNVERIFIED":
+                sells.append(normalized)
+                totals["sell_candidate_token"] += abs(min(delta, 0))
+                totals["sell_candidate_events"] += 1
+                if quote_known:
+                    totals["quote_usd_known"] += usd_known
+                else:
+                    totals["quote_usd_unknown_events"] += 1
+            elif event.get("direction") == "INFLOW":
+                transfers_in.append(normalized)
+                totals["transfer_in_events"] += 1
+            elif event.get("direction") == "OUTFLOW":
+                transfers_out.append(normalized)
+                totals["transfer_out_events"] += 1
+        balance = _number(whale.get("token_balance"))
+        wallets.append({
+            "wallet": whale.get("wallet"), "token_balance": balance,
+            "supply_share_pct": _number(whale.get("supply_share_pct")),
+            "current_value_usd_estimated": balance * price if balance is not None and price is not None else None,
+            "token_accounts": whale.get("token_accounts") or [],
+            "recent_buy_candidates": buys, "recent_sell_candidates": sells,
+            "transfer_in_events": transfers_in, "transfer_out_events": transfers_out,
+            "event_coverage": "PARTIAL_RECENT_SIGNATURE_SAMPLE",
+        })
+    totals["net_candidate_token_flow"] = totals["buy_candidate_token"] - totals["sell_candidate_token"]
+    if totals["buy_candidate_events"] + totals["sell_candidate_events"] == 0:
+        state = "NO_VERIFIED_SWAP_EVIDENCE"
+        confidence = "LOW"
+    elif totals["net_candidate_token_flow"] > 0:
+        state = "ACCUMULATION_CANDIDATE_UNVERIFIED"
+        confidence = "MEDIUM" if totals["sell_candidate_events"] == 0 else "LOW"
+    elif totals["net_candidate_token_flow"] < 0:
+        state = "DISTRIBUTION_CANDIDATE_UNVERIFIED"
+        confidence = "MEDIUM" if totals["buy_candidate_events"] == 0 else "LOW"
+    else:
+        state = "MIXED_OR_ROTATION"
+        confidence = "LOW"
+    return {
+        "status": "PARTIAL_SAMPLE" if whales else "NO_WHALES",
+        "classification": state, "confidence": confidence,
+        "wallets_analyzed": len(wallets), "totals": totals, "wallets": wallets,
+        "critical_note": "ورود/خروج توکن به‌تنهایی خرید/فروش نیست. فقط رویدادهای دارای تغییر مخالف دارایی مظنه و تطبیق دستور DEX نامزد خرید/فروش‌اند و همچنان تأییدنشده باقی می‌مانند.",
+    }
+
+
+def compare_snapshots(current, previous):
+    previous_targets = {x.get("token_address"): x for x in (previous or {}).get("targets", [])}
+    rows = []
+    for target in current.get("targets", []):
+        old = previous_targets.get(target.get("token_address"))
+        old_wallets = {x.get("wallet"): x for x in (old or {}).get("top_wallets", [])}
+        for wallet in target.get("top_wallets", []):
+            prior = old_wallets.get(wallet.get("wallet"))
+            if not prior:
+                continue
+            before = _number(prior.get("token_balance"))
+            after = _number(wallet.get("token_balance"))
+            if before is None or after is None:
+                continue
+            delta = after - before
+            rows.append({
+                "symbol": target.get("symbol"), "wallet": wallet.get("wallet"),
+                "previous_balance": before, "current_balance": after,
+                "balance_delta": delta,
+                "change_pct": (delta / before * 100) if before else None,
+                "previous_share_pct": _number(prior.get("supply_share_pct")),
+                "current_share_pct": _number(wallet.get("supply_share_pct")),
+                "classification": "BALANCE_INCREASE" if delta > 0 else "BALANCE_DECREASE" if delta < 0 else "UNCHANGED",
+                "note": "مقایسه دو Snapshot؛ تغییر موجودی ممکن است انتقال، خرید، فروش، سوزاندن یا تغییر عرضه باشد.",
+            })
+    return {"status": "AVAILABLE" if rows else "NO_COMPARABLE_WALLETS",
+            "previous_snapshot_at": (previous or {}).get("snapshot_at"),
+            "compared_wallets": len(rows), "wallet_changes": rows}
+
+
+def build_decision(target, market, flows, technical, sentiment, news):
+    price = _number((market or {}).get("price_usd"))
+    liquidity = _number((market or {}).get("liquidity_usd"))
+    fdv = _number((market or {}).get("fdv_usd"))
+    volume = _number((market or {}).get("volume_24h_usd"))
+    buys = _number((market or {}).get("buys_24h"))
+    sells = _number((market or {}).get("sells_24h"))
+    top = target.get("top_wallets") or []
+    supply = _number(target.get("supply"))
+    top1 = (_number(top[0].get("supply_share_pct")) if top else None)
+    top10 = sum(_number(x.get("supply_share_pct")) or 0 for x in top[:10]) if top else None
+    flow = (flows or {}).get("classification")
+    tf = [x.get("trend") for x in (technical or {}).values() if x.get("status") == "AVAILABLE"]
+    bullish_tf = tf.count("BULLISH")
+    bearish_tf = tf.count("BEARISH")
+    liquidity_to_fdv = liquidity / fdv if liquidity is not None and fdv and fdv > 0 else None
+    buy_sell_ratio = buys / sells if buys is not None and sells and sells > 0 else None
+    risk_flags = []
+    if target.get("status") != "AVAILABLE":
+        risk_flags.append("کشف هولدر کامل نیست")
+    if price is None:
+        risk_flags.append("قیمت دلاری معتبر در دسترس نیست")
+    if liquidity is None or liquidity <= 0:
+        risk_flags.append("نقدینگی معتبر در دسترس نیست")
+    if top1 is not None and top1 >= 50:
+        risk_flags.append("تمرکز بسیار شدید در مالک اول؛ احتمال خزانه/LP/مالکیت قراردادی باید بررسی شود")
+    elif top1 is not None and top1 >= 20:
+        risk_flags.append("تمرکز بالا در مالک اول")
+    if liquidity_to_fdv is not None and liquidity_to_fdv < 0.03:
+        risk_flags.append("نقدینگی کمتر از ۳٪ FDV")
+    if (news or {}).get("status") == "UNAVAILABLE":
+        risk_flags.append("پوشش خبر در دسترس نیست")
+    if flow == "DISTRIBUTION_CANDIDATE_UNVERIFIED":
+        risk_flags.append("جریان فروش نامزد و تأییدنشده مشاهده شده")
+    if flow == "NO_VERIFIED_SWAP_EVIDENCE":
+        risk_flags.append("خرید/فروش نهنگ از شواهد موجود اثبات نشده")
+    if price is None or liquidity is None or target.get("status") != "AVAILABLE":
+        signal = "NO_SIGNAL_INSUFFICIENT_DATA"
+        score = None
+    elif flow == "DISTRIBUTION_CANDIDATE_UNVERIFIED" and bearish_tf >= 2:
+        signal, score = "DISTRIBUTION_RISK_WATCH", 25
+    elif flow == "ACCUMULATION_CANDIDATE_UNVERIFIED" and bullish_tf >= 2 and (buy_sell_ratio is None or buy_sell_ratio >= 1):
+        signal, score = "ACCUMULATION_WATCH_NOT_ENTRY", 70
+    elif top1 is not None and top1 >= 50:
+        signal, score = "EXTREME_CONCENTRATION_RISK", 20
+    else:
+        signal, score = "WAIT_FOR_CONFIRMATION", 45
+    return {
+        "signal": signal, "score_0_100": score,
+        "technical_bullish_timeframes": bullish_tf,
+        "technical_bearish_timeframes": bearish_tf,
+        "top1_concentration_pct": top1, "top10_concentration_pct": top10,
+        "liquidity_to_fdv_ratio": liquidity_to_fdv,
+        "buy_sell_transaction_count_ratio": buy_sell_ratio,
+        "risk_flags": risk_flags,
+        "recommended_action": (
+            "فعلاً ورود نکن؛ ابتدا مالک اول، خزانه و استخر نقدینگی را از هم تفکیک و خرید/فروش را با تراکنش و دارایی مظنه تأیید کن."
+            if signal == "EXTREME_CONCENTRATION_RISK" else
+            "ریسک توزیع را زیر نظر بگیر؛ تا تأیید جریان فروش و شکست ساختار قیمت، سیگنال فروش قطعی صادر نکن."
+            if signal == "DISTRIBUTION_RISK_WATCH" else
+            "فقط در فهرست مراقبت قرار بده؛ ورود تنها پس از تأیید چندتایم‌فریمی، نقدینگی کافی و خرید واقعی نهنگ بررسی شود."
+            if signal == "ACCUMULATION_WATCH_NOT_ENTRY" else
+            "صبر کن؛ شواهد فعلی برای تصمیم جهت‌دار کافی نیست."
+            if signal == "WAIT_FOR_CONFIRMATION" else
+            "هیچ سیگنالی صادر نکن؛ ابتدا داده قیمت، نقدینگی و پوشش هولدر را کامل کن."
+        ),
+        "not_financial_advice": True,
+    }
+
+
+def build_persian_report(target, market, flows, technical, sentiment, news, decision, history=None):
+    def fmt(value, digits=4):
+        value = _number(value)
+        return f"{value:,.{digits}f}" if value is not None else "ناموجود"
+    lines = [
+        f"🐋 گزارش رفتار نهنگ و تحلیل بازار · {target.get('symbol')}",
+        f"زمان: {datetime.now(timezone.utc).isoformat()} · شبکه: Solana",
+        f"قرارداد: {target.get('token_address')}",
+        f"وضعیت کشف: {target.get('status')} · پوشش: {target.get('coverage')} · هولدر یکتا: {target.get('holders_discovered')}",
+        "",
+        "۱) ارزش واقعی/برآوردی دارایی",
+        f"عرضه گزارش‌شده: {fmt(target.get('supply'), 6)} · قیمت فعلی USD: {fmt((market or {}).get('price_usd'), 10)}",
+        f"نقدینگی USD: {fmt((market or {}).get('liquidity_usd'), 2)} · FDV: {fmt((market or {}).get('fdv_usd'), 2)} · حجم ۲۴ساعت: {fmt((market or {}).get('volume_24h_usd'), 2)}",
+        "ارزش دلاری موجودی هر کیف‌پول با قیمت فعلی برآورد می‌شود؛ ارزش تاریخی معامله فقط وقتی قابل محاسبه است که دارایی مظنه در تراکنش دیده شود.",
+        "",
+        "۲) رفتار نهنگ‌ها",
+        f"طبقه‌بندی جریان: {flows.get('classification')} · اطمینان: {flows.get('confidence')} · کیف‌پول بررسی‌شده: {flows.get('wallets_analyzed')}",
+        f"نامزد خرید: {flows['totals']['buy_candidate_events']} رویداد / {fmt(flows['totals']['buy_candidate_token'], 4)} توکن",
+        f"نامزد فروش: {flows['totals']['sell_candidate_events']} رویداد / {fmt(flows['totals']['sell_candidate_token'], 4)} توکن",
+        f"ورود/خروج انتقالی غیرمعامله‌ای یا نامشخص: {flows['totals']['transfer_in_events']}/{flows['totals']['transfer_out_events']}",
+        flows.get("critical_note", ""),
+        "",
+        "۳) تکنیکال چندبازه‌ای",
+    ]
+    for tf, row in (technical or {}).items():
+        if row.get("status") == "AVAILABLE":
+            lines.append(f"{tf}: روند {row.get('trend')}، RSI {fmt(row.get('rsi14'), 1)}، EMA20 {fmt(row.get('ema20'))}، EMA50 {fmt(row.get('ema50'))}، حجم نسبی {fmt(row.get('volume_ratio'), 2)}، ATR% {fmt(row.get('atr_pct'), 2)}")
+        else:
+            lines.append(f"{tf}: داده ناموجود/ناکافی")
+    lines += [
+        "",
+        "۴) روان‌شناسی بازار و اخبار",
+        f"شاخص Fear & Greed کلی بازار: {(sentiment or {}).get('value', 'ناموجود')} · {(sentiment or {}).get('classification', (sentiment or {}).get('status', 'ناموجود'))}",
+        "این شاخص احساسات کل بازار است و جایگزین احساسات اختصاصی توکن نیست.",
+    ]
+    news_items = (news or {}).get("items") or []
+    if news_items:
+        for item in news_items[:5]:
+            lines.append(f"خبر: {item.get('title')} · لحن ماشینی کم‌اطمینان: {item.get('rule_based_tone')} · {item.get('published_at')}")
+    else:
+        lines.append("خبر مرتبط تأییدشده در منبع متصل موجود نیست؛ این به معنی نبود خبر نیست.")
+    lines += [
+        "",
+        "۵) تمرکز عرضه و ریسک",
+        f"تمرکز مالک اول: {fmt(decision.get('top1_concentration_pct'), 2)}٪ · تمرکز ۱۰ مالک اول: {fmt(decision.get('top10_concentration_pct'), 2)}٪",
+        "این درصدها پیش از شناسایی قطعی صرافی، خزانه، استخر و کیف‌پول قراردادی هستند.",
+        "هشدارها: " + ("؛ ".join(decision.get("risk_flags") or []) or "هشدار ویژه ثبت نشد"),
+        "",
+        "۶) سیگنال و اقدام پیشنهادی",
+        f"سیگنال: {decision.get('signal')} · امتیاز: {decision.get('score_0_100') if decision.get('score_0_100') is not None else 'غیرقابل محاسبه'} از ۱۰۰",
+        f"اقدام: {decision.get('recommended_action')}",
+        "",
+        "۷) مقایسه با اجرای قبلی",
+        f"وضعیت تاریخچه: {(history or {}).get('status', 'در دسترس نیست')} · تعداد کیف‌پول‌های قابل مقایسه: {(history or {}).get('compared_wallets', 0)}",
+        "تغییر موجودی بین دو Snapshot به‌تنهایی خرید یا فروش را ثابت نمی‌کند.",
+        "",
+        "مرز اطمینان: هدف ذهنی نهنگ قابل مشاهده مستقیم نیست. گزارش فقط سناریوهای محتمل را از روی شواهد می‌سازد؛ هیچ سفارش یا معامله‌ای انجام نمی‌شود.",
+    ]
+    return "\n".join(lines)
