@@ -39,7 +39,8 @@ class IndependentRadarTests(unittest.TestCase):
         dashboard=engine.format_token_report_html(row)
         for label in ("شناسنامه و اعداد کلیدی","جریان نهنگ‌ها","پامپ/دامپ","روایت و احساسات بازار (داده مستقل موجود نیست)","راهنمای امن استفاده از کیف پول","NO_TRADE"):
             self.assertIn(label,telegram)
-        self.assertIn("داده معتبر معاملات نهنگ در دسترس نیست",telegram)
+        self.assertIn("NOT VERIFIED",telegram)
+        self.assertIn("آدرس معامله‌گر",telegram)
         self.assertIn("امنیت قرارداد ممیزی نشده",telegram)
         self.assertIn("token-report",dashboard)
         self.assertIn(row["token_address"],telegram)
@@ -487,7 +488,7 @@ class IndependentRadarTests(unittest.TestCase):
             "token_symbol":"TEST","pair_address":""})
         self.assertEqual(report["trade_authorization"],"NO_TRADE")
         self.assertIsNone(report["holders"]["holder_count"])
-        self.assertEqual(report["whale"]["status"],"UNAVAILABLE")
+        self.assertEqual(report["whale"]["status"],"UNKNOWN")
         message=intelligence.format_persian(report)
         self.assertIn("تعداد هولدرها: در منبع فعلی موجود نیست",message)
         self.assertIn("خرید/فروش کیف پول",message)
