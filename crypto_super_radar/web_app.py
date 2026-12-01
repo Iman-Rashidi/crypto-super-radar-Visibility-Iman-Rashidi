@@ -6784,7 +6784,7 @@ let blofinInstrumentRecords=[];
                 close.addEventListener('click',async()=>{
                   const positionId=String(row.positionId||'');
                   const loss=Number.isFinite(pnl)&&pnl<0;
-                  const confirmText='فقط همین پوزیشن '+row.instId+' / '+(positionId||row.positionSide)+' بسته شود؟\\n'
+                  const confirmText='فقط همین پوزیشن '+row.instId+' / '+(positionId||row.positionSide)+' بسته شود؟\n'
                     +'PnL شناور فعلی: '+pnlText+'. '+(loss?'پوزیشن در ضرر است و بستن آن می‌تواند زیان را قطعی کند. ':'')
                     +'سفارش خروج Market به BloFin Demo فرستاده می‌شود.';
                   if(!window.confirm(confirmText))return;
@@ -6856,8 +6856,8 @@ let blofinInstrumentRecords=[];
                 manualOrderStatus.textContent='نماد، حجم، حد ضرر و حد سود همگی الزامی‌اند.';
                 return;
               }
-              const preview='سفارش '+direction+' Market برای '+instrument+' در BloFin DEMO ارسال شود؟\\n'
-                +'حجم: '+size+' · SL: '+stop+' · TP: '+target+' · اهرم: ایزوله 1x.\\n'
+              const preview='سفارش '+direction+' Market برای '+instrument+' در BloFin DEMO ارسال شود؟\n'
+                +'حجم: '+size+' · SL: '+stop+' · TP: '+target+' · اهرم: ایزوله 1x.\n'
                 +'اگر روی همین نماد پوزیشن/سفارش باز وجود داشته باشد، ورود متوقف می‌شود.';
               if(!window.confirm(preview))return;
               await runManualAction('/api/blofin/demo/manual-open',{
@@ -7067,7 +7067,7 @@ let blofinInstrumentRecords=[];
                 const job=await response.json();
                 renderExecutionJob(job);
                 const events=job.events||[];
-                executionReadiness.textContent=events.map(e=>formatTime(e.time_utc)+' · '+(e.message_fa||e.stage)).join('\\n');
+                executionReadiness.textContent=events.map(e=>formatTime(e.time_utc)+' · '+(e.message_fa||e.stage)).join('\n');
                 if(job.status==='completed'||job.status==='failed'){
                   await refreshExecutionReadiness();
                   if(!monitorActive){monitorActive=true;monitorToggle.textContent='توقف مانیتور زنده';fetchLiveMonitor();}
@@ -10258,11 +10258,11 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
         if not self._request_slots.acquire(blocking=False):
             body = b'{"status":"BUSY","retry_after_seconds":3}'
             response = (
-                b"HTTP/1.1 503 Service Unavailable\\r\\n"
-                b"Content-Type: application/json; charset=utf-8\\r\\n"
-                b"Content-Length: " + str(len(body)).encode("ascii") + b"\\r\\n"
-                b"Retry-After: 3\\r\\n"
-                b"Connection: close\\r\\n\\r\\n" + body
+                b"HTTP/1.1 503 Service Unavailable\r\n"
+                b"Content-Type: application/json; charset=utf-8\r\n"
+                b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n"
+                b"Retry-After: 3\r\n"
+                b"Connection: close\r\n\r\n" + body
             )
             try:
                 request.sendall(response)
