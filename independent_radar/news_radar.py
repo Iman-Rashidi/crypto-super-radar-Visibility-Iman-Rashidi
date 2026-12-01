@@ -416,10 +416,13 @@ class NewsRadar:
                      analysis["confidence_score"], analysis["direction"], json.dumps(analysis["affected_assets"]),
                      analysis["analysis_fa"], json.dumps(reactions)))
                 db.execute("""UPDATE news_items SET event_key=?,event_type=?,priority=?,impact_score=?,
-                    confidence_score=?,direction=?,affected_assets_json=?,analysis_fa=?,market_reaction_json=?,\n                    bull_case_fa=?,bear_case_fa=?,market_reaction_fa=?,corroborating_sources_json=?,source_quality=?,event_label_fa=? WHERE guid=?""",
+                    confidence_score=?,direction=?,affected_assets_json=?,analysis_fa=?,market_reaction_json=?,
+                    bull_case_fa=?,bear_case_fa=?,market_reaction_fa=?,corroborating_sources_json=?,source_quality=?,event_label_fa=? WHERE guid=?""",
                     (event_key, analysis["event_type"], analysis["priority"], analysis["impact_score"],
                      analysis["confidence_score"], analysis["direction"], json.dumps(analysis["affected_assets"]),
-                     analysis["analysis_fa"], json.dumps(reactions), analysis.get("bull_case_fa"),\n                     analysis.get("bear_case_fa"), analysis.get("market_reaction_fa"), json.dumps(corroborating),\n                     analysis.get("source_quality"), analysis.get("event_label_fa"), item["guid"]))
+                     analysis["analysis_fa"], json.dumps(reactions), analysis.get("bull_case_fa"),
+                     analysis.get("bear_case_fa"), analysis.get("market_reaction_fa"), json.dumps(corroborating),
+                     analysis.get("source_quality"), analysis.get("event_label_fa"), item["guid"]))
             analyzed.append({
                 "guid": item["guid"], "title": item["title"], "title_fa": title_fa, "summary_fa": summary_fa, "source": item["source"],
                 "source_domain": item["source_domain"], "url": item["url"], "published_at": item["published_at"],
@@ -456,8 +459,7 @@ class NewsRadar:
                 "GEOPOLITICS_TRADE":"ژئوپلیتیک و تجارت","ENERGY_SUPPLY":"عرضه انرژی",
                 "MARKET_COMMENTARY":"اظهارنظر بازار","CRYPTO_ADOPTION":"پذیرش رمزارز","GENERAL":"خبر عمومی"
                 }.get(item.get("event_type"),"رویداد بازار")
-            try: item["market_reaction_fa"]=json.loads(item.get("market_reaction_json") or "{}")
-            except (TypeError,ValueError): item["market_reaction_fa"]={}
+            item["market_reaction_fa"]=item.get("market_reaction_fa") or "واکنش قیمت معتبر موجود نیست"
             result.append(item)
         return result
 
