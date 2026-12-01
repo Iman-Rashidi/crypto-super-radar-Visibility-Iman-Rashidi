@@ -39,7 +39,7 @@ jobs:
         with:
           python-version: "3.14"
       - run: python -m pip install --upgrade pip
-      - run: python -m pip install numpy pandas requests gradio==5.9.1
+      - run: python -m pip install numpy pandas requests plotly gradio==5.9.1
       - name: Compile legacy engines and test suite
         if: github.ref_name != 'independent-radar/telegram-digest-2026-12-01'
         run: python -m compileall -q crypto_super_radar independent_radar tests
@@ -112,6 +112,8 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONTRACEMALLOC=5 python -W always::ResourceWarning -m unittest discover -s tests -p 'test_independent_radar*.py' -v
+          python -m unittest discover -s tests -p 'test_hf_space_deployment.py' -v
+          python -m unittest discover -s tests -p 'test_elliott_dashboard.py' -v
           python - <<'PY'
           from unittest.mock import patch
           import independent_radar.app as radar_app
