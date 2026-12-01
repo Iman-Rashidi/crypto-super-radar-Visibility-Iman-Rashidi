@@ -10279,11 +10279,17 @@ class BoundedThreadingHTTPServer(ThreadingHTTPServer):
             finally:
                 self.shutdown_request(request)
             return
+        worker = threading.Thread(
+            target=self.process_request_thread,
+            args=(request, client_address),
+            daemon=self.daemon_threads,
+        )
         try:
-            super().process_request(request, client_address)
-        except BaseException:
+            worker.start()
+        except Exception:
             self._request_slots.release()
-            raise
+            self.handle_error(request, client_address)
+            self.shutdown_request(request)
 
     def process_request_thread(self, request, client_address):
         try:
