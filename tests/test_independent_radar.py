@@ -313,7 +313,7 @@ class IndependentRadarTests(unittest.TestCase):
             "holders":{"holder_count":None,"top10_account_concentration_pct":75.0,
                 "wallet_activity":[{"wallet":"WalletOwner123","token_balance":125,
                     "recent_events":[{"direction":"NO_NET_OWNER_DELTA","token_delta":0,
-                        "sampled_account_token_delta":25,
+                        "sampled_account_token_delta":25,"matched_token_account":"TokenAccountA",
                         "interpretation":"BUY_CANDIDATE_UNVERIFIED",
                         "quote_asset_deltas":{"USDC":-10},
                         "dex_programs_seen":["RAYDIUM_AMM_V4"],
