@@ -60,3 +60,35 @@ def test_filled_trade_requires_exchange_order_and_nonzero_fill():
 def test_no_trade_is_recorded_as_no_directional_opportunity():
     observed = evaluate_risk_taker_observation(valid_candidate(signal="NO_TRADE"))
     assert observed["profile_decision"] == "NO_DIRECTIONAL_OPPORTUNITY"
+
+
+def test_persist_result_writes_profile_observation_and_base_cycle_without_order_side_effects():
+    import json
+    import sqlite3
+    from crypto_super_radar.challenge1_v2_autopilot import persist_result
+
+    connection = sqlite3.connect(":memory:")
+    result = valid_candidate()
+    result["orders_submitted"] = False
+    persist_result(
+        connection,
+        cycle_id="cycle-persist",
+        symbol="XRP-USDT",
+        result=result,
+        started_at="2026-12-01T06:00:00+00:00",
+        finished_at="2026-12-01T06:01:00+00:00",
+    )
+    row = connection.execute(
+        "SELECT profile_id, profile_decision, missed_opportunity_candidate, payload_json "
+        "FROM trader_personality_observations"
+    ).fetchone()
+    assert row[0] == PROFILE_ID
+    assert row[1] == "RISK_TAKER_ENTRY_CANDIDATE"
+    assert row[2] == 1
+    payload = json.loads(row[3])
+    assert payload["execution_authority"] == "NONE_TELEMETRY_ONLY"
+    base = connection.execute(
+        "SELECT orders_submitted FROM challenge1_v2_autopilot_cycles"
+    ).fetchone()
+    assert base[0] == 0
+    connection.close()
