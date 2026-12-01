@@ -29,16 +29,51 @@ from .whale_intelligence import (
 )
 
 
+class _BoundedStateDict(dict):
+    """Insertion-ordered process cache with a strict entry cap."""
+
+    def __init__(self, max_entries: int, *args, **kwargs):
+        self.max_entries = max(1, int(max_entries))
+        super().__init__(*args, **kwargs)
+        self._trim()
+
+    def _trim(self) -> None:
+        while len(self) > self.max_entries:
+            super().pop(next(iter(self)))
+
+    def __setitem__(self, key, value):
+        # Refresh insertion order for an existing key, then evict oldest state.
+        if key in self:
+            super().pop(key, None)
+        super().__setitem__(key, value)
+        self._trim()
+
+    def update(self, *args, **kwargs) -> None:
+        # dict.update() on a dict subclass can bypass __setitem__.
+        super().update(*args, **kwargs)
+        self._trim()
+
+    def setdefault(self, key, default=None):
+        if key in self:
+            return self[key]
+        self[key] = default
+        return default
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
+
+
 class WhaleAwareMarketDataService(MarketDataService):
     """MarketDataService that records per-asset whale evidence and screens EVM."""
 
     def __init__(self, config: Optional[AppConfig] = None):
         super().__init__(config)
         self.http = PublicHttpClient(self.config)
-        self.snapshots: dict[str, Any] = {}
-        self.whale_evidence: dict[str, dict[str, Any]] = {}
-        self.candle_frames: dict[str, pd.DataFrame] = {}
-        self.funding_frames: dict[str, pd.Series] = {}
+        self.snapshots: dict[str, Any] = _BoundedStateDict(16)
+        self.whale_evidence: dict[str, dict[str, Any]] = _BoundedStateDict(16)
+        self.candle_frames: dict[str, pd.DataFrame] = _BoundedStateDict(8)
+        self.funding_frames: dict[str, pd.Series] = _BoundedStateDict(8)
         self.wallet_event_db = connect_database()
         self.wallet_event_store = WalletEventStore(self.wallet_event_db)
 
@@ -170,7 +205,7 @@ class WhaleAwareConfirmationEngine:
         self.whale_store = whale_store or WhaleStore()
         self.news_feed_urls = news_feed_urls or ["https://www.coindesk.com/arc/outboundfeeds/rss/"]
         self.social_feed_urls = social_feed_urls or ["https://www.reddit.com/r/CryptoCurrency/.rss"]
-        self.sentiment_cache: dict = {}
+        self.sentiment_cache: dict = _BoundedStateDict(32)
 
 
     def _multi_fold_validation(self, asset: AssetSpec) -> dict[str, Any]:
