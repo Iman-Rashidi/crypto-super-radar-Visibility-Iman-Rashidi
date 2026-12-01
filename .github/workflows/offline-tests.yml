@@ -22,6 +22,7 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: python -m pip install numpy pandas requests
       - run: python -m compileall -q crypto_super_radar tests
+      - run: python -m unittest discover -s tests -p 'test_bounded_market_data_state.py' -v
       - run: python scripts/rebuild_source_archive.py
       - name: Verify Render overlay build and HTTP startup
         shell: bash
