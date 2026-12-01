@@ -441,7 +441,7 @@ def build_persian_report(target, market, flows, technical, sentiment, news, deci
     ]
     for tf, row in (technical or {}).items():
         if row.get("status") == "AVAILABLE":
-            lines.append(f"{tf}: روند {row.get('trend')}، RSI {fmt(row.get('rsi14'), 1)}، EMA20 {fmt(row.get('ema20'))}، EMA50 {fmt(row.get('ema50'))}، حجم نسبی {fmt(row.get('volume_ratio'), 2)}، ATR% {fmt(row.get('atr_pct'), 2)}")
+            lines.append(f"{tf}: روند {row.get('trend')}، RSI {fmt(row.get('rsi14'), 1)}، EMA20 {fmt(row.get('ema20'))}، EMA50 {fmt(row.get('ema50'))}، MACD {fmt(row.get('macd'), 8)}، حجم نسبی {fmt(row.get('volume_ratio'), 2)}، ATR% {fmt(row.get('atr_pct'), 2)}، سقف/کف ۲۰ کندل {fmt(row.get('recent_high_20'))}/{fmt(row.get('recent_low_20'))}، الگو {row.get('candlestick_pattern')}")
         else:
             lines.append(f"{tf}: داده ناموجود/ناکافی")
     lines += [
@@ -474,12 +474,22 @@ def build_persian_report(target, market, flows, technical, sentiment, news, deci
         "",
         "۷) فرضیه انگیزه کیف‌پول‌ها",
     ]
-    for wallet in flows.get("wallets", [])[:8]:
+    for wallet in flows.get("wallets", []):
         lines.append(
             f"مالک {wallet.get('wallet')} · موجودی {fmt(wallet.get('token_balance'), 4)} · سهم {fmt(wallet.get('supply_share_pct'), 3)}٪ · ارزش فعلی برآوردی ${fmt(wallet.get('current_value_usd_estimated'), 2)}"
         )
         lines.append(f"رفتار: {wallet.get('behaviour_candidate')} · فرضیه انگیزه: {wallet.get('motive_hypothesis')} · اطمینان: {wallet.get('motive_confidence')}")
         lines.append(f"تعداد نامزد خرید/فروش: {len(wallet.get('recent_buy_candidates', []))}/{len(wallet.get('recent_sell_candidates', []))} · انتقال ورودی/خروجی: {len(wallet.get('transfer_in_events', []))}/{len(wallet.get('transfer_out_events', []))}")
+        for event in (wallet.get("recent_buy_candidates", []) + wallet.get("recent_sell_candidates", [])):
+            block_time = event.get("block_time")
+            try:
+                event_time = datetime.fromtimestamp(float(block_time), timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            except (TypeError, ValueError, OverflowError, OSError):
+                event_time = "زمان ناموجود"
+            delta = fmt(event.get("token_delta"), 8)
+            quote = "، ".join(f"{asset}: {fmt(amount, 8)}" for asset, amount in (event.get("quote_asset_deltas") or {}).items()) or "مظنه نامشخص"
+            signature = event.get("signature") or "امضا ناموجود"
+            lines.append(f"رویداد {event.get('interpretation')} · زمان {event_time} · تغییر مالک {delta} توکن · مظنه {quote} · امضا {signature} · https://solscan.io/tx/{signature}")
     lines += [
         "",
         "۸) مقایسه با اجرای قبلی",
