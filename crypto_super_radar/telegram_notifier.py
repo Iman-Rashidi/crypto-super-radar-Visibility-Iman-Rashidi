@@ -99,7 +99,11 @@ class TelegramNotifier:
             response.raise_for_status()
             body = response.json()
         except Exception as exc:
-            raise TelegramNotificationError(f"Telegram {method} request failed: {type(exc).__name__}") from exc
+            status_code = getattr(getattr(exc, "response", None), "status_code", None)
+            status_hint = f" HTTP {int(status_code)}" if status_code is not None else ""
+            raise TelegramNotificationError(
+                f"Telegram {method} request failed: {type(exc).__name__}{status_hint}"
+            ) from exc
         if not isinstance(body, dict) or body.get("ok") is not True:
             raise TelegramNotificationError(f"Telegram {method} returned an unsuccessful response.")
         result = body.get("result")
