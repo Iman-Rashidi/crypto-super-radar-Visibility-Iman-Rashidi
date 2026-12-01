@@ -283,14 +283,25 @@ class MarketIntelligence:
                 pre_rows = [x for x in meta.get("preTokenBalances", []) if x.get("owner") == owner]
                 post_rows = [x for x in meta.get("postTokenBalances", []) if x.get("owner") == owner]
                 pre_by_mint, post_by_mint = {}, {}
+                pre_by_account, post_by_account = {}, {}
                 for row in pre_rows:
                     value = _token_amount(row.get("uiTokenAmount"))
                     if value is not None:
-                        pre_by_mint[row.get("mint")] = pre_by_mint.get(row.get("mint"), 0.0) + value
+                        asset = row.get("mint")
+                        pre_by_mint[asset] = pre_by_mint.get(asset, 0.0) + value
+                        index = row.get("accountIndex")
+                        if isinstance(index, int):
+                            key = (index, asset)
+                            pre_by_account[key] = pre_by_account.get(key, 0.0) + value
                 for row in post_rows:
                     value = _token_amount(row.get("uiTokenAmount"))
                     if value is not None:
-                        post_by_mint[row.get("mint")] = post_by_mint.get(row.get("mint"), 0.0) + value
+                        asset = row.get("mint")
+                        post_by_mint[asset] = post_by_mint.get(asset, 0.0) + value
+                        index = row.get("accountIndex")
+                        if isinstance(index, int):
+                            key = (index, asset)
+                            post_by_account[key] = post_by_account.get(key, 0.0) + value
                 all_mints = set(pre_by_mint) | set(post_by_mint)
                 deltas = {asset: post_by_mint.get(asset, 0.0) - pre_by_mint.get(asset, 0.0) for asset in all_mints}
                 delta = deltas.get(mint, 0.0)
@@ -305,22 +316,21 @@ class MarketIntelligence:
                     for instruction in group.get("instructions", []) or []:
                         if instruction.get("programId"): program_ids.add(instruction["programId"])
                 dex_programs = sorted(SOLANA_DEX_PROGRAMS[p] for p in program_ids if p in SOLANA_DEX_PROGRAMS)
-                # Require the SAME DEX instruction to reference both the target
-                # token account and a stablecoin account with an opposing balance delta.
                 account_keys = []
                 for key in message.get("accountKeys", []) or []:
                     account_keys.append(key.get("pubkey") if isinstance(key, dict) else key)
                 loaded = meta.get("loadedAddresses") or {}
                 account_keys.extend(loaded.get("writable", []) or [])
                 account_keys.extend(loaded.get("readonly", []) or [])
+                account_deltas = {key: post_by_account.get(key, 0.0) - pre_by_account.get(key, 0.0) for key in set(pre_by_account) | set(post_by_account)}
+                target_account_index = next((index for index, address in enumerate(account_keys) if address == token_account), None)
+                target_account_delta = account_deltas.get((target_account_index, mint)) if target_account_index is not None else None
                 quote_account_deltas = {}
-                for row in pre_rows + post_rows:
-                    asset = row.get("mint")
-                    index = row.get("accountIndex")
-                    if asset not in SOLANA_STABLE_MINTS or not isinstance(index, int):
+                for (index, asset), value in account_deltas.items():
+                    if asset not in SOLANA_STABLE_MINTS or abs(value) < 1e-12:
                         continue
                     if 0 <= index < len(account_keys):
-                        quote_account_deltas.setdefault(account_keys[index], deltas.get(asset, 0.0))
+                        quote_account_deltas[account_keys[index]] = (asset, value)
                 instruction_groups = [message.get("instructions", []) or []]
                 instruction_groups.extend(
                     group.get("instructions", []) or []
@@ -338,11 +348,11 @@ class MarketIntelligence:
                             for ref in refs
                             if isinstance(ref, str) or (isinstance(ref, int) and 0 <= ref < len(account_keys))
                         }
-                        has_target = token_account in resolved_refs
+                        has_target = token_account in resolved_refs and target_account_delta is not None
                         has_opposing_quote = any(
                             account in resolved_refs and (
-                                (delta > 0 and quote_delta < 0) or
-                                (delta < 0 and quote_delta > 0)
+                                (target_account_delta > 0 and quote_delta[1] < 0) or
+                                (target_account_delta < 0 and quote_delta[1] > 0)
                             )
                             for account, quote_delta in quote_account_deltas.items()
                         )
@@ -351,7 +361,7 @@ class MarketIntelligence:
                 dex_instruction_match = bool(matched_dex_programs)
                 quote_out = any(value < 0 for value in quote_deltas.values())
                 quote_in = any(value > 0 for value in quote_deltas.values())
-                swap_candidate = bool(dex_instruction_match and quote_deltas and ((delta > 0 and quote_out) or (delta < 0 and quote_in)))
+                swap_candidate = bool(dex_instruction_match and target_account_delta is not None and abs(target_account_delta) >= 1e-15)
                 if dex_instruction_match:
                     dex_programs = sorted(matched_dex_programs)
                 interpretation = ("BUY_CANDIDATE_UNVERIFIED" if swap_candidate and delta > 0 else "SELL_CANDIDATE_UNVERIFIED" if swap_candidate and delta < 0 else "TRANSFER_OR_OTHER")
