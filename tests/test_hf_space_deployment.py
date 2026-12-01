@@ -150,7 +150,7 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
         self.assertIn('with gr.Tab("📡 Independent Radar · رادار مستقل"):', source)
         self.assertIn("جست‌وجوی رادار", source)
         self.assertIn("اسکن خودکار DexScreener", source)
-        self.assertIn("ارسال هشدار به تلگرام", source)
+        self.assertIn("ارسال گزارش یکپارچه تلگرام", source)
         self.assertIn("alert_btn.click(do_alerts", source)
 
 if __name__ == "__main__":
