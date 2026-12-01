@@ -154,8 +154,8 @@ class IndependentRadarTests(unittest.TestCase):
                     return [{"signature":"SameSignature123"}]
                 if method == "getTransaction":
                     return {"slot":12345,"blockTime":1796100000,"meta":{
-                        "preTokenBalances":[{"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}}],
-                        "postTokenBalances":[{"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}}],
+                        "preTokenBalances":[{"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}}],
+                        "postTokenBalances":[{"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}}],
                         "logMessages":["Program log: Instruction: Swap"]
                     }}
                 raise AssertionError(method)
@@ -271,10 +271,10 @@ class IndependentRadarTests(unittest.TestCase):
                     return {"transaction":{"message":{"instructions":[{
                         "programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v",
                         "accounts":["UnrelatedPoolAccount"]}]}},"meta":{
-                        "preTokenBalances":[{"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},
-                            {"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}],
-                        "postTokenBalances":[{"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}},
-                            {"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":40}}]}}
+                        "preTokenBalances":[{"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},
+                            {"accountIndex":1,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}],
+                        "postTokenBalances":[{"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}},
+                            {"accountIndex":1,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":40}}]}}
                 raise AssertionError(method)
         wallets=RPCIntelligence()._solana_wallet_activity("Mint123",[{"address":"TokenAccountA","uiAmount":125}])
         self.assertEqual(wallets[0]["recent_events"][0]["interpretation"],"TRANSFER_OR_OTHER")
@@ -283,7 +283,7 @@ class IndependentRadarTests(unittest.TestCase):
             def _rpc(self, method, params):
                 if method == "getAccountInfo": return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
                 if method == "getSignaturesForAddress": return [{"signature":"TransferSignature123"}]
-                if method == "getTransaction": return {"meta":{"preTokenBalances":[{"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},{"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}],"postTokenBalances":[{"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}},{"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":40}}]},"transaction":{"message":{"instructions":[]}}}
+                if method == "getTransaction": return {"meta":{"preTokenBalances":[{"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},{"accountIndex":1,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}],"postTokenBalances":[{"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}},{"accountIndex":1,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":40}}]},"transaction":{"message":{"instructions":[]}}}
                 raise AssertionError(method)
         wallets=RPCIntelligence()._solana_wallet_activity("Mint123",[{"address":"TokenAccountA","uiAmount":125}])
         self.assertEqual(wallets[0]["recent_events"][0]["interpretation"],"TRANSFER_OR_OTHER")
