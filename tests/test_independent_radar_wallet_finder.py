@@ -1,6 +1,6 @@
 import unittest
 
-from scripts.run_independent_radar_wallet_finder import aggregate_holder_accounts
+from scripts.run_independent_radar_wallet_finder import aggregate_holder_accounts, overall_exit_code
 
 
 class WalletFinderAggregationTests(unittest.TestCase):
@@ -44,6 +44,21 @@ class WalletFinderAggregationTests(unittest.TestCase):
         holders, valid_accounts = aggregate_holder_accounts(accounts, 100.0)
         self.assertEqual(holders, [])
         self.assertEqual(valid_accounts, [])
+
+    def test_workflow_fails_when_any_target_scan_failed(self):
+        results = [
+            {"status": "AVAILABLE"},
+            {"status": "FAILED"},
+            {"status": "PARTIAL"},
+        ]
+        self.assertEqual(overall_exit_code(results), 2)
+
+    def test_workflow_succeeds_when_all_targets_have_reported_coverage(self):
+        results = [{"status": "AVAILABLE"}, {"status": "PARTIAL"}]
+        self.assertEqual(overall_exit_code(results), 0)
+
+    def test_workflow_fails_when_no_results_exist(self):
+        self.assertEqual(overall_exit_code([]), 2)
 
 
 if __name__ == "__main__":
