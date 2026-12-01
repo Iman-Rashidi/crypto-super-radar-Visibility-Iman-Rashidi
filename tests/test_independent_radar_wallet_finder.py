@@ -2,7 +2,7 @@ import unittest
 
 from scripts.run_independent_radar_wallet_finder import aggregate_holder_accounts, overall_exit_code
 from independent_radar.whale_behavior import (
-    analyze_wallet_flows, build_decision, compare_snapshots, fetch_token_market,
+    analyze_wallet_flows, build_decision, compare_snapshots, fetch_token_market, build_persian_report,
 )
 
 
@@ -159,6 +159,30 @@ class WhaleBehaviourAnalysisTests(unittest.TestCase):
         self.assertEqual(result["source"], "DEXSCREENER")
         self.assertEqual(result["price_usd"], 0.025)
         self.assertEqual(result["liquidity_usd"], 50000)
+
+    def test_native_sol_quote_is_valued_with_sol_price_and_motive_is_qualified(self):
+        target = {"symbol": "DER", "token_address": "MINT", "status": "AVAILABLE",
+                  "coverage": "FULL_PROGRAM_ACCOUNT_SCAN", "holders_discovered": 1,
+                  "supply": 1000, "top_wallets": [{"supply_share_pct": 10}],
+                  "whale_wallets": [{
+                      "wallet": "WALLET_A", "token_balance": 100, "supply_share_pct": 10,
+                      "recent_events": [{
+                          "interpretation": "BUY_CANDIDATE_UNVERIFIED", "token_delta": 100,
+                          "quote_asset_deltas": {"SOL": -2}, "direction": "INFLOW",
+                      }],
+                  }]}
+        market = {"price_usd": 0.1, "price_change_24h_pct": -8,
+                  "liquidity_usd": 50000, "fdv_usd": 500000,
+                  "volume_24h_usd": 10000, "buys_24h": 30, "sells_24h": 20}
+        flows = analyze_wallet_flows(target, market, sol_price_usd=50)
+        self.assertEqual(flows["totals"]["quote_usd_known"], 100)
+        self.assertEqual(flows["wallets"][0]["motive_confidence"], "LOW_UNVERIFIED")
+        self.assertIn("خرید در افت", flows["wallets"][0]["motive_hypothesis"])
+        decision = build_decision(target, market, flows, {}, {"status": "AVAILABLE"}, {"status": "NO_MATCHES"})
+        report = build_persian_report(target, market, flows, {}, {"value": 20}, {"items": []},
+                                      decision, {"status": "NO_COMPARABLE_WALLETS"})
+        self.assertIn("فرضیه انگیزه کیف‌پول‌ها", report)
+        self.assertIn("هیچ سفارش یا معامله‌ای انجام نمی‌شود", report)
 
 
 if __name__ == "__main__":
