@@ -13,7 +13,7 @@ from typing import Any
 
 from .ai_second_opinion import GROQ_DEFAULT_MODEL, GROQ_FALLBACK_MODEL, GROQ_ALLOWED_MODELS
 from .position_manager import PositionManager, ActionType
-from .trader_personality_lab import evaluate_risk_taker_observation
+from .trader_personality_lab import evaluate_alpha_observation
 
 SYMBOLS = ("BTC-USDT", "ETH-USDT", "SOL-USDT", "XRP-USDT", "LINK-USDT")
 TABLE = "challenge1_v2_autopilot_cycles"
@@ -211,7 +211,7 @@ def _safe_record(record: Mapping[str, Any]) -> dict[str, Any]:
 def persist_result(connection: Any, *, cycle_id: str, symbol: str, result: Mapping[str, Any],
                    started_at: str, finished_at: str) -> None:
     safe = _safe_record(result)
-    observation = evaluate_risk_taker_observation(
+    observation = evaluate_alpha_observation(
         result, cycle_id=cycle_id, observed_at_utc=finished_at, symbol=symbol,
     )
     safe["personality_observation"] = observation
@@ -233,7 +233,7 @@ def persist_result(connection: Any, *, cycle_id: str, symbol: str, result: Mappi
              missed_opportunity_candidate,payload_json)
             VALUES (?,?,?,?,?,?,?)""",
             (cycle_id, str(observation.get("symbol") or symbol),
-             str(observation.get("profile_id") or "RISK_TAKER_V1"),
+             str(observation.get("profile_id") or "ALPHA"),
              str(observation.get("observed_at_utc") or finished_at),
              str(observation.get("profile_decision") or "UNKNOWN"),
              int(bool(observation.get("missed_opportunity_candidate"))),
@@ -427,7 +427,20 @@ def manage_open_positions(client: Any, store: Any, *, now_ms: int | None = None,
                         tr = [max(highs[i]-lows[i],abs(highs[i]-closes[i-1]),abs(lows[i]-closes[i-1])) for i in range(1,len(closes))]
                         atr14 = sum(tr[-14:])/14
                         pm_action = PositionManager().on_tick({"side":side,"entry_price":float(entry),"initial_stop_loss":float(state["initial_stop_loss"]),"stop_loss":float(stop),"entry_time":datetime.fromtimestamp(int(state.get("entry_time_ms") or now_ms)/1000,timezone.utc).isoformat()}, {"close":float(closes[-1])}, {"rsi14":rsi_now,"previous_rsi14":rsi_prev,"atr14":atr14,"last_confirmed_swing_low":min(lows[-7:-2]) if len(lows)>=7 else None,"last_confirmed_swing_high":max(highs[-7:-2]) if len(highs)>=7 else None,"now":datetime.fromtimestamp(now_ms/1000,timezone.utc).isoformat()})
-                        if pm_action.action == ActionType.CLOSE:
+                        if pm_action.action == ActionType.CLOSE and int(state.get("candles_elapsed") or 0) < 12:
+                            from .ai_supervisor import run_groq_position_exit_review
+                            groq_exit = run_groq_position_exit_review(
+                                state, market_context={"mark_price": str(mark), "rsi14": rsi_now,
+                                    "previous_rsi14": rsi_prev, "atr14": atr14,
+                                    "reason": pm_action.reason, "candles_elapsed": state.get("candles_elapsed")},
+                            )
+                            state["last_groq_exit_review"] = groq_exit
+                            if groq_exit.get("approved") is not True:
+                                store.save_v2_position_exit_state(state)
+                                results.append({"position_id":pid,"status":"GROQ_EXIT_BLOCKED",
+                                    "decision":groq_exit.get("decision"),"reason":groq_exit.get("reason"),
+                                    "error_type":groq_exit.get("error_type")})
+                                continue
                             cid=_exit_id("PMX",pid); state.update(status="POSITION_MANAGER_CLOSE_PENDING",exit_order_id=cid,exit_reason=pm_action.reason); store.save_v2_position_exit_state(state)
                             receipt=client.place_market_exit_reduce_only(inst_id=inst,client_order_id=cid,position_id=pid); state["position_manager_close_receipt"]=receipt; store.save_v2_position_exit_state(state)
                             results.append({"position_id":pid,"status":"POSITION_MANAGER_CLOSE_SUBMITTED","reason":pm_action.reason}); continue
@@ -611,9 +624,9 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
         analyzer=analyze_challenge1_v2_market
     env=os.environ if environ is None else environ
     trading_active=_enabled(env.get("CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED")) and _enabled(env.get("BLOFIN_DEMO_TRADING_ENABLED"))
-    requested_personality = str(env.get("CHALLENGE_1_V2_TRADER_PERSONALITY") or "BASELINE").strip().upper()
-    risk_taker_profile_active = (
-        requested_personality == "RISK_TAKER_V1"
+    requested_personality = str(env.get("CHALLENGE_1_V2_TRADER_PERSONALITY") or "ALPHA").strip().upper()
+    alpha_profile_active = (
+        requested_personality == "ALPHA"
         and trading_active
         and _enabled(env.get("CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE"))
         and not _enabled(env.get("BLOFIN_LIVE_ENABLED"))
@@ -623,8 +636,8 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
         and _enabled(env.get("CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE"))
         and not _enabled(env.get("BLOFIN_LIVE_ENABLED"))
     )
-    if requested_personality == "RISK_TAKER_V1" and trading_active and not risk_taker_profile_active:
-        raise RuntimeError("RISK_TAKER_V1 requires Demo-only Easy Entry mode and BLOFIN_LIVE_ENABLED=false.")
+    if requested_personality == "ALPHA" and trading_active and not alpha_profile_active:
+        raise RuntimeError("ALPHA requires Demo-only Easy Entry mode and BLOFIN_LIVE_ENABLED=false.")
     if trading_active and executor is None:
         raise RuntimeError("Demo trading flags enabled without BloFinDemoExecutor.")
     cycle_id,started_at=uuid.uuid4().hex,_utc_now()
@@ -691,10 +704,10 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
                 mode="MANAGEMENT_ONLY" if manage_only else "DRY_RUN",
                 exit_manager_summary=exit_summary.get("results", []),
                 trader_personality_profile=requested_personality,
-                trader_personality_active=bool(risk_taker_profile_active),
+                trader_personality_active=bool(alpha_profile_active),
                 personality_execution_mode=(
-                    "RISK_TAKER_V1_EASY_ENTRY_STRICT_EXIT"
-                    if risk_taker_profile_active else "SHADOW_OR_BASELINE"
+                    "ALPHA_EASY_ENTRY_GROQ_STRICT_EXIT"
+                    if alpha_profile_active else "SHADOW_OR_BASELINE"
                 ))
             if easy_demo_entry_mode:
                 safe.update(
@@ -736,9 +749,13 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
                 and consensus.get("expected_side") == str(safe.get("signal") or "").upper()
                 and consensus.get("reviewed_signal_id") == safe.get("signal_id")
             )
-            approved = standard_approved or demo_advisory_approved
+            approved = standard_approved
+            alpha_observation = evaluate_alpha_observation(safe, cycle_id=cycle_id, observed_at_utc=_utc_now(), symbol=symbol)
+            safe["alpha_observation"] = alpha_observation
+            alpha_candidate = alpha_observation.get("profile_decision") == "ALPHA_ENTRY_CANDIDATE"
             if (trading_active and approved and str(safe.get("signal") or "").upper() in {"LONG","SHORT"}
-                    and (not requested_personality == "RISK_TAKER_V1" or risk_taker_profile_active)):
+                    and (not requested_personality == "ALPHA" or alpha_profile_active)
+                    and (not alpha_profile_active or alpha_candidate)):
                 inst=str(result.get("instrument_id") or result.get("inst_id") or symbol).upper()
                 execution=executor.execute(result,inst_id=inst,allow_demo_orders=True,
                     leverage=int(env.get("CHALLENGE_1_V2_LEVERAGE","1")))
@@ -754,13 +771,15 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
                     )
                 safe.update(execution_result=dict(execution),orders_submitted=True,mode="DEMO_AUTOPILOT",
                     trader_personality_profile=requested_personality,
-                    trader_personality_active=bool(risk_taker_profile_active),
+                    trader_personality_active=bool(alpha_profile_active),
                     personality_execution_mode=(
-                        "RISK_TAKER_V1_EASY_ENTRY_STRICT_EXIT"
-                        if risk_taker_profile_active else "BASELINE"
+                        "ALPHA_EASY_ENTRY_STRICT_EXIT"
+                        if alpha_profile_active else "BASELINE"
                     ))
-            elif trading_active and requested_personality == "RISK_TAKER_V1" and not risk_taker_profile_active:
-                safe["entry_skipped_reason"]="RISK_TAKER_PROFILE_NOT_ACTIVE"
+            elif trading_active and requested_personality == "ALPHA" and not alpha_profile_active:
+                safe["entry_skipped_reason"]="ALPHA_PROFILE_NOT_ACTIVE"
+            elif trading_active and alpha_profile_active and not alpha_candidate:
+                safe["entry_skipped_reason"]="ALPHA_OPPORTUNITY_SCORE_OR_MARKET_PROOF_BELOW_THRESHOLD"
             elif trading_active and not manage_only:
                 safe["entry_skipped_reason"]="GROQ_APPROVAL_NOT_PRESENT"
         except Exception as exc:
@@ -796,7 +815,7 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
     cycle_payload = {"cycle_id":cycle_id,"status":"CYCLE_COMPLETED" if not blocked else "CYCLE_PARTIAL",
         "mode":"DEMO_AUTOPILOT" if trading_active else "DRY_RUN","environment":"BLOFIN_DEMO",
         "trader_personality_profile":requested_personality,
-        "trader_personality_active":bool(risk_taker_profile_active),
+        "trader_personality_active":bool(alpha_profile_active),
         "symbols":rows,"orders_submitted":submitted,"trade_executed":submitted}
     telegram_report_status = send_four_hour_telegram_summary(
         client, connection, cycle=cycle_payload, notifier=notifier
@@ -808,8 +827,8 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
         "safe_mode_active":safe_mode_active,"api_error_count":api_error_count,
         "open_position_limit":4,"position_limit_enforced":trading_active,
         "trader_personality_profile":requested_personality,
-        "trader_personality_active":bool(risk_taker_profile_active),
-        "entry_mode":"RISK_TAKER_V1_EASY_ENTRY_STRICT_EXIT" if risk_taker_profile_active else ("EASY_DEMO_ENTRY_STRICT_EXIT" if easy_demo_entry_mode else "STANDARD"),
+        "trader_personality_active":bool(alpha_profile_active),
+        "entry_mode":"ALPHA_EASY_ENTRY_STRICT_EXIT" if alpha_profile_active else ("EASY_DEMO_ENTRY_STRICT_EXIT" if easy_demo_entry_mode else "STANDARD"),
         "entry_gate_policy":{
             "opposed_4h":"ADVISORY" if easy_demo_entry_mode else "STANDARD",
             "btc_master_guard":"ADVISORY" if easy_demo_entry_mode else "STANDARD",

@@ -101,7 +101,7 @@ def test_risk_taker_demo_uses_40_point_floor_only_with_demo_guards():
     from crypto_super_radar.challenge1_v2 import entry_score_meets_threshold
 
     env = {
-        "CHALLENGE_1_V2_TRADER_PERSONALITY": "RISK_TAKER_V1",
+        "CHALLENGE_1_V2_TRADER_PERSONALITY": "ALPHA",
         "CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE": "true",
         "BLOFIN_DEMO_TRADING_ENABLED": "true",
         "BLOFIN_LIVE_ENABLED": "false",
@@ -127,7 +127,7 @@ def test_baseline_and_live_context_keep_55_point_entry_floor():
         assert entry_score_meets_threshold(55.0)
 
     live = {
-        "CHALLENGE_1_V2_TRADER_PERSONALITY": "RISK_TAKER_V1",
+        "CHALLENGE_1_V2_TRADER_PERSONALITY": "ALPHA",
         "CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE": "true",
         "BLOFIN_DEMO_TRADING_ENABLED": "true",
         "BLOFIN_LIVE_ENABLED": "true",
@@ -162,7 +162,7 @@ def test_easy_demo_entry_relaxations_are_disabled_when_live_flag_is_true():
     from crypto_super_radar.blofin_demo_executor import _easy_demo_entry_enabled as executor_easy_demo_enabled
 
     env = {
-        "CHALLENGE_1_V2_TRADER_PERSONALITY": "RISK_TAKER_V1",
+        "CHALLENGE_1_V2_TRADER_PERSONALITY": "ALPHA",
         "CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE": "true",
         "BLOFIN_DEMO_TRADING_ENABLED": "true",
         "BLOFIN_LIVE_ENABLED": "true",

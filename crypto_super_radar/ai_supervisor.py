@@ -8,6 +8,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -112,6 +113,133 @@ def _demo_ai_review_approved(review: Any) -> bool:
         and bool(str(review.get("model") or "").strip())
         and bool(str(review.get("returned_model") or "").strip())
     )
+
+
+def _groq_json_review(system_prompt: str, user_payload: dict[str, Any], *, http_post=None) -> dict[str, Any]:
+    """Call the sole approved Groq endpoint and verify returned model identity."""
+    key = (os.getenv("GROQ_API_KEY") or "").strip()
+    if not key:
+        return {"status": "ERROR", "error_type": "GROQ_API_KEY_MISSING",
+                "request_attempted": False, "response_source": "NONE",
+                "response_validated": False, "model_verified": False}
+    payload = {"model": _ai.GROQ_DEFAULT_MODEL,
+        "messages": [{"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False, sort_keys=True, default=str)[:10000]}],
+        "temperature": 0, "max_tokens": 500}
+    try:
+        response = _ai._post_groq_with_rate_limit(
+            http_post or requests.post, "https://api.groq.com/openai/v1/chat/completions",
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            payload=payload, timeout=(8, 25), allow_redirects=False)
+        http_status = int(getattr(response, "status_code", 0) or 0)
+        if http_status != 200:
+            return {"status": "ERROR", "http_status": http_status, "error_type": "GROQ_HTTP_ERROR",
+                "request_attempted": True, "response_source": "LIVE_API",
+                "response_validated": False, "model_verified": False}
+        body = response.json()
+        returned_model = str(body.get("model") or "").strip() if isinstance(body, dict) else ""
+        requested_model = str(payload.get("model") or "").strip()
+        verified_model = bool(returned_model and
+            normalize_groq_model_id(returned_model) == normalize_groq_model_id(requested_model) and
+            normalize_groq_model_id(requested_model) in {normalize_groq_model_id(x) for x in GROQ_ALLOWED_MODELS})
+        choices = body.get("choices") if isinstance(body, dict) else None
+        message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("GROQ_RESPONSE_CONTENT_MISSING")
+        match = re.search(r"\{.*\}", content, flags=re.DOTALL)
+        if not match:
+            raise ValueError("GROQ_RESPONSE_JSON_MISSING")
+        document = json.loads(match.group(0))
+        if not isinstance(document, dict):
+            raise ValueError("GROQ_RESPONSE_NOT_OBJECT")
+        return {"status": "RESPONSE_RECEIVED", "document": document, "model": requested_model,
+            "returned_model": returned_model, "model_verified": verified_model,
+            "request_attempted": True, "response_source": "LIVE_API",
+            "response_validated": True, "http_status": http_status}
+    except Exception as exc:
+        return {"status": "ERROR", "error_type": type(exc).__name__,
+            "request_attempted": True, "response_source": "LIVE_API",
+            "response_validated": False, "model_verified": False}
+
+
+def _run_groq_entry_review(analysis: Any, asset: Any, *, review_role: str = "SOLE ALPHA ENTRY SUPERVISOR") -> dict[str, Any]:
+    """Require a live, model-verified Groq approval for the exact signal."""
+    del review_role
+    raw_signal = getattr(analysis, "signal", "UNKNOWN")
+    side = str(getattr(raw_signal, "value", raw_signal) or "UNKNOWN").strip().upper()
+    metrics = getattr(analysis, "metrics", {})
+    metrics = metrics if isinstance(metrics, dict) else {}
+    evidence = metrics.get("challenge1_v2_evidence") if isinstance(metrics.get("challenge1_v2_evidence"), dict) else {}
+    wave = evidence.get("elliott_wave") if isinstance(evidence.get("elliott_wave"), dict) else {}
+    signal_id = str(metrics.get("signal_id") or evidence.get("signal_id") or "")
+    phase, direction = _ai._normalize_v2_phase(wave.get("phase")), _ai._normalize_v2_direction(wave.get("pattern"))
+    if side not in {"LONG", "SHORT"}:
+        return {"status": "SKIPPED", "request_attempted": False, "response_source": "NONE",
+            "response_validated": False, "model_verified": False, "paper_entry_eligible": False,
+            "skip_reason_code": "NO_DIRECTIONAL_SIGNAL"}
+    payload = {"symbol": str(getattr(asset, "raw", asset) or "")[:40], "side": side,
+        "signal_id": signal_id, "wave_phase": phase, "wave_direction": direction,
+        "confidence_score": metrics.get("confidence_score"), "score_parts": metrics.get("score_parts"),
+        "regime": metrics.get("regime"), "market_data_proof": metrics.get("market_data_proof"),
+        "challenge1_v2_evidence": evidence}
+    result = _groq_json_review(
+        "You are the sole ALPHA entry supervisor. Evaluate only supplied market evidence. "
+        "Return one JSON object with decision APPROVE or VETO, expected_side, trader_proposal, "
+        "signal_id, elliott_wave_phase, elliott_wave_direction, and reason. Never invent evidence.", payload)
+    doc = result.get("document") if isinstance(result.get("document"), dict) else {}
+    decision = str(doc.get("decision") or "").strip().upper()
+    echoes = (str(doc.get("expected_side") or "").upper() == side
+        and str(doc.get("trader_proposal") or "").upper() == side
+        and str(doc.get("signal_id") or "") == signal_id
+        and _ai._normalize_v2_phase(doc.get("elliott_wave_phase")) == phase
+        and _ai._normalize_v2_direction(doc.get("elliott_wave_direction")) == direction)
+    valid = result.get("response_validated") is True and decision in {"APPROVE", "VETO"} and echoes
+    approved = bool(valid and result.get("model_verified") is True and decision == "APPROVE")
+    return {"reviewer_id": "groq", "provider": "Groq",
+        "model": result.get("model"), "returned_model": result.get("returned_model"),
+        "status": "APPROVED" if approved else ("VETO" if valid and decision == "VETO" else "ERROR"),
+        "decision": decision or "UNKNOWN", "reason": str(doc.get("reason") or result.get("error_type") or "")[:500],
+        "expected_side": side, "trader_proposal": str(doc.get("trader_proposal") or "").upper(),
+        "signal_id": signal_id, "elliott_wave_phase": phase, "elliott_wave_direction": direction,
+        "request_attempted": result.get("request_attempted") is True,
+        "response_source": result.get("response_source") or "NONE", "response_validated": bool(valid),
+        "model_verified": result.get("model_verified") is True, "paper_entry_eligible": approved,
+        "http_status": result.get("http_status"), "error_type": result.get("error_type")}
+
+
+def run_groq_position_exit_review(position: dict[str, Any], *, market_context: dict[str, Any] | None = None,
+                                 http_post=None) -> dict[str, Any]:
+    """Return a fail-closed CLOSE/HOLD decision bound to one exact open position."""
+    pid, side = str(position.get("position_id") or ""), str(position.get("side") or "").upper()
+    if not pid or side not in {"LONG", "SHORT"}:
+        return {"approved": False, "decision": "HOLD", "status": "INVALID_POSITION_IDENTITY",
+            "request_attempted": False, "response_source": "NONE", "response_validated": False,
+            "model_verified": False}
+    payload = {"position_id": pid, "instrument_id": str(position.get("instrument_id") or ""),
+        "side": side, "entry_price": position.get("entry_price"),
+        "initial_stop_loss": position.get("initial_stop_loss"), "current_stop_loss": position.get("stop_loss"),
+        "remaining_size": position.get("remaining_size"), "tp1_executed": bool(position.get("tp1_executed")),
+        "market_context": market_context or {}}
+    result = _groq_json_review(
+        "You supervise an EXISTING open position. Decide only CLOSE or HOLD for this exact position. "
+        "CLOSE means reduce-only close of the supplied position, never open an opposite trade. "
+        "Return JSON with decision, position_id, side, reason. If evidence is insufficient return HOLD.",
+        payload, http_post=http_post)
+    doc = result.get("document") if isinstance(result.get("document"), dict) else {}
+    decision = str(doc.get("decision") or "").upper()
+    identity = str(doc.get("position_id") or "") == pid and str(doc.get("side") or "").upper() == side
+    valid = result.get("response_validated") is True and decision in {"CLOSE", "HOLD"} and identity
+    approved = bool(valid and result.get("model_verified") is True and decision == "CLOSE")
+    return {"approved": approved, "decision": decision if valid else "HOLD",
+        "status": "CLOSE_APPROVED" if approved else ("HOLD" if valid else "GROQ_EXIT_REVIEW_BLOCKED"),
+        "position_id": pid, "side": side, "reason": str(doc.get("reason") or result.get("error_type") or "")[:500],
+        "request_attempted": result.get("request_attempted") is True,
+        "response_source": result.get("response_source") or "NONE", "response_validated": bool(valid),
+        "model_verified": result.get("model_verified") is True, "model": result.get("model"),
+        "returned_model": result.get("returned_model"), "http_status": result.get("http_status"),
+        "error_type": result.get("error_type")}
+
 
 def _run_two_reviewer_challenge1_supervisor_reviews(
     analysis: Any, asset: Any, *, signal_id: str | None = None,
@@ -411,11 +539,7 @@ def run_challenge1_v2_supervisor_reviews(
     )
     # Demo advisory mode: Groq remains advisory-only, never blocks demo entry.
     # SAFETY: never active when BLOFIN_LIVE_ENABLED=true, regardless of other flags.
-    demo_advisory_mode = (
-        os.getenv("CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE", "").strip().lower() == "true"
-        and os.getenv("BLOFIN_DEMO_TRADING_ENABLED", "").strip().lower() == "true"
-        and os.getenv("BLOFIN_LIVE_ENABLED", "").strip().lower() != "true"
-    )
+    demo_advisory_mode = False  # ALPHA always requires a verified live Groq approval.
     wave_technical_approved = (
         expected_wave_phase in {
             "WAVES_1_AND_2_CONFIRMED", "WAVE_3_CONFIRMED",
@@ -473,7 +597,7 @@ def run_challenge1_v2_supervisor_reviews(
         }
 
     try:
-        reviewer = second_reviewer or _ai.run_independent_ai_supervisor
+        reviewer = second_reviewer or _run_groq_entry_review
         groq = reviewer(analysis, asset, review_role=_groq_historical_review_role(asset))
         if not isinstance(groq, dict):
             groq = {"status": "INVALID_RESPONSE"}

@@ -652,13 +652,13 @@ class Challenge1V2EasyDemoAutopilotPolicyTests(unittest.TestCase):
             "CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED": "true",
             "BLOFIN_DEMO_TRADING_ENABLED": "true",
             "CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE": "true",
-            "CHALLENGE_1_V2_TRADER_PERSONALITY": "RISK_TAKER_V1",
+            "CHALLENGE_1_V2_TRADER_PERSONALITY": "ALPHA",
             "BLOFIN_LIVE_ENABLED": "false",
         }
         out = run_cycle(object(), db, analyzer=lambda *_: signal,
                         symbols=("BTC-USDT",), executor=executor, environ=env)
-        self.assertEqual(out["entry_mode"], "RISK_TAKER_V1_EASY_ENTRY_STRICT_EXIT")
-        self.assertEqual(out["trader_personality_profile"], "RISK_TAKER_V1")
+        self.assertEqual(out["entry_mode"], "ALPHA_EASY_ENTRY_GROQ_STRICT_EXIT")
+        self.assertEqual(out["trader_personality_profile"], "ALPHA")
         self.assertTrue(out["trader_personality_active"])
         self.assertEqual(out["open_position_limit"], 4)
         self.assertEqual(out["risk_policy"]["risk_per_trade_pct"], 0.005)

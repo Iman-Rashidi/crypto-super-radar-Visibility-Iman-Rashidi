@@ -1,4 +1,4 @@
-"""Behavioral observation for the RISK_TAKER trader personality.
+"""Behavioral observation for the ALPHA trader personality.
 
 This module is telemetry-only: it never submits, amends, or cancels exchange orders.
 It records the opportunity the profile would consider and compares it with the
@@ -9,8 +9,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-PROFILE_ID = "RISK_TAKER_V1"
-PROFILE_ENTRY_SCORE_FLOOR = 40.0
+PROFILE_ID = "ALPHA"
+PROFILE_ENTRY_SCORE_FLOOR = 38.0
 
 
 def _finite_number(value: Any) -> float | None:
@@ -25,11 +25,11 @@ def _mapping(value: Any) -> Mapping[str, Any]:
     return value if isinstance(value, Mapping) else {}
 
 
-def evaluate_risk_taker_observation(
+def evaluate_alpha_observation(
     result: Mapping[str, Any], *, cycle_id: str = "", observed_at_utc: str = "",
     symbol: str = "",
 ) -> dict[str, Any]:
-    """Create one auditable profile observation without changing the trade decision."""
+    """Create an auditable ALPHA opportunity score from existing market evidence."""
     signal = str(result.get("signal") or "NO_TRADE").strip().upper()
     if signal not in {"LONG", "SHORT"}:
         signal = "NO_TRADE"
@@ -66,7 +66,7 @@ def evaluate_risk_taker_observation(
     elif base_order_submitted:
         profile_decision = "ORDER_SUBMITTED_FILL_UNCONFIRMED"
     elif signal in {"LONG", "SHORT"} and has_valid_market_evidence and score is not None and score >= PROFILE_ENTRY_SCORE_FLOOR:
-        profile_decision = "RISK_TAKER_ENTRY_CANDIDATE"
+        profile_decision = "ALPHA_ENTRY_CANDIDATE"
     elif signal in {"LONG", "SHORT"} and not has_valid_market_evidence:
         profile_decision = "DATA_OR_MARKET_PROOF_INSUFFICIENT"
     elif signal in {"LONG", "SHORT"} and score is None:
@@ -78,13 +78,13 @@ def evaluate_risk_taker_observation(
     # exchange order identity exists. Pending/unconfirmed orders are separate.
     base_filled = executed
     missed_candidate = (
-        profile_decision == "RISK_TAKER_ENTRY_CANDIDATE"
+        profile_decision == "ALPHA_ENTRY_CANDIDATE"
         and not base_order_submitted
     )
     profile_reason = {
         "FILLED_TRADE_OBSERVED": "EXCHANGE_FILL_CONFIRMED",
         "ORDER_SUBMITTED_FILL_UNCONFIRMED": "ORDER_EXISTS_BUT_FILL_NOT_CONFIRMED",
-        "RISK_TAKER_ENTRY_CANDIDATE": "PROFILE_SCORE_AND_MARKET_PROOF_PASSED_NO_ORDER",
+        "ALPHA_ENTRY_CANDIDATE": "ALPHA_SCORE_AND_MARKET_PROOF_PASSED_NO_ORDER",
         "DATA_OR_MARKET_PROOF_INSUFFICIENT": "MARKET_PROOF_MISSING_OR_STALE",
         "SCORE_UNAVAILABLE": "ENTRY_SCORE_MISSING",
         "NO_DIRECTIONAL_OPPORTUNITY": "NO_DIRECTIONAL_SIGNAL",
@@ -102,7 +102,7 @@ def evaluate_risk_taker_observation(
         "base_reason": str(result.get("reason") or result.get("reason_fa") or "")[:500],
         "base_entry_skipped_reason": str(result.get("entry_skipped_reason") or "")[:240],
         "base_signal_score": score,
-        "risk_taker_score_floor": PROFILE_ENTRY_SCORE_FLOOR,
+        "alpha_score_floor": PROFILE_ENTRY_SCORE_FLOOR,
         "profile_decision": profile_decision,
         "profile_reason": profile_reason,
         "missed_opportunity_candidate": bool(missed_candidate),
@@ -131,3 +131,7 @@ def evaluate_risk_taker_observation(
         ),
         "execution_authority": "NONE_TELEMETRY_ONLY",
     }
+
+
+# Backward-compatible alias for legacy read-only consumers.
+evaluate_risk_taker_observation = evaluate_alpha_observation
