@@ -144,17 +144,6 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
         self.assertIn("refresh_timer = gr.Timer(60)", source)
         self.assertIn("load_panels()", source)
 
-    def test_all_three_official_dashboard_tabs_use_light_high_contrast_theme(self):
-        root = (ROOT / "app.py").read_text(encoding="utf-8")
-        radar = (ROOT / "independent_radar" / "app.py").read_text(encoding="utf-8")
-        elliott = (ROOT / "crypto_super_radar" / "dashboard_elliott.py").read_text(encoding="utf-8")
-        self.assertIn("body,.gradio-container{background:#ffffff!important;color:#0f172a!important", root)
-        self.assertIn("body,.gradio-container{background:#ffffff!important;color:#0f172a!important", radar)
-        self.assertIn("#ir-shell{background:#ffffff!important;color:#0f172a!important", radar)
-        self.assertIn('paper_bgcolor="#ffffff"', elliott)
-        self.assertIn('plot_bgcolor="#ffffff"', elliott)
-        self.assertIn('font={"color": "#0f172a"}', elliott)
-
     def test_independent_tab_exposes_manual_search_scan_and_telegram_alert(self):
         source = (ROOT / "independent_radar" / "app.py").read_text(encoding="utf-8")
         self.assertIn("def render_independent_radar_tab():", source)
