@@ -296,10 +296,10 @@ class MarketIntelligence:
         else:
             divergence = "MIXED"
         wallet_samples = holders.get("wallet_activity") or []
-        whale = {"status": "PARTIAL" if wallet_samples else "UNAVAILABLE", "note":
-            ("نمونه فعالیت مالکان ۵ حساب بزرگ توکن بررسی شده؛ تغییر موجودی به‌تنهایی خرید یا فروش قطعی نیست."
+        whale = {"status": "UNKNOWN", "note":
+            ("نمونه فعالیت مالکان حساب‌های بزرگ توکن بررسی شده است؛ این نمونه محدود، مالکیت ذی‌نفع، نهنگ بودن، خرید/فروش یا جریان صرافی را اثبات نمی‌کند."
              if wallet_samples else
-             "خرید/فروش کیف پول‌های نهنگ از داده فعلی قابل تأیید نیست؛ حجم خرید/فروش DEX معادل ردیابی آدرس کیف پول نیست.")}
+             "ردیابی نهنگ‌ها تأیید نشده است؛ داده معاملات DEX آدرس معامله‌گر، ارزش دلاری و جریان کیف‌پول را ارائه نمی‌کند.")}
         return {
             "asset": ticker or row.get("token_symbol") or "UNKNOWN",
             "chain": row.get("chain_id") or "CEX",
@@ -327,13 +327,14 @@ class MarketIntelligence:
                 continue
             rsi_value = data.get("rsi14")
             atr_value = data.get("atr_pct")
+            fmt = lambda value: f"{value:.8g}" if isinstance(value, (int, float)) else "ناموجود"
             lines.append(
                 f"{timeframe}: روند {data.get('trend')} · RSI14 {f'{rsi_value:.1f}' if rsi_value is not None else 'ناموجود'} · "
-                f"EMA20 {data.get('ema20', 0):.8g} · EMA50 {data.get('ema50', 0):.8g} · "
-                f"MACD {data.get('macd', 0):.8g} · ATR% {f'{atr_value:.2f}' if atr_value is not None else 'ناموجود'} · "
-                f"الگوی کندل {data.get('candlestick_pattern')} · "
+                f"EMA20 {fmt(data.get('ema20'))} · EMA50 {fmt(data.get('ema50'))} · "
+                f"MACD {fmt(data.get('macd'))} · ATR% {f'{atr_value:.2f}' if atr_value is not None else 'ناموجود'} · "
+                f"الگوی کندل {data.get('candlestick_pattern') or 'ناموجود'} · "
                 f"حجم نسبی {data.get('volume_ratio') if data.get('volume_ratio') is not None else 'ناموجود'} · "
-                f"سقف/کف ۲۰ کندل {data.get('recent_high_20', 0):.8g}/{data.get('recent_low_20', 0):.8g}"
+                f"سقف/کف ۲۰ کندل {fmt(data.get('recent_high_20'))}/{fmt(data.get('recent_low_20'))}"
             )
         deriv = report.get("derivatives") or {}
         lines += ["", "⚖️ <b>مشتقات و لیکوییدیشن</b>"]
@@ -353,17 +354,18 @@ class MarketIntelligence:
                   f"تعداد هولدرها: {holders.get('holder_count') if holders.get('holder_count') is not None else 'در منبع فعلی موجود نیست'}",
                   f"تمرکز ۱۰ حساب بزرگ: {holders.get('top10_account_concentration_pct') if holders.get('top10_account_concentration_pct') is not None else 'نامشخص'}"]
         whale = report.get("whale") or {}
-        lines += ["", "🐋 <b>رفتار نهنگ‌ها</b>", html.escape(whale.get("note", "داده موجود نیست"))]
+        lines += ["", "🐋 <b>ردیابی نهنگ‌ها · وضعیت: NOT VERIFIED</b>", html.escape(whale.get("note", "داده موجود نیست"))]
+        lines += ["", "👛 <b>نمونه حساب‌های بزرگ (نه تأیید نهنگ)</b>"]
         for wallet in holders.get("wallet_activity", [])[:5]:
-            lines.append("کیف پول نمونه: <code>" + html.escape(str(wallet.get("wallet"))) + "</code> · موجودی توکن: " +
-                html.escape(str(wallet.get("token_balance"))) )
+            lines.append("مالک نمونه: <code>" + html.escape(str(wallet.get("wallet"))) + "</code> · موجودی توکن: " +
+                html.escape(str(wallet.get("token_balance"))) + " · مالکیت ذی‌نفع/هویت مستقل تأیید نشده")
             for event in wallet.get("recent_events", [])[:3]:
                 direction = "ورود" if event.get("direction") == "INFLOW" else "خروج"
                 lines.append(f"  • {direction} {event.get('token_delta'):.8g} توکن · {event.get('interpretation')} · " +
                     "<a href='https://solscan.io/tx/" + html.escape(str(event.get("signature"))) + "'>تراکنش</a>")
         mood = report.get("market_psychology") or {}
         lines += ["", "🧠 <b>روان‌شناسی بازار</b>"]
-        lines.append(f"Fear & Greed: {mood.get('value', 'ناموجود')} · {mood.get('classification', mood.get('status'))}")
+        lines.append(f"شاخص کلی بازار Fear & Greed (نه احساسات اختصاصی این توکن): {mood.get('value', 'ناموجود')} · {mood.get('classification', mood.get('status'))}")
         news = report.get("related_news") or []
         lines += ["", "📰 <b>اخبار مرتبط با دارایی</b>"]
         if news:
