@@ -335,8 +335,9 @@ class MarketIntelligence:
                 account_deltas = {key: post_by_account.get(key, 0.0) - pre_by_account.get(key, 0.0) for key in set(pre_by_account) | set(post_by_account)}
                 target_account_index = next((index for index, address in enumerate(account_keys) if address == token_account), None)
                 target_account_delta = account_deltas.get((target_account_index, mint)) if target_account_index is not None else None
-                # Native SOL is not represented in pre/postTokenBalances. Include the
-                # owner's lamport delta, removing the network fee when it is fee payer.
+                # Native SOL balance changes are diagnostic only: they can include
+                # rent, tips, transfers and priority fees, so they are not accepted as
+                # standalone swap quote evidence. Wrapped SOL token deltas remain usable.
                 native_sol_delta = None
                 try:
                     owner_index = account_keys.index(owner)
@@ -346,8 +347,6 @@ class MarketIntelligence:
                     if owner_index == 0:
                         lamport_delta += float(meta.get("fee") or 0)
                     native_sol_delta = lamport_delta / 1_000_000_000
-                    if abs(native_sol_delta) >= 1e-9:
-                        quote_deltas["SOL"] = native_sol_delta
                 except (ValueError, IndexError, TypeError):
                     native_sol_delta = None
                 if abs(delta) < 1e-15 and (target_account_delta is None or abs(target_account_delta) < 1e-15):
@@ -358,8 +357,6 @@ class MarketIntelligence:
                         continue
                     if 0 <= index < len(account_keys):
                         quote_account_deltas[account_keys[index]] = (asset, value)
-                if native_sol_delta is not None and abs(native_sol_delta) >= 1e-9:
-                    quote_account_deltas[owner] = ("SOL", native_sol_delta)
                 instruction_groups = [message.get("instructions", []) or []]
                 instruction_groups.extend(
                     group.get("instructions", []) or []
@@ -401,7 +398,9 @@ class MarketIntelligence:
                     "token_delta": delta,
                     "sampled_account_token_delta": target_account_delta,
                     "direction": "INFLOW" if delta > 0 else "OUTFLOW" if delta < 0 else "NO_NET_OWNER_DELTA",
-                    "quote_asset_deltas": quote_deltas, "dex_programs_seen": dex_programs,
+                    "quote_asset_deltas": quote_deltas,
+                    "native_sol_net_delta_diagnostic": native_sol_delta,
+                    "dex_programs_seen": dex_programs,
                     "interpretation": interpretation, "swap_log_hint_unverified": swap_hint,
                     "slot": tx.get("slot"), "block_time": tx.get("blockTime"),
                 })
