@@ -181,6 +181,9 @@ class WhaleBehaviourAnalysisTests(unittest.TestCase):
             benchmarks={"BTC": {"change_24h_pct": -3}, "SOL": {"change_24h_pct": -6}},
         )
         self.assertEqual(flows["totals"]["quote_usd_known"], 100)
+        self.assertEqual(flows["totals"]["buy_quote_usd_known"], 100)
+        self.assertEqual(flows["totals"]["weighted_avg_buy_price_usd_estimated"], 1.0)
+        self.assertEqual(flows["wallets"][0]["recent_buy_candidates"][0]["historical_execution_price_usd_estimated"], 1.0)
         self.assertEqual(flows["wallets"][0]["motive_confidence"], "LOW_UNVERIFIED")
         self.assertIn("خرید در افت", flows["wallets"][0]["motive_hypothesis"])
         self.assertTrue(any("BTC" in item for item in flows["wallets"][0]["motive_evidence"]))
