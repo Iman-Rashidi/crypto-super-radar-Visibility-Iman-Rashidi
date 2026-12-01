@@ -7,7 +7,7 @@ on:
       - feature/blofin-demo-learning-memory
       - fix/ch01-analysis-independent-readiness
       - staging/challenge1-integration-2026-11-16
-      - independent-radar/2026-11-30
+      - independent-radar/telegram-digest-2026-12-01
       - feature/github-actions-demo-runner-2026-11-16
       - feature/unified-pattern-intelligence-v3
     paths-ignore:
@@ -41,16 +41,16 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: python -m pip install numpy pandas requests gradio==5.9.1
       - name: Compile legacy engines and test suite
-        if: github.ref_name != 'independent-radar/2026-11-30'
+        if: github.ref_name != 'independent-radar/telegram-digest-2026-12-01'
         run: python -m compileall -q crypto_super_radar independent_radar tests
       - name: Compile Independent Radar only
-        if: github.ref_name == 'independent-radar/2026-11-30'
+        if: github.ref_name == 'independent-radar/telegram-digest-2026-12-01'
         run: python -m compileall -q independent_radar tests/test_independent_radar.py tests/test_independent_radar_signal_validation.py
       - name: Rebuild legacy source archive
-        if: github.ref_name != 'independent-radar/2026-11-30'
+        if: github.ref_name != 'independent-radar/telegram-digest-2026-12-01'
         run: python scripts/rebuild_source_archive.py
       - name: Verify Render overlay build and HTTP startup
-        if: github.ref_name != 'independent-radar/2026-11-30'
+        if: github.ref_name != 'independent-radar/telegram-digest-2026-12-01'
         shell: bash
         run: |
           set -euo pipefail
@@ -81,7 +81,7 @@ jobs:
           curl --connect-timeout 2 -fsS 'http://127.0.0.1:18765/history?asset=cex%3ABTCUSDT' > /tmp/csr-render/history.json
           grep -q 'LOCAL_SQLITE' /tmp/csr-render/history.json
       - name: Repeat Challenge 1 architecture regression suite three times
-        if: github.ref_name != 'independent-radar/2026-11-30'
+        if: github.ref_name != 'independent-radar/telegram-digest-2026-12-01'
         shell: bash
         run: |
           set -euo pipefail
@@ -107,7 +107,7 @@ jobs:
             done
           done
       - name: Run Independent Radar isolated tests and app smoke
-        if: github.ref_name == 'independent-radar/2026-11-30'
+        if: github.ref_name == 'independent-radar/telegram-digest-2026-12-01'
         shell: bash
         run: |
           set -euo pipefail
@@ -121,7 +121,7 @@ jobs:
           print("Independent Radar Gradio app constructed successfully without starting live background scans.")
           PY
       - name: Verify extracted full source bundle
-        if: github.ref_name != 'independent-radar/2026-11-30'
+        if: github.ref_name != 'independent-radar/telegram-digest-2026-12-01'
         run: |
           mkdir -p /tmp/csr-bundle
           tar -xJf dist/crypto-super-radar-source.tar.xz -C /tmp/csr-bundle
@@ -135,7 +135,7 @@ jobs:
           python -m crypto_super_radar.order_flow_service --help
           python scripts/paper_trading_bot.py --help
       - name: Publish refreshed Render source archive
-        if: github.event_name == 'push' && github.ref_name != 'independent-radar/2026-11-30'
+        if: github.event_name == 'push' && github.ref_name != 'independent-radar/telegram-digest-2026-12-01'
         shell: bash
         run: |
           set -euo pipefail
@@ -159,14 +159,14 @@ jobs:
             exit 0
           fi
       - uses: actions/upload-artifact@v4
-        if: github.ref_name != 'independent-radar/2026-11-30'
+        if: github.ref_name != 'independent-radar/telegram-digest-2026-12-01'
         with:
           name: crypto-super-radar-source-bundle
           path: dist/crypto-super-radar-source.tar.xz
           if-no-files-found: error
 
   streamlit-smoke:
-    if: github.ref_name != 'independent-radar/2026-11-30'
+    if: github.ref_name != 'independent-radar/telegram-digest-2026-12-01'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

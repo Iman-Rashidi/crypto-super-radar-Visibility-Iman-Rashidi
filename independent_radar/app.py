@@ -42,8 +42,22 @@ def _deliver_cycle_digest(discovery, news_result):
     token=os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN","").strip()
     chat=os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID","").strip()
     if not token or not chat: return {"status":"NOT_CONFIGURED"}
-    pending=ENGINE.news.get_pending_digest_analysis(12)
-    result=send_cycle_digest(ENGINE.session,token,chat,pending,discovery.get("items",[]))
+    pending=[x for x in ENGINE.news.get_pending_digest_analysis(20)
+             if x.get("priority") in {"CRITICAL","HIGH","MEDIUM"}]
+    now=datetime.now(timezone.utc)
+    fresh_tokens=[]
+    for row in discovery.get("items",[]):
+        stamp=row.get("first_seen_at")
+        try:
+            dt=datetime.fromisoformat(str(stamp).replace("Z","+00:00"))
+            if dt.tzinfo is None: dt=dt.replace(tzinfo=timezone.utc)
+            if (now-dt.astimezone(timezone.utc)).total_seconds()<=900:
+                fresh_tokens.append(row)
+        except (TypeError,ValueError):
+            continue
+    # Avoid repeating the same dashboard snapshot every ten-minute polling cycle.
+    if not pending and not fresh_tokens: return {"status":"SKIPPED_NO_NEW_ITEMS"}
+    result=send_cycle_digest(ENGINE.session,token,chat,pending,fresh_tokens)
     if result.get("status")=="SENT":
         ENGINE.news.mark_digest_alerted([item.get("guid") for item in pending])
     return result
@@ -319,13 +333,7 @@ def do_market_intelligence(symbol,chain,address):
             if report["asset"] in assets:
                 related.append(item)
         report["related_news"]=related[:5]
-        result=INTELLIGENCE.send_telegram(report)
-        if result.get("status")=="SENT":
-            status=f"تحلیل چندعاملی انجام شد و تلگرام پیام را پذیرفت؛ شناسه پیام: {result.get('message_id') or 'نامشخص'}."
-        elif result.get("status")=="NOT_CONFIGURED":
-            status="تحلیل انجام شد، اما Secretهای مستقل تلگرام تنظیم نشده‌اند؛ پیام ارسال نشد."
-        else:
-            status="تحلیل انجام شد، اما ارسال تلگرام ناموفق بود: "+str(result.get("reason","UNKNOWN"))
+        status="تحلیل چندعاملی در داشبورد نمایش داده شد؛ خروجی تلگرام فقط در گزارش یکپارچه چرخه منتشر می‌شود."
         return status,dashboard_html(),INTELLIGENCE.format_persian(report)
     except Exception as exc:
         return "تحلیل چندعاملی ناموفق بود: "+type(exc).__name__,dashboard_html(),""
@@ -382,7 +390,7 @@ def render_independent_radar_tab():
             intel_symbol=gr.Textbox(label="نماد بازار",placeholder="BTC / ETH / SOL / XRP",scale=1)
             intel_chain=gr.Dropdown(choices=["solana","ethereum","base","bsc","arbitrum","polygon","optimism","avalanche"],value="solana",label="شبکه قرارداد",scale=1)
             intel_address=gr.Textbox(label="آدرس قرارداد (برای DEX)",placeholder="اختیاری برای BTC/ETH؛ لازم برای توکن DEX",scale=2)
-            intel_btn=gr.Button("تحلیل چندعاملی + ارسال تلگرام",variant="primary")
+            intel_btn=gr.Button("تحلیل چندعاملی · افزودن به گزارش یکپارچه",variant="primary")
         intel_report=gr.HTML("<div class='notice'>برای تحلیل یک نماد CEX یا آدرس قرارداد DEX از این بخش استفاده کن.</div>")
         with gr.Row(elem_id="ir-news-controls"):
             news_btn=gr.Button("📰 ساخت و ارسال گزارش یکپارچه",variant="secondary")

@@ -375,8 +375,8 @@ class IndependentRadarTests(unittest.TestCase):
             with self.assertRaises(StopLoop):
                 radar_app._background_scan_loop()
 
-        engine.scan_latest.assert_called_once_with(send_alerts=True)
-        engine.news.scan_and_notify.assert_called_once_with(send_alerts=True)
+        engine.scan_latest.assert_called_once_with(send_alerts=False)
+        engine.news.scan_and_notify.assert_called_once_with(send_alerts=False)
         engine.scan_latest.return_value = {"alerts": []}
 
     def test_no_render_database_or_exchange_dependencies(self):
@@ -416,52 +416,38 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn("TSLA",cashtag["affected_assets"])
         self.assertEqual(cashtag["direction"],"NEGATIVE")
 
-    def test_news_alert_is_persian_and_persists_event_deduplication(self):
-        from unittest.mock import patch
+    def test_news_scan_does_not_send_individual_telegram_messages(self):
         class ControlledNews(NewsRadar):
             def __init__(self,*args,**kwargs):
-                super().__init__(*args,**kwargs)
-                self.items=[]
+                super().__init__(*args,**kwargs); self.items=[]
             def fetch(self):
                 self.last_fetch_diagnostics={"errors":[],"google_news_queries_ok":10,
                     "google_news_queries_total":10,"fallback_feeds_ok":12,
                     "fallback_feeds_total":12,"freshness_window_hours":24}
                 return list(self.items)
-            def _translate(self,text):
-                return {"Spot Bitcoin ETF records strong inflows":"ورود سرمایه به صندوق قابل معامله بیت‌کوین",
-                    "Institutional demand increased":"تقاضای نهادی افزایش یافت"}.get(text,"ترجمه فارسی")
+            def _translate(self,text): return "ترجمه فارسی خبر"
             def _hunt_news_tokens(self,tickers):
                 self.last_token_hunt_diagnostics={"queries":0,"matched_pairs":0,"errors":[]}
                 return []
         class RecordingSession(FakeSession):
-            def __init__(self,payload):
-                super().__init__(payload)
-                self.messages=[]
+            def __init__(self,payload): super().__init__(payload); self.messages=[]
             def post(self,url,**kwargs):
                 self.messages.append(kwargs.get("json",{}).get("text",""))
                 return super().post(url,**kwargs)
         session=RecordingSession({"ok":True,"result":{"message_id":77}})
         news=ControlledNews(self.db,session=session)
-        common={"url":"https://www.coindesk.com/news/etf-flow",
-            "source":"CoinDesk","source_domain":"coindesk.com","source_tier":"TRUSTED_MEDIA",
-            "published_at":"Mon, 30 Nov 2026 10:00:00 GMT","category":"MARKET_NEWS",
-            "description":"Institutional demand increased","corroborating_sources":{"coindesk.com"}}
-        with patch.dict(os.environ,{"INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN":"test-token",
-            "INDEPENDENT_RADAR_TELEGRAM_CHAT_ID":"test-chat"}):
-            news.items=[dict(common,guid="event-one",title="Spot Bitcoin ETF records strong inflows")]
-            first=news.scan_and_notify(send_alerts=True)
-            self.assertEqual(first["sent"],1)
-            message=session.messages[-1]
-            self.assertIn("اولویت:",message)
-            self.assertIn("مثبت",message)
-            self.assertIn("تحلیل:",message)
-            self.assertNotIn("POSITIVE",message)
-            self.assertNotIn("HIGH",message)
-            second_title="Strong inflows records Bitcoin ETF Spot"
-            news.items=[dict(common,guid="event-two",title=second_title)]
-            second=news.scan_and_notify(send_alerts=True)
-        self.assertEqual(second["sent"],0)
-        self.assertEqual(len([call for call in session.calls if call[0]=="POST"]),1)
+        news.items=[{"guid":"event-one","title":"Spot Bitcoin ETF records strong inflows",
+            "url":"https://www.coindesk.com/news/etf-flow","source":"CoinDesk","source_domain":"coindesk.com",
+            "source_tier":"TRUSTED_MEDIA","published_at":"Mon, 30 Nov 2026 10:00:00 GMT",
+            "category":"MARKET_NEWS","description":"Institutional demand increased",
+            "corroborating_sources":{"coindesk.com"}}]
+        result=news.scan_and_notify(send_alerts=True)
+        self.assertEqual(result["sent"],0)
+        self.assertEqual(session.messages,[])
+        pending=news.get_pending_digest_analysis()
+        self.assertEqual(len(pending),1)
+        self.assertIn("bull_case_fa",pending[0])
+        self.assertIn("bear_case_fa",pending[0])
 
     def test_background_scan_reports_failures_instead_of_silencing_them(self):
         from pathlib import Path
@@ -498,7 +484,7 @@ class IndependentRadarTests(unittest.TestCase):
     def test_multi_factor_dashboard_has_on_demand_analysis_controls(self):
         from pathlib import Path
         source=(Path(__file__).resolve().parents[1]/"independent_radar"/"app.py").read_text(encoding="utf-8")
-        self.assertIn("تحلیل چندعاملی + ارسال تلگرام",source)
+        self.assertIn("تحلیل چندعاملی · افزودن به گزارش یکپارچه",source)
         self.assertIn("do_market_intelligence",source)
         self.assertIn("related_news",source)
 

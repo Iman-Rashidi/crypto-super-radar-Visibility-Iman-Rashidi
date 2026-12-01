@@ -86,6 +86,8 @@ class NewsRadar:
                 "event_key": "TEXT", "event_type": "TEXT", "priority": "TEXT",
                 "impact_score": "INTEGER", "confidence_score": "INTEGER", "direction": "TEXT",
                 "affected_assets_json": "TEXT", "analysis_fa": "TEXT", "market_reaction_json": "TEXT",
+                "bull_case_fa": "TEXT", "bear_case_fa": "TEXT", "market_reaction_fa": "TEXT",
+                "corroborating_sources_json": "TEXT", "source_quality": "INTEGER", "event_label_fa": "TEXT",
             }
             for name, kind in migrations.items():
                 if name not in columns:
@@ -414,7 +416,7 @@ class NewsRadar:
                      analysis["confidence_score"], analysis["direction"], json.dumps(analysis["affected_assets"]),
                      analysis["analysis_fa"], json.dumps(reactions)))
                 db.execute("""UPDATE news_items SET event_key=?,event_type=?,priority=?,impact_score=?,
-                    confidence_score=?,direction=?,affected_assets_json=?,analysis_fa=?,market_reaction_json=? WHERE guid=?""",
+                    confidence_score=?,direction=?,affected_assets_json=?,analysis_fa=?,market_reaction_json=?,\n                    bull_case_fa=?,bear_case_fa=?,market_reaction_fa=?,corroborating_sources_json=?,source_quality=?,event_label_fa=? WHERE guid=?""",
                     (event_key, analysis["event_type"], analysis["priority"], analysis["impact_score"],
                      analysis["confidence_score"], analysis["direction"], json.dumps(analysis["affected_assets"]),
                      analysis["analysis_fa"], json.dumps(reactions), item["guid"]))

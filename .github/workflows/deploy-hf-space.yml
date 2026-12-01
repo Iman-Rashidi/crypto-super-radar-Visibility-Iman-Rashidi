@@ -5,6 +5,7 @@ on:
     branches:
       - staging/challenge1-integration-2026-11-16
       - independent-radar/2026-11-30
+      - independent-radar/telegram-digest-2026-12-01
     paths:
       - app.py
       - hf-requirements.txt
@@ -13,6 +14,7 @@ on:
       - independent_radar/**
       - tests/test_hf_space_deployment.py
       - tests/test_independent_radar.py
+      - tests/test_independent_radar_telegram_digest.py
       - scripts/rebuild_source_archive.py
       - .github/workflows/deploy-hf-space.yml
   workflow_dispatch:
