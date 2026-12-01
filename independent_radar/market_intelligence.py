@@ -202,7 +202,7 @@ class MarketIntelligence:
         return result
 
     def _solana_wallet_activity(self, mint, accounts, sample_limit=5, tx_limit=3):
-        """Sample recent token-account activity for up to five largest accounts.
+        """Sample recent token-account activity for a bounded set of largest accounts.
         Balance changes are not labelled as buys/sells unless transaction evidence supports a swap.
         """
         wallets = []

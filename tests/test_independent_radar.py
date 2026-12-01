@@ -212,7 +212,7 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn("تست پیام تلگرام",source)
         self.assertIn("do_telegram_test",source)
         self.assertIn("ارسال نمونه هشدار فارسی",source)
-        self.assertIn("اسکن خبر و ارسال فارسی",source)
+        self.assertIn("ساخت و ارسال گزارش یکپارچه",source)
 
     def test_news_sample_sends_explicit_farsi_demo_message(self):
         session=FakeSession({"ok":True,"result":{"message_id":88}})
