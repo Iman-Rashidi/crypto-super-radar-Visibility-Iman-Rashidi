@@ -207,10 +207,15 @@ class TelegramNotifier:
             ).fetchone()
             if row is None:
                 raise TelegramNotificationError("Notification idempotency record could not be read back.")
+            if not inserted:
+                # A four-hour operational summary intentionally has one event key per
+                # UTC bucket while its live snapshot changes between worker cycles.
+                # Preserve the first delivery and skip later snapshots in that bucket.
+                if str(row[0]) != text and not key.startswith("challenge1-v2-summary:"):
+                    raise TelegramNotificationError("An idempotency key was reused with a different message.")
+                return {"status": "DUPLICATE_SKIPPED", "event_key": key}
             if str(row[0]) != text:
                 raise TelegramNotificationError("An idempotency key was reused with a different message.")
-            if not inserted:
-                return {"status": "DUPLICATE_SKIPPED", "event_key": key}
             # The unique-key insert is the atomic claim. Exactly one concurrent
             # worker can own the external send for this event key.
         finally:
