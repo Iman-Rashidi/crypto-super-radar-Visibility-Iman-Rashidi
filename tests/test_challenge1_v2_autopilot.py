@@ -63,8 +63,11 @@ class Challenge1V2AutopilotDryRunTests(unittest.TestCase):
         def analyzer(client,symbol):
             seen.append(symbol)
             return {"execution_profile":"CHALLENGE_1_V2","signal":"NO_TRADE","status":"NO_TRADE","reason":"unit"}
-        payload=run_cycle(object(),db,analyzer=analyzer)
+        # Explicit empty environment prevents any inherited CI secrets from initializing
+        # a real Telegram notifier or Turso connection during this offline unit test.
+        payload=run_cycle(object(),db,analyzer=analyzer,environ={})
         self.assertEqual(tuple(seen),SYMBOLS); self.assertEqual(payload["status"],"CYCLE_COMPLETED")
+        self.assertEqual(payload["telegram_report_status"],"NOT_CONFIGURED")
         self.assertFalse(payload["orders_submitted"]); self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {TABLE}").fetchone()[0],5)
         db.close()
     def test_csr_telegram_token_alias_initializes_notifier(self):
