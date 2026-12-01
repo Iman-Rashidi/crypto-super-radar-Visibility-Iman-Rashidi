@@ -726,4 +726,33 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn("ورود سرمایه به ETF بیت‌کوین",message)
         self.assertIn("Fear",message)
 
+
+    def test_solana_account_swap_is_not_dropped_when_owner_net_delta_is_zero(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo":
+                    return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress":
+                    return [{"signature":"OffsettingAtaSwapSignature"}]
+                if method == "getTransaction":
+                    return {"transaction":{"message":{"accountKeys":["TokenAccountA","TokenAccountB","USDCAccountA"],
+                        "instructions":[{"programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v",
+                            "accounts":["TokenAccountA","USDCAccountA"]}]}},
+                        "meta":{"preTokenBalances":[
+                            {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},
+                            {"accountIndex":1,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":25}},
+                            {"accountIndex":2,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}],
+                            "postTokenBalances":[
+                            {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}},
+                            {"accountIndex":1,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":0}},
+                            {"accountIndex":2,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":40}}]}}
+                raise AssertionError(method)
+        wallets=RPCIntelligence()._solana_wallet_activity("Mint123",[{"address":"TokenAccountA","uiAmount":125}])
+        self.assertEqual(len(wallets[0]["recent_events"]),1)
+        event=wallets[0]["recent_events"][0]
+        self.assertEqual(event["token_delta"],0)
+        self.assertEqual(event["sampled_account_token_delta"],25)
+        self.assertEqual(event["direction"],"NO_NET_OWNER_DELTA")
+        self.assertEqual(event["interpretation"],"BUY_CANDIDATE_UNVERIFIED")
+
 if __name__=="__main__": unittest.main()
