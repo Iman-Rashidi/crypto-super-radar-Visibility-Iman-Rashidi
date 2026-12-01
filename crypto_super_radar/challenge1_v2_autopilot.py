@@ -13,6 +13,7 @@ from typing import Any
 
 from .ai_second_opinion import GROQ_DEFAULT_MODEL, GROQ_FALLBACK_MODEL, GROQ_ALLOWED_MODELS
 from .position_manager import PositionManager, ActionType
+from .trader_personality_lab import evaluate_risk_taker_observation
 
 SYMBOLS = ("BTC-USDT", "ETH-USDT", "SOL-USDT", "XRP-USDT", "LINK-USDT")
 TABLE = "challenge1_v2_autopilot_cycles"
@@ -207,6 +208,8 @@ def _safe_record(record: Mapping[str, Any]) -> dict[str, Any]:
 def persist_result(connection: Any, *, cycle_id: str, symbol: str, result: Mapping[str, Any],
                    started_at: str, finished_at: str) -> None:
     safe = _safe_record(result)
+    observation = evaluate_risk_taker_observation(result, cycle_id=cycle_id, observed_at_utc=finished_at)
+    safe["personality_observation"] = observation
 
     def write_symbol_record():
         connection.execute("""CREATE TABLE IF NOT EXISTS challenge1_v2_autopilot_cycles (
@@ -214,6 +217,22 @@ def persist_result(connection: Any, *, cycle_id: str, symbol: str, result: Mappi
             finished_at_utc TEXT NOT NULL, environment TEXT NOT NULL, mode TEXT NOT NULL,
             status TEXT NOT NULL, signal TEXT, reason TEXT, orders_submitted INTEGER NOT NULL DEFAULT 0,
             payload_json TEXT NOT NULL, PRIMARY KEY (cycle_id, symbol))""")
+        connection.execute("""CREATE TABLE IF NOT EXISTS trader_personality_observations (
+            cycle_id TEXT NOT NULL, symbol TEXT NOT NULL, profile_id TEXT NOT NULL,
+            observed_at_utc TEXT NOT NULL, profile_decision TEXT NOT NULL,
+            missed_opportunity_candidate INTEGER NOT NULL DEFAULT 0,
+            payload_json TEXT NOT NULL,
+            PRIMARY KEY (cycle_id, symbol, profile_id))""")
+        connection.execute("""INSERT OR REPLACE INTO trader_personality_observations
+            (cycle_id,symbol,profile_id,observed_at_utc,profile_decision,
+             missed_opportunity_candidate,payload_json)
+            VALUES (?,?,?,?,?,?,?)""",
+            (cycle_id, str(observation.get("symbol") or symbol),
+             str(observation.get("profile_id") or "RISK_TAKER_V1"),
+             str(observation.get("observed_at_utc") or finished_at),
+             str(observation.get("profile_decision") or "UNKNOWN"),
+             int(bool(observation.get("missed_opportunity_candidate"))),
+             json.dumps(observation,ensure_ascii=False,sort_keys=True,default=str)))
         connection.execute("""INSERT OR REPLACE INTO challenge1_v2_autopilot_cycles
             (cycle_id,symbol,started_at_utc,finished_at_utc,environment,mode,status,signal,reason,orders_submitted,payload_json)
             VALUES (?,?,?,?, 'BLOFIN_DEMO',?,?,?,?,?,?)""",
