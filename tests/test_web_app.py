@@ -82,6 +82,28 @@ class WebAppHttpTests(unittest.TestCase):
             self.assertIn("new", jobs)
             self.assertNotIn("old-1", jobs)
 
+    def test_position_manager_lookup_caches_remain_bounded(self):
+        cache = {"entry_fees": {}, "contract_values": {}}
+        reader = MagicMock()
+        with patch.object(web_app, "BLOFIN_POSITION_MANAGER_CACHE", cache):
+            for index in range(205):
+                order_id = f"order-{index}"
+                reader.get_fills_history.return_value = [{
+                    "orderId": order_id, "fee": "0.001", "feeCurrency": "USDT"
+                }]
+                fee = web_app._blofin_demo_entry_fee_usdt(
+                    reader, {"exchange_order_id": order_id, "instrument_id": "BTC-USDT"}
+                )
+                self.assertEqual(fee, 0.001)
+            for index in range(105):
+                self.assertEqual(
+                    web_app._blofin_demo_contract_value(reader, f"TEST-{index}-USDT"),
+                    1.0,
+                )
+            self.assertLessEqual(len(cache["entry_fees"]), 200)
+            self.assertLessEqual(len(cache["contract_values"]), 100)
+            self.assertNotIn("order-0", cache["entry_fees"])
+
     def test_head_health_probe_succeeds_without_body(self):
         status, headers, payload = self.request("HEAD", "/")
         self.assertEqual(status, 200)
