@@ -20,25 +20,30 @@ _DIGEST_MIN_INTERVAL_SECONDS = 5 * 60 * 60
 _DIGEST_STATE_TABLE = "radar_telegram_digest_state"
 
 
+def _read_digest_last_sent_at(db_path=None):
+    path = str(db_path or ENGINE.db_path)
+    with sqlite3.connect(path, timeout=5) as connection:
+        connection.execute(
+            f"CREATE TABLE IF NOT EXISTS {_DIGEST_STATE_TABLE} "
+            "(state_key TEXT PRIMARY KEY, last_sent_at_utc TEXT NOT NULL)"
+        )
+        row = connection.execute(
+            f"SELECT last_sent_at_utc FROM {_DIGEST_STATE_TABLE} WHERE state_key='main'"
+        ).fetchone()
+    if not row:
+        return None
+    previous = datetime.fromisoformat(str(row[0]).replace("Z", "+00:00"))
+    return previous.replace(tzinfo=timezone.utc) if previous.tzinfo is None else previous.astimezone(timezone.utc)
+
+
 def _digest_is_due(now=None, db_path=None):
     """Persisted five-hour throttle; fail closed if the schedule state cannot be read."""
     current = now or datetime.now(timezone.utc)
-    path = str(db_path or ENGINE.db_path)
     try:
-        with sqlite3.connect(path, timeout=5) as connection:
-            connection.execute(
-                f"CREATE TABLE IF NOT EXISTS {_DIGEST_STATE_TABLE} "
-                "(state_key TEXT PRIMARY KEY, last_sent_at_utc TEXT NOT NULL)"
-            )
-            row = connection.execute(
-                f"SELECT last_sent_at_utc FROM {_DIGEST_STATE_TABLE} WHERE state_key='main'"
-            ).fetchone()
-        if not row:
+        previous = _read_digest_last_sent_at(db_path)
+        if previous is None:
             return True
-        previous = datetime.fromisoformat(str(row[0]).replace("Z", "+00:00"))
-        if previous.tzinfo is None:
-            previous = previous.replace(tzinfo=timezone.utc)
-        elapsed = (current.astimezone(timezone.utc) - previous.astimezone(timezone.utc)).total_seconds()
+        elapsed = (current.astimezone(timezone.utc) - previous).total_seconds()
         return elapsed >= _DIGEST_MIN_INTERVAL_SECONDS
     except Exception as exc:
         _LOGGER.warning("Telegram digest schedule state unavailable: %s", type(exc).__name__)
@@ -104,13 +109,20 @@ def _deliver_cycle_digest(discovery, news_result, force=False):
                 "source":"NEWS_TOKEN_HUNT"
             })
     now=datetime.now(timezone.utc)
+    try:
+        last_sent_at = _read_digest_last_sent_at()
+    except Exception:
+        last_sent_at = None
     fresh_tokens=[]
     for row in ENGINE.get_discoveries(limit=40):
         stamp=row.get("first_seen_at")
         try:
             dt=datetime.fromisoformat(str(stamp).replace("Z","+00:00"))
             if dt.tzinfo is None: dt=dt.replace(tzinfo=timezone.utc)
-            if 0 <= (now-dt.astimezone(timezone.utc)).total_seconds() <= 900:
+            dt=dt.astimezone(timezone.utc)
+            age=(now-dt).total_seconds()
+            is_new_since_digest = last_sent_at is None or dt > last_sent_at
+            if is_new_since_digest and 0 <= age <= (_DIGEST_MIN_INTERVAL_SECONDS + 900):
                 fresh_tokens.append(row)
         except (TypeError,ValueError):
             continue
