@@ -1,6 +1,6 @@
 """Hugging Face Gradio dashboard for the independent, research-only radar."""
 from __future__ import annotations
-import html, json, os, threading, time, logging
+import html, json, os, threading, time, logging, sqlite3
 from datetime import datetime, timezone
 import gradio as gr
 from independent_radar.engine import MARKET_IDS, RadarEngine
@@ -15,6 +15,51 @@ _SCANNER_STARTED=False
 _SCANNER_LOCK=threading.Lock()
 _LAST_SCAN_STATUS="هنوز اسکن خودکار ثبت نشده است."
 _LOGGER=logging.getLogger("independent_radar.background")
+
+_DIGEST_MIN_INTERVAL_SECONDS = 5 * 60 * 60
+_DIGEST_STATE_TABLE = "radar_telegram_digest_state"
+
+
+def _digest_is_due(now=None, db_path=None):
+    """Persisted five-hour throttle; fail closed if the schedule state cannot be read."""
+    current = now or datetime.now(timezone.utc)
+    path = str(db_path or ENGINE.db_path)
+    try:
+        with sqlite3.connect(path, timeout=5) as connection:
+            connection.execute(
+                f"CREATE TABLE IF NOT EXISTS {_DIGEST_STATE_TABLE} "
+                "(state_key TEXT PRIMARY KEY, last_sent_at_utc TEXT NOT NULL)"
+            )
+            row = connection.execute(
+                f"SELECT last_sent_at_utc FROM {_DIGEST_STATE_TABLE} WHERE state_key='main'"
+            ).fetchone()
+        if not row:
+            return True
+        previous = datetime.fromisoformat(str(row[0]).replace("Z", "+00:00"))
+        if previous.tzinfo is None:
+            previous = previous.replace(tzinfo=timezone.utc)
+        elapsed = (current.astimezone(timezone.utc) - previous.astimezone(timezone.utc)).total_seconds()
+        return elapsed >= _DIGEST_MIN_INTERVAL_SECONDS
+    except Exception as exc:
+        _LOGGER.warning("Telegram digest schedule state unavailable: %s", type(exc).__name__)
+        return False
+
+
+def _mark_digest_sent(now=None, db_path=None):
+    current = now or datetime.now(timezone.utc)
+    path = str(db_path or ENGINE.db_path)
+    with sqlite3.connect(path, timeout=5) as connection:
+        connection.execute(
+            f"CREATE TABLE IF NOT EXISTS {_DIGEST_STATE_TABLE} "
+            "(state_key TEXT PRIMARY KEY, last_sent_at_utc TEXT NOT NULL)"
+        )
+        connection.execute(
+            f"INSERT INTO {_DIGEST_STATE_TABLE}(state_key,last_sent_at_utc) VALUES('main',?) "
+            "ON CONFLICT(state_key) DO UPDATE SET last_sent_at_utc=excluded.last_sent_at_utc",
+            (current.astimezone(timezone.utc).isoformat(),),
+        )
+        connection.commit()
+
 
 def capture_validation_snapshots(rows):
     """Record discovery prices and refresh assets with still-open validation horizons."""
@@ -38,7 +83,7 @@ def capture_validation_snapshots(rows):
     return SIGNAL_VALIDATOR.record_discoveries(batch)
 
 
-def _deliver_cycle_digest(discovery, news_result):
+def _deliver_cycle_digest(discovery, news_result, force=False):
     token=os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN","").strip()
     chat=os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID","").strip()
     if not token or not chat: return {"status":"NOT_CONFIGURED"}
@@ -76,6 +121,7 @@ def _deliver_cycle_digest(discovery, news_result):
     fresh_tokens=sorted(merged.values(),key=lambda x:int(x.get("score") or 0),reverse=True)
     # Avoid repeating the same dashboard snapshot every ten-minute polling cycle.
     if not pending and not fresh_tokens: return {"status":"SKIPPED_NO_NEW_ITEMS"}
+    if not force and not _digest_is_due(now): return {"status":"THROTTLED_5H"}
     fresh_tokens=fresh_tokens[:4]
     wallet_report=None
     solana_candidate=next((row for row in fresh_tokens if row.get("chain_id")=="solana" and row.get("token_address")),None)
@@ -87,6 +133,7 @@ def _deliver_cycle_digest(discovery, news_result):
     pending=pending[:4]
     result=send_cycle_digest(ENGINE.session,token,chat,pending,fresh_tokens,wallet_report)
     if result.get("status")=="SENT":
+        _mark_digest_sent(now)
         ENGINE.news.mark_digest_alerted([item.get("guid") for item in pending])
     return result
 
@@ -98,7 +145,7 @@ def _background_scan_loop():
                 discovery=ENGINE.scan_latest(send_alerts=False)
                 capture_validation_snapshots(discovery.get("items",[]))
                 news=ENGINE.news.scan_and_notify(send_alerts=False)
-                digest=_deliver_cycle_digest(discovery,news)
+                digest=_deliver_cycle_digest(discovery,news,force=True)
                 _LAST_SCAN_STATUS=("چرخه اسکن · کشف: {} · خبر: {} · تحلیل: {} · تلگرام: {}"
                     .format(discovery.get("found",0),news.get("found",0),len(news.get("analyzed",[])),digest.get("status","UNKNOWN")))
         except Exception as exc:
@@ -351,7 +398,7 @@ def do_news_scan():
         discovery=ENGINE.scan_latest(send_alerts=False)
         capture_validation_snapshots(discovery.get("items",[]))
         result=ENGINE.news.scan_and_notify(send_alerts=False)
-        digest=_deliver_cycle_digest(discovery,result)
+        digest=_deliver_cycle_digest(discovery,result,force=True)
         sources=result.get("sources") or {}
         status=("چرخه یکپارچه: {} خبر · {} تحلیل · {} اولویت بالا/بحرانی · {} متوسط · {} توکن · تلگرام {} · Google News {}/{} · RSS {}/{}"
           ).format(result.get("found",0),len(result.get("analyzed",[])),result.get("high_priority",0),result.get("medium_priority",0),
