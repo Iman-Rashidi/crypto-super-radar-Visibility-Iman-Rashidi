@@ -3,6 +3,8 @@ name: Deploy read-only dashboard to Hugging Face Space
 on:
   push:
     branches:
+      - independent-radar/2026-11-30
+      - independent-radar/telegram-digest-2026-12-01
     paths:
       - app.py
       - hf-requirements.txt
@@ -10,7 +12,6 @@ on:
       - crypto_super_radar/**
       - tests/test_hf_space_deployment.py
       - scripts/rebuild_source_archive.py
-      - .github/workflows/deploy-hf-space.yml
   workflow_dispatch:
 
 permissions:
