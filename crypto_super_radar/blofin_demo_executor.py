@@ -119,6 +119,7 @@ def _easy_demo_entry_enabled() -> bool:
     return (
         str(os.getenv("CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE", "")).strip().lower() == "true"
         and str(os.getenv("BLOFIN_DEMO_TRADING_ENABLED", "")).strip().lower() == "true"
+        and str(os.getenv("BLOFIN_LIVE_ENABLED", "")).strip().lower() != "true"
     )
 
 
