@@ -31,7 +31,7 @@ TOKEN_PROGRAMS = {
 BURN_ADDRESSES = {"1nc1nerator11111111111111111111111111111111"}
 WHALE_MIN_SUPPLY_SHARE_PCT = float(os.getenv("WALLET_FINDER_WHALE_MIN_SHARE_PCT", "0.50"))
 MAX_ACTIVITY_TOKEN_ACCOUNTS = 10
-RPC_TIMEOUT_SECONDS = 60
+RPC_TIMEOUT_SECONDS = 10
 
 
 def rpc_endpoints():
@@ -40,8 +40,6 @@ def rpc_endpoints():
         configured,
         "https://api.mainnet-beta.solana.com",
         "https://solana-rpc.publicnode.com",
-        "https://public-solana-mainnet.rpcnode.dev",
-        "https://solana.leorpc.com/?api_key=FREE",
     ]
     return list(dict.fromkeys(item for item in candidates if item))
 
@@ -180,22 +178,28 @@ def fallback_largest_accounts(mint):
     )
     accounts = []
     failures = 0
-    for item in (largest or {}).get("value", [])[:20]:
-        address = item.get("address")
-        if not address:
-            continue
+    largest_rows = (largest or {}).get("value", [])[:20]
+    addresses = [item.get("address") for item in largest_rows if item.get("address")]
+    # Resolve sampled token accounts in one bounded RPC request instead of
+    # issuing up to 20 sequential getAccountInfo calls.
+    if addresses:
         try:
-            info, _ = rpc_call(
-                "getAccountInfo", [address, {"encoding": "jsonParsed", "commitment": "confirmed"}]
+            batch, _ = rpc_call(
+                "getMultipleAccounts",
+                [addresses, {"encoding": "jsonParsed", "commitment": "confirmed"}],
             )
-            parsed = ((((info or {}).get("value") or {}).get("data") or {}).get("parsed") or {})
-            detail = parsed.get("info") or {}
-            owner = detail.get("owner")
-            balance = token_amount(detail)
-            if owner and balance is not None:
-                accounts.append({"address": address, "owner": owner, "uiAmount": balance})
+            values = (batch or {}).get("value") or []
+            for address, account_info in zip(addresses, values):
+                parsed = ((((account_info or {}).get("data") or {}).get("parsed") or {}))
+                detail = parsed.get("info") or {}
+                owner = detail.get("owner")
+                balance = token_amount(detail)
+                if owner and balance is not None and balance > 0:
+                    accounts.append({"address": address, "owner": owner, "uiAmount": balance})
+                else:
+                    failures += 1
         except Exception:
-            failures += 1
+            failures = len(addresses)
     return accounts, {
         "coverage": "PARTIAL_TOP20_TOKEN_ACCOUNTS_ONLY",
         "holder_scan_rpc": endpoint,
@@ -236,6 +240,11 @@ def scan_target(target, intelligence):
         activity = []
 
     for whale in whales:
+        whale["explorer_url"] = "https://explorer.solana.com/address/" + whale["wallet"]
+        whale["token_account_explorer_urls"] = [
+            "https://explorer.solana.com/address/" + address
+            for address in whale["token_accounts"]
+        ]
         whale["recent_activity"] = "NOT_SAMPLED"
         whale["recent_events"] = []
     activity_by_owner = {row.get("wallet"): row for row in (activity or [])}
@@ -249,6 +258,7 @@ def scan_target(target, intelligence):
 
     return {
         **target,
+        "mint_explorer_url": "https://explorer.solana.com/address/" + target["token_address"],
         "started_at": started,
         "completed_at": datetime.now(timezone.utc).isoformat(),
         "status": "AVAILABLE" if coverage["coverage"] == "FULL_PROGRAM_ACCOUNT_SCAN" else "PARTIAL",
@@ -273,6 +283,7 @@ def scan_target(target, intelligence):
             "A whale candidate is based on aggregate share of token supply, not verified human ownership.",
             "Pool, exchange, custody, vesting and program-controlled wallets require separate labeling and are not automatically excluded.",
             "Recent activity is sampled separately and is not complete transaction history.",
+            "Cross-run accumulation/distribution history is not persisted by this workflow yet.",
             "Buy/sell candidates remain unverified unless independently corroborated.",
         ],
     }
@@ -325,6 +336,7 @@ def main() -> int:
             "Full discovery depends on the selected RPC allowing getProgramAccounts for the mint's token program.",
             "If full enumeration is blocked, the report falls back to at most 20 largest token accounts and is explicitly partial.",
             "A wallet candidate is not proof of beneficial ownership, whale intent, or buy/sell activity.",
+            "This workflow currently produces per-run snapshots; it does not yet compare balances across runs.",
             "No private keys are accessed, no transaction is signed, no funds are moved, and no Telegram message is sent.",
         ],
     }
