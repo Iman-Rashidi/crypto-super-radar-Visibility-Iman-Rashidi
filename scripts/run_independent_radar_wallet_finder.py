@@ -289,6 +289,13 @@ def scan_target(target, intelligence):
     }
 
 
+def overall_exit_code(results) -> int:
+    """Fail the workflow if any requested token could not be scanned."""
+    if not results:
+        return 2
+    return 0 if all(row.get("status") in {"AVAILABLE", "PARTIAL"} for row in results) else 2
+
+
 def main() -> int:
     intelligence = MarketIntelligence()
     intelligence._rpc = lambda method, params: rpc_call(method, params)[0]
@@ -343,7 +350,7 @@ def main() -> int:
     output_path = Path(os.getenv("WALLET_FINDER_OUTPUT", "wallet-finder-report.json"))
     output_path.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(output["summary"], ensure_ascii=False), flush=True)
-    return 0 if output["summary"]["targets_full_discovery"] or output["summary"]["targets_partial_discovery"] else 2
+    return overall_exit_code(results)
 
 
 if __name__ == "__main__":
