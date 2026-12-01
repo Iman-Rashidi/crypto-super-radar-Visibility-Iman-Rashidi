@@ -246,17 +246,19 @@ class MarketIntelligence:
             token_account = account.get("address")
             if not token_account:
                 continue
-            try:
-                info = self._rpc("getAccountInfo", [token_account, {"encoding": "jsonParsed", "commitment": "confirmed"}])
-                parsed = (((info or {}).get("value") or {}).get("data") or {}).get("parsed") or {}
-                owner = ((parsed.get("info") or {}).get("owner"))
-                if not owner:
+            owner = account.get("owner")
+            if not owner:
+                try:
+                    info = self._rpc("getAccountInfo", [token_account, {"encoding": "jsonParsed", "commitment": "confirmed"}])
+                    parsed = (((info or {}).get("value") or {}).get("data") or {}).get("parsed") or {}
+                    owner = ((parsed.get("info") or {}).get("owner"))
+                    if not owner:
+                        audit["account_info_failures"] += 1
+                        continue
+                except Exception:
                     audit["account_info_failures"] += 1
                     continue
-                audit["owner_resolved_accounts"] += 1
-            except Exception:
-                audit["account_info_failures"] += 1
-                continue
+            audit["owner_resolved_accounts"] += 1
             entry = owners.setdefault(owner, {
                 "wallet": owner, "token_accounts": [], "token_balance": 0.0,
                 "recent_events": [], "_transaction_cache": {},
