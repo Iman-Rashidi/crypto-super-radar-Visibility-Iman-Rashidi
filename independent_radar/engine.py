@@ -60,7 +60,10 @@ def score_pair(pair):
         "turnover_quality": 0,
         "volume_acceleration": 10 if volume_acceleration is not None and volume_acceleration >= 2 else 0,
         "transaction_count_bias": 0,
+        "data_completeness": 0,
     }
+    primary_evidence=(liquidity,volume24,volume1h,change1h,change24,age)
+    components["data_completeness"]=round(15*sum(value is not None for value in primary_evidence)/len(primary_evidence))
     turnover_ratio=(volume24/liquidity if volume24 is not None and liquidity is not None and liquidity>0 else None)
     if turnover_ratio is not None and 0.15 <= turnover_ratio <= 5:
         components["turnover_quality"]=5
@@ -379,6 +382,7 @@ class RadarEngine:
             "phase":phase,"age":age_text,"invalidation":invalidation_text,
             "category":category,"strengths":strengths,"risks":risks,
             "evidence_coverage_pct":evidence_coverage,"score_components":components,
+            "risk_flags":metrics.get("risk_flags",[]),
             "snapshot_at":snapshot or "ناموجود","freshness":freshness,
             "volume_liquidity_ratio":ratio_text,"pool_depth":pool_depth_text,
             "growth":growth,"wallet":wallet,"swap":swap,"dex":dex,
@@ -415,6 +419,7 @@ class RadarEngine:
             f"سطح ابطال: {e(r['invalidation'])}\n"
             f"امتیاز غربال پژوهشی: {r['score']}/100 · پوشش داده: {r['evidence_coverage_pct']:.1f}% · وضعیت: {e(r['status_fa'])}\n"
             f"اجزای امتیاز: {e(json.dumps(r['score_components'],ensure_ascii=False))}\n"
+            f"پرچم‌های داده/ریسک: {e(', '.join(r['risk_flags']) or 'هیچ پرچمی ثبت نشد')}\n"
             f"تذکر: این امتیاز رتبه‌بندی غربال است، نه احتمال موفقیت؛ UNKNOWN امتیاز مثبت نمی‌گیرد.\n\n"
             f"🧠 <b>روایت و احساسات بازار (داده مستقل موجود نیست)</b>\n"
             f"روایت اجتماعی مستقلاً راستی‌آزمایی نشده است؛ نسبت معاملات به‌تنهایی احساسات بازار یا فعالیت نهنگ‌ها را ثابت نمی‌کند.\n"
@@ -437,6 +442,7 @@ class RadarEngine:
         return (f"<article class='token-report' dir='rtl'><h3>{e(r['title'])}</h3>"
             f"<p><b>🟠 {e(r['status_fa'])}</b> · امتیاز غربال {r['score']}/100 · پوشش داده {r['evidence_coverage_pct']:.1f}%</p>"
             f"<p class='muted'>اجزای امتیاز: {e(json.dumps(r['score_components'],ensure_ascii=False))} · امتیاز، احتمال موفقیت نیست.</p>"
+            f"<p class='muted'>پرچم‌های ریسک/داده: {e(', '.join(r['risk_flags']) or 'هیچ پرچمی ثبت نشد')}</p>"
             f"<h4>🧾 بخش ۱ | شناسنامه و اعداد کلیدی</h4>"
             f"<p>شبکه: {e(r['chain'])} · قیمت: {e(r['price'])}<br>مقدار تقریبی با ۱۰۰ دلار: {e(r['buy_amount'])}<br>"
             f"نقدینگی: {e(r['liquidity'])} · حجم ۲۴ساعته: {e(r['volume24'])}<br>"
