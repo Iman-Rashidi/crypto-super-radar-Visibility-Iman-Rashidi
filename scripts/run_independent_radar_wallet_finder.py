@@ -35,8 +35,8 @@ TOKEN_PROGRAMS = {
 }
 BURN_ADDRESSES = {"1nc1nerator11111111111111111111111111111111"}
 WHALE_MIN_SUPPLY_SHARE_PCT = float(os.getenv("WALLET_FINDER_WHALE_MIN_SHARE_PCT", "0.50"))
-MAX_ACTIVITY_TOKEN_ACCOUNTS = 80
-MAX_SIGNATURES_PER_TOKEN_ACCOUNT = 5  # bounded recent-history sample per whale ATA
+MAX_ACTIVITY_TOKEN_ACCOUNTS = 40
+MAX_SIGNATURES_PER_TOKEN_ACCOUNT = 3  # bounded recent-history sample per whale ATA
 RPC_TIMEOUT_SECONDS = 10
 
 
@@ -246,11 +246,23 @@ def scan_target(target, intelligence):
     # The signature window remains bounded and the report declares this limitation.
     whale_owners = {row["wallet"] for row in whales}
     whale_accounts = [row for row in ordered_accounts if row.get("owner") in whale_owners]
+    # Bound activity sampling to at most two highest-balance ATAs per owner,
+    # preserving owner coverage while avoiding unbounded RPC fan-out.
+    sampled_accounts = []
+    sampled_per_owner = {}
+    for account in whale_accounts:
+        owner = account.get("owner")
+        if sampled_per_owner.get(owner, 0) >= 2:
+            continue
+        sampled_accounts.append(account)
+        sampled_per_owner[owner] = sampled_per_owner.get(owner, 0) + 1
+        if len(sampled_accounts) >= MAX_ACTIVITY_TOKEN_ACCOUNTS:
+            break
     activity = []
     if whale_accounts:
         try:
             activity = intelligence._solana_wallet_activity(
-                target["token_address"], whale_accounts,
+                target["token_address"], sampled_accounts,
                 signature_limit=MAX_SIGNATURES_PER_TOKEN_ACCOUNT,
                 max_accounts=MAX_ACTIVITY_TOKEN_ACCOUNTS,
             )
@@ -292,9 +304,10 @@ def scan_target(target, intelligence):
         "activity_sampling": {
             "scope": "WHALE_OWNED_TOKEN_ACCOUNTS_RECENT_SIGNATURE_SAMPLE",
             "accounts_available": len(whale_accounts),
-            "accounts_sampled": min(len(whale_accounts), MAX_ACTIVITY_TOKEN_ACCOUNTS),
+            "accounts_sampled": len(sampled_accounts),
+            "max_two_token_accounts_per_owner": True,
             "signature_limit_per_account": MAX_SIGNATURES_PER_TOKEN_ACCOUNT,
-            "whale_owners_not_sampled": max(0, len(whales) - len(activity or [])),
+            "whale_owners_not_sampled": max(0, len(whales) - len({row.get("wallet") for row in (activity or [])})),
             "owner_activity_records": len(activity or []),
             "audit": getattr(intelligence, "_last_wallet_activity_audit", {}),
         },
