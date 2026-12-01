@@ -15,7 +15,8 @@ import sys
 # Make the repository package importable when this file is executed by path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from independent_radar.market_intelligence import MarketIntelligence
+import requests
+from independent_radar.market_intelligence import MarketIntelligence, SOLANA_RPC
 
 TARGETS = [
     {
@@ -37,6 +38,24 @@ TARGETS = [
 ]
 
 def main() -> int:
+    try:
+        probe = requests.post(
+            SOLANA_RPC,
+            json={"jsonrpc": "2.0", "id": 1, "method": "getHealth", "params": []},
+            timeout=12,
+        )
+        print(json.dumps({
+            "rpc_preflight_http_status": probe.status_code,
+            "rpc_preflight_body": probe.text[:240],
+            "rpc_endpoint": SOLANA_RPC,
+        }, ensure_ascii=False), flush=True)
+    except Exception as exc:
+        print(json.dumps({
+            "rpc_preflight_error": type(exc).__name__,
+            "rpc_preflight_detail": str(exc)[:240],
+            "rpc_endpoint": SOLANA_RPC,
+        }, ensure_ascii=False), flush=True)
+
     intelligence = MarketIntelligence()
     results = []
     for index, target in enumerate(TARGETS):
