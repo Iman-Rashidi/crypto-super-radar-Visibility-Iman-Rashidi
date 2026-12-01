@@ -38,12 +38,12 @@ class GitHubActionsSchedulerBoundaryTests(unittest.TestCase):
                 offenders.append(path.name)
         self.assertEqual(offenders, [])
 
-    def test_hourly_dispatcher_is_the_single_automatic_challenge1_v2_scheduler(self):
-        path = ROOT / ".github" / "workflows" / "trigger-v2-staging-autopilot.yml"
+    def test_one_shot_worker_executes_exactly_one_cycle_without_starting_http_server(self):
+        path = ROOT / "crypto_super_radar" / "demo_autopilot_once.py"
         content = path.read_text(encoding="utf-8")
-        self.assertIn("cron: '15 * * * *'", content)
-        self.assertIn("challenge1-v2-demo-autopilot.yml/dispatches", content)
-        self.assertIn("staging/challenge1-integration-2026-11-16", content)
+        self.assertIn("_blofin_demo_autopilot_worker(max_cycles=1)", content)
+        self.assertIn("from . import web_app", content)
+        self.assertNotIn("ThreadingHTTPServer(", content)
 
 
 if __name__ == "__main__":
