@@ -75,13 +75,13 @@ def score_pair(pair):
     )
     strong=(liquidity is not None and volume24 is not None and volume1h is not None
         and liquidity >= 50000 and volume1h >= 15000 and volume_acceleration is not None
-        and volume_acceleration >= 2.5 and buy_ratio is not None and buy_ratio >= .62
+        and volume_acceleration >= 2.5
         and change1h is not None and 2 <= change1h <= 20
         and (change24 is None or change24 <= 80) and age is not None and age >= 1)
     early=(liquidity is not None and volume24 is not None and volume1h is not None
         and liquidity >= 20000 and volume24 >= 15000 and volume1h >= 5000
         and volume_acceleration is not None and volume_acceleration >= 2
-        and buy_ratio is not None and buy_ratio >= .58 and change1h is not None
+        and change1h is not None
         and 1 <= change1h <= 25 and (change24 is None or -10 <= change24 <= 80)
         and age is not None and age >= .5)
     if dump: status="POSSIBLE_DUMP"
