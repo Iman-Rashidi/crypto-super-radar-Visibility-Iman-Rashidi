@@ -14682,11 +14682,12 @@ def _start_notion_sync_worker() -> None:
 
 
 def main():
-    """Prevent accidental restart of the retired Render web runtime."""
-    raise RuntimeError(
-        "Legacy Render web runtime is retired. Use the Hugging Face read-only dashboard "
-        "and the GitHub Actions Challenge 1 V2 Demo worker."
-    )
+    """Run the Render dashboard HTTP server only; trading workers remain external."""
+    port = int(os.getenv("PORT", "10000"))
+    host = os.getenv("HOST", "0.0.0.0")
+    server = ThreadingHTTPServer((host, port), Handler)
+    print(f"CRYPTO SUPER RADAR read-only web dashboard listening on {host}:{port}", flush=True)
+    server.serve_forever()
 
 
 if __name__ == "__main__":
