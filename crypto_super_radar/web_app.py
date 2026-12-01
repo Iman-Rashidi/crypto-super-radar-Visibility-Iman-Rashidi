@@ -72,6 +72,9 @@ BLOFIN_EXECUTION_GUARD = threading.Lock()
 # Serializes the final Demo order-write with emergency stop requests.
 BLOFIN_ORDER_SUBMISSION_LOCK = threading.Lock()
 BLOFIN_EXECUTION_JOBS: dict[str, dict] = {}
+# Bounded process-local snapshots; durable execution history is stored separately.
+BLOFIN_EXECUTION_JOBS_MAX = 100
+BLOFIN_AI_OBSERVER_SLOT = threading.BoundedSemaphore(1)
 BLOFIN_AUTOPILOT_LOCK = threading.Lock()
 BLOFIN_AUTOPILOT_START_LOCK = threading.Lock()
 BLOFIN_AUTOPILOT_THREAD = None
@@ -2895,6 +2898,20 @@ def _set_blofin_execution_job(job_id: str, status: str, **values) -> None:
             current["events"] = events[-100:]
         current["updated_at_utc"] = now
         BLOFIN_EXECUTION_JOBS[job_id] = current
+
+        # Keep recent in-memory job snapshots bounded on small Render instances.
+        # Never evict active work; durable events remain available in Turso.
+        if len(BLOFIN_EXECUTION_JOBS) > BLOFIN_EXECUTION_JOBS_MAX:
+            terminal = [
+                (key, str(item.get("updated_at_utc") or ""))
+                for key, item in BLOFIN_EXECUTION_JOBS.items()
+                if key != job_id
+                and str(item.get("status") or "").lower() not in {"queued", "running"}
+            ]
+            terminal.sort(key=lambda pair: pair[1])
+            excess = len(BLOFIN_EXECUTION_JOBS) - BLOFIN_EXECUTION_JOBS_MAX
+            for old_job_id, _ in terminal[:excess]:
+                BLOFIN_EXECUTION_JOBS.pop(old_job_id, None)
 
 
 def _blofin_demo_live_monitor_snapshot(inst_id: str = "BTC-USDT") -> dict:
@@ -9684,18 +9701,34 @@ def _start_challenge1_observer_job(
     with BLOFIN_AI_OBSERVER_START_LOCK:
         if job_id in BLOFIN_AI_OBSERVER_STARTED:
             return
+        # The post-decision AI audit is optional and may be memory intensive.
+        # Run at most one; skip it while busy without affecting trade execution.
+        if not BLOFIN_AI_OBSERVER_SLOT.acquire(blocking=False):
+            return
         BLOFIN_AI_OBSERVER_STARTED.add(job_id)
         if len(BLOFIN_AI_OBSERVER_STARTED) > 2000:
             # Bounded process-local deduplication; durable event IDs provide final idempotency.
             BLOFIN_AI_OBSERVER_STARTED.clear()
             BLOFIN_AI_OBSERVER_STARTED.add(job_id)
+
+    def _run_with_slot() -> None:
+        try:
+            _run_challenge1_observer_job(job_id, instrument_id, challenge_record, snapshot)
+        finally:
+            BLOFIN_AI_OBSERVER_SLOT.release()
+
     worker = threading.Thread(
-        target=_run_challenge1_observer_job,
-        args=(job_id, instrument_id, copy.deepcopy(challenge_record), snapshot),
+        target=_run_with_slot,
         daemon=True,
         name=f"challenge1-observer-{job_id[:24]}",
     )
-    worker.start()
+    try:
+        worker.start()
+    except Exception:
+        with BLOFIN_AI_OBSERVER_START_LOCK:
+            BLOFIN_AI_OBSERVER_STARTED.discard(job_id)
+        BLOFIN_AI_OBSERVER_SLOT.release()
+        raise
 
 
 def _queue_blofin_position_manager_heartbeats(
