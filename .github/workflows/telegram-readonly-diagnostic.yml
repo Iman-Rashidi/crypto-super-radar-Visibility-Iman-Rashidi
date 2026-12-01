@@ -1,0 +1,128 @@
+name: Telegram read-only diagnostics
+
+on:
+  push:
+    branches:
+      - staging/challenge1-integration-2026-11-16
+    paths:
+      - .github/workflows/telegram-readonly-diagnostic.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: telegram-readonly-diagnostic
+  cancel-in-progress: false
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.CSR_TELEGRAM_BOT_TOKEN }}
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+    steps:
+      - name: Checkout Staging
+        uses: actions/checkout@v4
+        with:
+          ref: staging/challenge1-integration-2026-11-16
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install read-only diagnostic dependencies
+        run: python -m pip install --disable-pip-version-check requests turso_serverless
+      - name: Check Telegram API and read notification outbox
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import requests
+
+          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+          if not token:
+              print(json.dumps({"telegram_auth": "BLOCKED", "reason": "BOT_TOKEN_NOT_CONFIGURED"}))
+              raise SystemExit(2)
+
+          def call(method, payload=None):
+              try:
+                  response = requests.post(
+                      f"https://api.telegram.org/bot{token}/{method}",
+                      json=payload or {},
+                      timeout=(4, 8),
+                  )
+                  try:
+                      body = response.json()
+                  except Exception:
+                      body = {}
+                  return {
+                      "http_status": response.status_code,
+                      "ok": body.get("ok") is True,
+                      "error_code": body.get("error_code"),
+                      "description": str(body.get("description") or "")[:180],
+                      "result": body.get("result") if body.get("ok") is True else None,
+                  }
+              except Exception as exc:
+                  return {"ok": False, "error_type": type(exc).__name__}
+
+          me = call("getMe")
+          chat = call("getChat", {"chat_id": 1196927671})
+          me_result = me.get("result") if isinstance(me.get("result"), dict) else {}
+          chat_result = chat.get("result") if isinstance(chat.get("result"), dict) else {}
+          telegram = {
+              "getMe_ok": me.get("ok", False),
+              "bot_is_bot": me_result.get("is_bot"),
+              "getChat_ok": chat.get("ok", False),
+              "recipient_match": (
+                  str(chat_result.get("id")) == "1196927671"
+                  and str(chat_result.get("type") or "").lower() == "private"
+                  and str(chat_result.get("username") or "").lower() == "germany004"
+              ),
+              "chat_type": chat_result.get("type"),
+              "getMe_error": {k: me[k] for k in ("http_status", "error_code", "description", "error_type") if me.get(k) is not None},
+              "getChat_error": {k: chat[k] for k in ("http_status", "error_code", "description", "error_type") if chat.get(k) is not None},
+          }
+          print("TELEGRAM_DIAGNOSTIC=" + json.dumps(telegram, ensure_ascii=False, sort_keys=True))
+
+          try:
+              from crypto_super_radar.database import connect_database, storage_backend
+              if storage_backend() != "TURSO_CLOUD_SQLITE":
+                  raise RuntimeError("TURSO_BACKEND_NOT_ACTIVE")
+              db = connect_database()
+              try:
+                  rows = db.execute(
+                      "SELECT status, error_type, COUNT(*) AS count "
+                      "FROM telegram_notification_outbox "
+                      "GROUP BY status, error_type ORDER BY status, error_type"
+                  ).fetchall()
+                  recent = db.execute(
+                      "SELECT status, error_type, created_at, completed_at "
+                      "FROM telegram_notification_outbox "
+                      "ORDER BY created_at DESC LIMIT 10"
+                  ).fetchall()
+                  def value(row, key, index):
+                      try:
+                          return row[key]
+                      except Exception:
+                          return row[index]
+                  summary = [
+                      {"status": value(row, "status", 0), "error_type": value(row, "error_type", 1),
+                       "count": value(row, "count", 2)}
+                      for row in rows
+                  ]
+                  recent_rows = [
+                      {"status": value(row, "status", 0), "error_type": value(row, "error_type", 1),
+                       "created_at": value(row, "created_at", 2), "completed_at": value(row, "completed_at", 3)}
+                      for row in recent
+                  ]
+                  print("TURSO_OUTBOX=" + json.dumps({"status": "READ_OK", "summary": summary, "recent": recent_rows},
+                                                    ensure_ascii=False, default=str, sort_keys=True))
+              finally:
+                  db.close()
+          except Exception as exc:
+              print("TURSO_OUTBOX=" + json.dumps({"status": "READ_FAILED", "error_type": type(exc).__name__,
+                                                   "safe_detail": str(exc)[:160]}, ensure_ascii=False))
+              raise SystemExit(3)
+          PY
