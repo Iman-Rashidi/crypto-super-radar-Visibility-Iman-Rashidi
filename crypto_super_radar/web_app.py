@@ -5248,7 +5248,12 @@ def _blofin_demo_entry_fee_usdt(reader: Any, order: dict[str, Any]) -> float | N
             return None
         total_fee += fee
     with BLOFIN_POSITION_MANAGER_CACHE_LOCK:
-        BLOFIN_POSITION_MANAGER_CACHE["entry_fees"][order_id] = total_fee
+        fee_cache = BLOFIN_POSITION_MANAGER_CACHE["entry_fees"]
+        fee_cache[order_id] = total_fee
+        # Order IDs are unbounded over a long-running process; retain a bounded
+        # recent window while keeping the newest fee lookups available.
+        while len(fee_cache) > 200:
+            fee_cache.pop(next(iter(fee_cache)), None)
     return total_fee
 
 
@@ -5266,7 +5271,10 @@ def _blofin_demo_contract_value(reader: Any, instrument_id: str) -> float | None
     if not math.isfinite(value) or value <= 0:
         return None
     with BLOFIN_POSITION_MANAGER_CACHE_LOCK:
-        BLOFIN_POSITION_MANAGER_CACHE["contract_values"][instrument_id] = value
+        contract_cache = BLOFIN_POSITION_MANAGER_CACHE["contract_values"]
+        contract_cache[instrument_id] = value
+        while len(contract_cache) > 100:
+            contract_cache.pop(next(iter(contract_cache)), None)
     return value
 
 
