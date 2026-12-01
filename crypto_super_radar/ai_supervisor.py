@@ -163,7 +163,7 @@ def _groq_json_review(system_prompt: str, user_payload: dict[str, Any], *, http_
             "response_validated": False, "model_verified": False}
 
 
-def _run_groq_entry_review(analysis: Any, asset: Any, *, review_role: str = "SOLE ALPHA ENTRY SUPERVISOR") -> dict[str, Any]:
+def _run_groq_entry_review(analysis: Any, asset: Any, *, review_role: str = "SOLE ALPHA ENTRY SUPERVISOR", signal_id: str | None = None) -> dict[str, Any]:
     """Require a live, model-verified Groq approval for the exact signal."""
     del review_role
     raw_signal = getattr(analysis, "signal", "UNKNOWN")
@@ -172,7 +172,7 @@ def _run_groq_entry_review(analysis: Any, asset: Any, *, review_role: str = "SOL
     metrics = metrics if isinstance(metrics, dict) else {}
     evidence = metrics.get("challenge1_v2_evidence") if isinstance(metrics.get("challenge1_v2_evidence"), dict) else {}
     wave = evidence.get("elliott_wave") if isinstance(evidence.get("elliott_wave"), dict) else {}
-    signal_id = str(metrics.get("signal_id") or evidence.get("signal_id") or "")
+    signal_id = str(signal_id or metrics.get("signal_id") or evidence.get("signal_id") or "")
     phase, direction = _ai._normalize_v2_phase(wave.get("phase")), _ai._normalize_v2_direction(wave.get("pattern"))
     if side not in {"LONG", "SHORT"}:
         return {"status": "SKIPPED", "request_attempted": False, "response_source": "NONE",
@@ -597,8 +597,13 @@ def run_challenge1_v2_supervisor_reviews(
         }
 
     try:
-        reviewer = second_reviewer or _run_groq_entry_review
-        groq = reviewer(analysis, asset, review_role=_groq_historical_review_role(asset))
+        review_role = _groq_historical_review_role(asset)
+        if second_reviewer is None:
+            groq = _run_groq_entry_review(
+                analysis, asset, review_role=review_role, signal_id=reviewed_signal_id,
+            )
+        else:
+            groq = second_reviewer(analysis, asset, review_role=review_role)
         if not isinstance(groq, dict):
             groq = {"status": "INVALID_RESPONSE"}
     except Exception as exc:
