@@ -92,7 +92,8 @@ class SignalValidationJournalTests(unittest.TestCase):
         self.assertAlmostEqual(one_hour["gross_return_pct"], 10.0, places=6)
 
     def test_additive_migration_preserves_legacy_tables(self):
-        with sqlite3.connect(self.db_path) as db:
+        legacy_path = os.path.join(self.temp.name, "legacy.sqlite")
+        with sqlite3.connect(legacy_path) as db:
             db.execute("""CREATE TABLE ir_signal_validation_signals (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, chain_id TEXT NOT NULL,
                 token_address TEXT NOT NULL, token_symbol TEXT, token_name TEXT,
@@ -111,8 +112,8 @@ class SignalValidationJournalTests(unittest.TestCase):
                  entry_price,issued_at,source)
                 VALUES('solana','MintAddress123','BULLISH_RESEARCH',1,'EARLY_SIGNAL',
                        0.1,'2026-12-01T10:00:00+00:00','OLD_SOURCE')""")
-        SignalValidator(self.db_path)
-        with sqlite3.connect(self.db_path) as db:
+        SignalValidator(legacy_path)
+        with sqlite3.connect(legacy_path) as db:
             signal_columns = {row[1] for row in db.execute(
                 "PRAGMA table_info(ir_signal_validation_signals)"
             )}
