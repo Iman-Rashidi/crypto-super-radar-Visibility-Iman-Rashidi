@@ -118,11 +118,11 @@ class WhaleBehaviourAnalysisTests(unittest.TestCase):
 
     def test_previous_snapshot_comparison_reports_balance_change_not_trade_intent(self):
         current = {"snapshot_at": "2026-12-01T00:30:00Z", "targets": [{
-            "symbol": "DER", "token_address": "MINT",
+            "symbol": "DER", "token_address": "MINT", "coverage": "FULL_PROGRAM_ACCOUNT_SCAN",
             "top_wallets": [{"wallet": "WALLET_A", "token_balance": 120, "supply_share_pct": 12}],
         }]}
         previous = {"snapshot_at": "2026-12-01T00:00:00Z", "targets": [{
-            "symbol": "DER", "token_address": "MINT",
+            "symbol": "DER", "token_address": "MINT", "coverage": "FULL_PROGRAM_ACCOUNT_SCAN",
             "top_wallets": [{"wallet": "WALLET_A", "token_balance": 100, "supply_share_pct": 10}],
         }]}
         result = compare_snapshots(current, previous)
