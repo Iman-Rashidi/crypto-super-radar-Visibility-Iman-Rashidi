@@ -31,6 +31,23 @@ class BoundedStateDictTests(unittest.TestCase):
         self.assertEqual(len(cache), 2)
         self.assertEqual(list(cache), ["b", "c"])
 
+    def test_bulk_update_cannot_bypass_cap(self):
+        cache = _BoundedStateDict(2)
+        cache.update({"a": 1, "b": 2, "c": 3})
+
+        self.assertEqual(len(cache), 2)
+        self.assertEqual(list(cache), ["b", "c"])
+
+    def test_setdefault_and_inplace_union_preserve_cap(self):
+        cache = _BoundedStateDict(2)
+        cache.setdefault("a", 1)
+        cache.setdefault("b", 2)
+        cache.setdefault("c", 3)
+        cache |= {"d": 4}
+
+        self.assertEqual(len(cache), 2)
+        self.assertEqual(list(cache), ["c", "d"])
+
 
 if __name__ == "__main__":
     unittest.main()
