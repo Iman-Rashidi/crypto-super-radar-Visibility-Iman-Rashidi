@@ -305,8 +305,6 @@ class MarketIntelligence:
                 all_mints = set(pre_by_mint) | set(post_by_mint)
                 deltas = {asset: post_by_mint.get(asset, 0.0) - pre_by_mint.get(asset, 0.0) for asset in all_mints}
                 delta = deltas.get(mint, 0.0)
-                if abs(delta) < 1e-15:
-                    continue
                 quote_deltas = {SOLANA_STABLE_MINTS[asset]: value for asset, value in deltas.items() if asset in SOLANA_STABLE_MINTS and abs(value) >= 1e-12}
                 message = (tx.get("transaction") or {}).get("message") or {}
                 program_ids = set()
@@ -325,6 +323,8 @@ class MarketIntelligence:
                 account_deltas = {key: post_by_account.get(key, 0.0) - pre_by_account.get(key, 0.0) for key in set(pre_by_account) | set(post_by_account)}
                 target_account_index = next((index for index, address in enumerate(account_keys) if address == token_account), None)
                 target_account_delta = account_deltas.get((target_account_index, mint)) if target_account_index is not None else None
+                if abs(delta) < 1e-15 and (target_account_delta is None or abs(target_account_delta) < 1e-15):
+                    continue
                 quote_account_deltas = {}
                 for (index, asset), value in account_deltas.items():
                     if asset not in SOLANA_STABLE_MINTS or abs(value) < 1e-12:
@@ -364,12 +364,13 @@ class MarketIntelligence:
                 swap_candidate = bool(dex_instruction_match and target_account_delta is not None and abs(target_account_delta) >= 1e-15)
                 if dex_instruction_match:
                     dex_programs = sorted(matched_dex_programs)
-                interpretation = ("BUY_CANDIDATE_UNVERIFIED" if swap_candidate and delta > 0 else "SELL_CANDIDATE_UNVERIFIED" if swap_candidate and delta < 0 else "TRANSFER_OR_OTHER")
+                interpretation = ("BUY_CANDIDATE_UNVERIFIED" if swap_candidate and target_account_delta > 0 else "SELL_CANDIDATE_UNVERIFIED" if swap_candidate and target_account_delta < 0 else "TRANSFER_OR_OTHER")
                 logs = meta.get("logMessages") or []
                 swap_hint = any("Instruction: Swap" in str(line) for line in logs)
                 entry["recent_events"].append({
                     "signature": sig, "token_delta": delta,
-                    "direction": "INFLOW" if delta > 0 else "OUTFLOW",
+                    "sampled_account_token_delta": target_account_delta,
+                    "direction": "INFLOW" if delta > 0 else "OUTFLOW" if delta < 0 else "NO_NET_OWNER_DELTA",
                     "quote_asset_deltas": quote_deltas, "dex_programs_seen": dex_programs,
                     "interpretation": interpretation, "swap_log_hint_unverified": swap_hint,
                     "slot": tx.get("slot"), "block_time": tx.get("blockTime"),
