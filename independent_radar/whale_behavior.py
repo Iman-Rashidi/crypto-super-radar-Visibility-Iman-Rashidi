@@ -219,6 +219,27 @@ def analyze_wallet_flows(target, market, sol_price_usd=None):
                 transfers_out.append(normalized)
                 totals["transfer_out_events"] += 1
         balance = _number(whale.get("token_balance"))
+        buy_count, sell_count = len(buys), len(sells)
+        price_change = _number((market or {}).get("price_change_24h_pct"))
+        if buy_count and not sell_count:
+            behaviour = "BUY_PRESSURE_CANDIDATE"
+            motive = ("احتمال انباشت یا خرید در افت" if price_change is not None and price_change < 0
+                      else "احتمال موقعیت‌گیری روی مومنتوم" if price_change is not None and price_change > 0
+                      else "احتمال انباشت؛ جهت بازار هم‌زمان تأیید نشده")
+        elif sell_count and not buy_count:
+            behaviour = "SELL_PRESSURE_CANDIDATE"
+            motive = ("احتمال کاهش ریسک یا خروج دفاعی" if price_change is not None and price_change < 0
+                      else "احتمال برداشت سود یا کاهش ریسک" if price_change is not None and price_change > 0
+                      else "احتمال توزیع یا جابه‌جایی؛ انگیزه نامشخص")
+        elif buy_count and sell_count:
+            behaviour = "TWO_WAY_FLOW_OR_ROTATION"
+            motive = "احتمال چرخش موجودی، معاملات چندمرحله‌ای یا مدیریت نقدینگی؛ جهت خالص و توالی زمانی باید بررسی شود"
+        elif transfers_in or transfers_out:
+            behaviour = "TRANSFER_ONLY_NO_TRADE_PROOF"
+            motive = "انتقال دارایی مشاهده شده؛ خرید، فروش یا انگیزه معاملاتی از این شواهد قابل استنتاج نیست"
+        else:
+            behaviour = "NO_RECENT_ACTIVITY_EVIDENCE"
+            motive = "نمونه تراکنش کافی وجود ندارد؛ درباره قصد کیف‌پول نتیجه‌گیری نمی‌شود"
         wallets.append({
             "wallet": whale.get("wallet"), "token_balance": balance,
             "supply_share_pct": _number(whale.get("supply_share_pct")),
@@ -226,6 +247,9 @@ def analyze_wallet_flows(target, market, sol_price_usd=None):
             "token_accounts": whale.get("token_accounts") or [],
             "recent_buy_candidates": buys, "recent_sell_candidates": sells,
             "transfer_in_events": transfers_in, "transfer_out_events": transfers_out,
+            "behaviour_candidate": behaviour,
+            "motive_hypothesis": motive,
+            "motive_confidence": "LOW_UNVERIFIED",
             "event_coverage": "PARTIAL_RECENT_SIGNATURE_SAMPLE",
         })
     totals["net_candidate_token_flow"] = totals["buy_candidate_token"] - totals["sell_candidate_token"]
@@ -246,6 +270,7 @@ def analyze_wallet_flows(target, market, sol_price_usd=None):
         "classification": state, "confidence": confidence,
         "wallets_analyzed": len(wallets), "totals": totals, "wallets": wallets,
         "critical_note": "ورود/خروج توکن به‌تنهایی خرید/فروش نیست. فقط رویدادهای دارای تغییر مخالف دارایی مظنه و تطبیق دستور DEX نامزد خرید/فروش‌اند و همچنان تأییدنشده باقی می‌مانند.",
+        "wallet_motive_note": "انگیزه‌های احتمالی صرفاً فرضیه کم‌اطمینان بر پایه جهت جریان و وضعیت بازارند؛ قصد واقعی، بهای تمام‌شده و ارتباط بین کیف‌پول‌ها از این داده‌ها معلوم نیست.",
     }
 
 
@@ -297,6 +322,26 @@ def build_decision(target, market, flows, technical, sentiment, news):
     liquidity_to_fdv = liquidity / fdv if liquidity is not None and fdv and fdv > 0 else None
     buy_sell_ratio = buys / sells if buys is not None and sells and sells > 0 else None
     risk_flags = []
+    mint_authority = target.get("mint_authority")
+    freeze_authority = target.get("freeze_authority")
+    extensions = target.get("mint_extensions") or []
+    extension_names = [
+        str(x.get("extension") or x.get("type") or x.get("name") or "")
+        for x in extensions if isinstance(x, dict)
+    ]
+    contract_risk = {
+        "mint_authority_active": bool(mint_authority),
+        "freeze_authority_active": bool(freeze_authority),
+        "extensions": extension_names,
+        "assessment": "HIGHER_CONTROL_RISK" if mint_authority or freeze_authority or extension_names else "NO_OBVIOUS_AUTHORITY_FLAG",
+        "note": "این ارزیابی فقط فیلدهای قابل‌خواندن Mint را بررسی می‌کند؛ ممیزی کامل قرارداد/برنامه و اختیارات مدیر نیست.",
+    }
+    if mint_authority:
+        risk_flags.append("اختیار ضرب توکن هنوز فعال است")
+    if freeze_authority:
+        risk_flags.append("اختیار Freeze حساب‌ها هنوز فعال است")
+    if any("permanent" in x.lower() or "transferfee" in x.lower() or "transfer_fee" in x.lower() for x in extension_names):
+        risk_flags.append("افزونه Token-2022 با اثر بالقوه بر کنترل/کارمزد انتقال وجود دارد")
     if target.get("status") != "AVAILABLE":
         risk_flags.append("کشف هولدر کامل نیست")
     if price is None:
@@ -328,6 +373,9 @@ def build_decision(target, market, flows, technical, sentiment, news):
         signal, score = "WAIT_FOR_CONFIRMATION", 45
     return {
         "signal": signal, "score_0_100": score,
+        "confidence": "LOW" if flow == "NO_VERIFIED_SWAP_EVIDENCE" or price is None else "LOW_TO_MEDIUM",
+        "model": "RULE_BASED_EVIDENCE_HEURISTIC_V1_NOT_BACKTESTED",
+        "contract_risk": contract_risk,
         "technical_bullish_timeframes": bullish_tf,
         "technical_bearish_timeframes": bearish_tf,
         "top1_concentration_pct": top1, "top10_concentration_pct": top10,
@@ -401,7 +449,17 @@ def build_persian_report(target, market, flows, technical, sentiment, news, deci
         f"سیگنال: {decision.get('signal')} · امتیاز: {decision.get('score_0_100') if decision.get('score_0_100') is not None else 'غیرقابل محاسبه'} از ۱۰۰",
         f"اقدام: {decision.get('recommended_action')}",
         "",
-        "۷) مقایسه با اجرای قبلی",
+        "۷) فرضیه انگیزه کیف‌پول‌ها",
+    ]
+    for wallet in flows.get("wallets", [])[:8]:
+        lines.append(
+            f"مالک {wallet.get('wallet')} · موجودی {fmt(wallet.get('token_balance'), 4)} · سهم {fmt(wallet.get('supply_share_pct'), 3)}٪ · ارزش فعلی برآوردی ${fmt(wallet.get('current_value_usd_estimated'), 2)}"
+        )
+        lines.append(f"رفتار: {wallet.get('behaviour_candidate')} · فرضیه انگیزه: {wallet.get('motive_hypothesis')} · اطمینان: {wallet.get('motive_confidence')}")
+        lines.append(f"تعداد نامزد خرید/فروش: {len(wallet.get('recent_buy_candidates', []))}/{len(wallet.get('recent_sell_candidates', []))} · انتقال ورودی/خروجی: {len(wallet.get('transfer_in_events', []))}/{len(wallet.get('transfer_out_events', []))}")
+    lines += [
+        "",
+        "۸) مقایسه با اجرای قبلی",
         f"وضعیت تاریخچه: {(history or {}).get('status', 'در دسترس نیست')} · تعداد کیف‌پول‌های قابل مقایسه: {(history or {}).get('compared_wallets', 0)}",
         "تغییر موجودی بین دو Snapshot به‌تنهایی خرید یا فروش را ثابت نمی‌کند.",
         "",
