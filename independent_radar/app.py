@@ -174,7 +174,7 @@ def start_background_scanner():
 CSS="""
 @import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap');
 :root{color-scheme:light}
-body,.gradio-container{background:#f8fafc!important;color:#0f172a!important;font-family:Vazirmatn,Tahoma,Arial,sans-serif!important}
+body,.gradio-container{background:#ffffff!important;color:#0f172a!important;font-family:Vazirmatn,Tahoma,Arial,sans-serif!important}
 .gradio-container{max-width:1480px!important;margin:auto!important}footer{display:none!important}
 .gradio-container *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}
 #ir-shell{direction:rtl;text-align:right;color:#0f172a}
@@ -212,9 +212,9 @@ body,.gradio-container{background:#f8fafc!important;color:#0f172a!important;font
 
 /* Professional crypto terminal palette */
 #ir-shell{background:#07111f;color:#e5edf7;padding:18px;border:1px solid #1e344d;border-radius:22px}
-#ir-shell .hero{background:radial-gradient(circle at 85% 20%,rgba(20,184,166,.18),transparent 30%),linear-gradient(115deg,#081526,#10243c 65%,#0b1d30);border-color:#25435e;box-shadow:0 18px 48px rgba(0,0,0,.32)}
-#ir-shell .radar-mark{background:#0b1b2c;border:1px solid #1f5360}
-#ir-shell h1{letter-spacing:1.2px;color:#f8fafc}#ir-shell .subtitle{color:#9db6cc}
+#ir-shell .hero{background:#eff6ff;border-color:#cbd5e1;box-shadow:0 8px 24px rgba(15,23,42,.06)}
+#ir-shell .radar-mark{background:#dbeafe;border:1px solid #bfdbfe}
+#ir-shell h1{letter-spacing:1.2px;color:#0f172a}#ir-shell .subtitle{color:#334155}
 #ir-shell .pill{background:#073b3a;color:#5eead4;border:1px solid #0f766e}
 #ir-shell .section-title{color:#e2edf7;border-right-color:#2dd4bf}
 #ir-shell .card,#ir-shell .market,#ir-shell .table-wrap{background:#0d1b2b;border-color:#20374f;box-shadow:0 8px 24px rgba(0,0,0,.18)}
@@ -250,7 +250,7 @@ body,.gradio-container{background:#f8fafc!important;color:#0f172a!important;font
 }
 #ir-shell .table-wrap th{background-color:#f1f5f9 !important}
 #ir-shell .token-report a{text-decoration:underline !important}
-#ir-shell{background:#f8fafc!important;color:#0f172a!important;border:1px solid #e2e8f0!important}
+#ir-shell{background:#ffffff!important;color:#0f172a!important;border:1px solid #e2e8f0!important}
 
 """
 
