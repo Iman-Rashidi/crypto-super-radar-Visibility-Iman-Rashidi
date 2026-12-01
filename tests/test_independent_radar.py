@@ -171,12 +171,47 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertEqual(len(wallets[0]["recent_events"]),1)
         self.assertEqual(wallets[0]["net_sampled_token_delta"],25)
         self.assertEqual(wallets[0]["inflow_events"],1)
-        self.assertEqual(wallets[0]["recent_events"][0]["interpretation"],"SWAP_LOG_HINT_UNVERIFIED")
+        self.assertEqual(wallets[0]["recent_events"][0]["interpretation"],"TRANSFER_OR_OTHER")
+        self.assertEqual(wallets[0]["recent_events"][0]["quote_asset_deltas"],{})
+        self.assertTrue(wallets[0]["recent_events"][0]["swap_log_hint_unverified"])
         self.assertEqual(wallets[0]["recent_events"][0]["block_time"],1796100000)
         self.assertEqual(intel._last_wallet_activity_audit["accounts_requested"],2)
         self.assertEqual(intel._last_wallet_activity_audit["owner_resolved_accounts"],2)
         self.assertEqual(intel._last_wallet_activity_audit["transactions_examined"],1)
 
+    def test_solana_swap_candidate_requires_dex_program_and_opposing_stablecoin_delta(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo":
+                    return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress":
+                    return [{"signature":"SwapSignature123"}]
+                if method == "getTransaction":
+                    return {"slot":12346,"blockTime":1796100100,"transaction":{"message":{"instructions":[{"programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v"}]}},"meta":{
+                        "preTokenBalances":[
+                            {"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},
+                            {"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}
+                        ],
+                        "postTokenBalances":[
+                            {"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}},
+                            {"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":40}}
+                        ],"logMessages":[]}}
+                raise AssertionError(method)
+        wallets=RPCIntelligence()._solana_wallet_activity("Mint123",[{"address":"TokenAccountA","uiAmount":125}])
+        event=wallets[0]["recent_events"][0]
+        self.assertEqual(event["interpretation"],"BUY_CANDIDATE_UNVERIFIED")
+        self.assertEqual(event["quote_asset_deltas"],{"USDC":-10})
+        self.assertEqual(event["dex_programs_seen"],["RAYDIUM_AMM_V4"])
+
+    def test_solana_transfer_with_stablecoin_delta_without_known_dex_program_is_not_swap_candidate(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo": return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress": return [{"signature":"TransferSignature123"}]
+                if method == "getTransaction": return {"meta":{"preTokenBalances":[{"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},{"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}],"postTokenBalances":[{"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}},{"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":40}}]},"transaction":{"message":{"instructions":[]}}}
+                raise AssertionError(method)
+        wallets=RPCIntelligence()._solana_wallet_activity("Mint123",[{"address":"TokenAccountA","uiAmount":125}])
+        self.assertEqual(wallets[0]["recent_events"][0]["interpretation"],"TRANSFER_OR_OTHER")
     def test_whale_report_shows_sample_counts_but_keeps_not_verified_status(self):
         report={
             "asset":"TEST","chain":"solana","snapshot_at":"2026-12-01T04:00:00+00:00",
