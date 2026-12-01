@@ -32,6 +32,8 @@ def _age_hours(created_ms, now=None):
     if value is None or value <= 0: return None
     now=now or datetime.now(timezone.utc)
     created=datetime.fromtimestamp(value/1000,tz=timezone.utc)
+    if created > now.timestamp() * 0 + now.replace(tzinfo=timezone.utc).timestamp() + 60:
+        return None
     return max(0.0,(now-created).total_seconds()/3600)
 
 def score_pair(pair):
@@ -352,7 +354,7 @@ class RadarEngine:
         risks.extend(["امکان فروش، Honeypot و مالیات فروش: NOT VERIFIED؛ هیچ تست فروش واقعی/شبیه‌سازی مستقل ثبت نشده است.",
                       "امنیت قرارداد ممیزی نشده؛ UNKNOWN به معنی سالم یا امن نیست.",
                       "جریان نهنگ‌ها: NOT VERIFIED؛ آدرس کیف‌پول، ارزش دلاری و جهت جریان تأییدشده در این گزارش وجود ندارد."])
-        if fdv and price:
+        if fdv is not None and fdv > 0 and price is not None and price > 0:
             growth=f"FDV گزارش‌شده {usd(fdv)} است؛ سناریوهای صرفاً حسابی ۲x و ۵x به‌ترتیب قیمت تقریبی ${price*2:.10g} و ${price*5:.10g} هستند؛ پیش‌بینی یا احتمال تحقق نیست."
         else:
             growth="FDV/ارزش بازار معتبر در Snapshot موجود نیست؛ سناریوی ۲x تا ۵x محاسبه نمی‌شود و عددی حدس زده نخواهد شد."
@@ -362,9 +364,14 @@ class RadarEngine:
             try:
                 snapshot_dt=datetime.fromisoformat(str(snapshot).replace("Z","+00:00"))
                 if snapshot_dt.tzinfo is None: snapshot_dt=snapshot_dt.replace(tzinfo=timezone.utc)
-                age_minutes=max(0.0,(datetime.now(timezone.utc)-snapshot_dt.astimezone(timezone.utc)).total_seconds()/60)
-                freshness=("تازه (کمتر از ۱۵ دقیقه)" if age_minutes<15 else
-                    "با تأخیر (۱۵ تا ۶۰ دقیقه)" if age_minutes<60 else "قدیمی (بیش از ۶۰ دقیقه)")
+                now_utc=datetime.now(timezone.utc)
+                snapshot_utc=snapshot_dt.astimezone(timezone.utc)
+                if snapshot_utc > now_utc + __import__("datetime").timedelta(seconds=60):
+                    freshness="زمان Snapshot در آینده است؛ تازگی داده قابل تأیید نیست."
+                else:
+                    age_minutes=max(0.0,(now_utc-snapshot_utc).total_seconds()/60)
+                    freshness=("تازه (کمتر از ۱۵ دقیقه)" if age_minutes<15 else
+                        "با تأخیر (۱۵ تا ۶۰ دقیقه)" if age_minutes<60 else "قدیمی (بیش از ۶۰ دقیقه)")
             except (TypeError,ValueError):
                 freshness="زمان Snapshot نامعتبر است."
         dex=str(row.get("pair_url") or raw.get("url") or "")
