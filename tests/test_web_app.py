@@ -85,6 +85,7 @@ class WebAppHttpTests(unittest.TestCase):
     def test_position_manager_lookup_caches_remain_bounded(self):
         cache = {"entry_fees": {}, "contract_values": {}}
         reader = MagicMock()
+        reader.get_tradable_instrument.return_value = {"contractValue": "1"}
         with patch.object(web_app, "BLOFIN_POSITION_MANAGER_CACHE", cache):
             for index in range(205):
                 order_id = f"order-{index}"
