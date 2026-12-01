@@ -457,8 +457,19 @@ class MarketIntelligence:
                 html.escape(str(wallet.get("token_balance"))) + " · مالکیت ذی‌نفع/هویت مستقل تأیید نشده")
             for event in wallet.get("recent_events", [])[:3]:
                 direction = "ورود" if event.get("direction") == "INFLOW" else "خروج"
-                lines.append(f"  • {direction} {event.get('token_delta'):.8g} توکن · {event.get('interpretation')} · " +
-                    "<a href='https://solscan.io/tx/" + html.escape(str(event.get("signature"))) + "'>تراکنش</a>")
+                quote_deltas = event.get("quote_asset_deltas") or {}
+                quote_text = "، ".join(f"{asset}: {amount:+.8g}" for asset, amount in quote_deltas.items()) or "تغییر استیبل‌کوین ثبت نشده"
+                programs = ", ".join(event.get("dex_programs_seen") or []) or "برنامه DEX شناسایی نشد"
+                block_time = event.get("block_time")
+                try:
+                    event_time = datetime.fromtimestamp(float(block_time), timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if block_time is not None else "زمان ناموجود"
+                except (TypeError, ValueError, OverflowError, OSError):
+                    event_time = "زمان نامعتبر"
+                lines.append(
+                    f"  • {direction} {event.get('token_delta'):.8g} توکن · {event.get('interpretation')} · "
+                    f"مظنه: {html.escape(quote_text)} · DEX: {html.escape(programs)} · {html.escape(event_time)} · "
+                    "<a href='https://solscan.io/tx/" + html.escape(str(event.get("signature"))) + "'>تراکنش</a>"
+                )
         mood = report.get("market_psychology") or {}
         lines += ["", "🧠 <b>روان‌شناسی بازار</b>"]
         lines.append(f"شاخص کلی بازار Fear & Greed (نه احساسات اختصاصی این توکن): {mood.get('value', 'ناموجود')} · {mood.get('classification', mood.get('status'))}")
