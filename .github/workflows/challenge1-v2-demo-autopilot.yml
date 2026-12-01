@@ -8,9 +8,9 @@ on:
         required: true
         type: choice
         options:
-          - NO
-          - YES
-        default: NO
+          - 'NO'
+          - 'YES'
+        default: 'NO'
 
 permissions:
   contents: read
@@ -22,7 +22,7 @@ concurrency:
 jobs:
   v2-demo-cycle:
     # Enabled by default; explicit false remains a safe kill switch.
-    if: ${{ vars.CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED != 'false' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.confirm_demo_execution == 'YES' && vars.CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
