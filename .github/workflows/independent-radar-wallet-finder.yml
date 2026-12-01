@@ -7,6 +7,7 @@ on:
       - independent-radar/report-integrity-2026-12-01
     paths:
       - scripts/run_independent_radar_wallet_finder.py
+      - tests/test_independent_radar_wallet_finder.py
       - independent_radar/market_intelligence.py
       - .github/workflows/independent-radar-wallet-finder.yml
 
@@ -30,6 +31,8 @@ jobs:
           python-version: "3.12"
       - name: Install read-only scan dependency
         run: python -m pip install --disable-pip-version-check requests
+      - name: Test whale wallet aggregation
+        run: python -m unittest tests/test_independent_radar_wallet_finder.py -v
       - name: Run wallet finder for DER, Upcember and SHT
         env:
           INDEPENDENT_RADAR_SOLANA_RPC: https://solana.leorpc.com/?api_key=FREE
