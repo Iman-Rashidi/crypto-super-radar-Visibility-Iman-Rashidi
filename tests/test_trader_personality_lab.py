@@ -153,3 +153,20 @@ def test_submitted_unfilled_order_is_not_mislabeled_as_missed_opportunity():
     assert observed["base_orders_submitted"] is True
     assert observed["missed_opportunity_candidate"] is False
     assert observed["execution_evidence"]["exchange_order_id"] == "demo-order-pending"
+
+
+def test_easy_demo_entry_relaxations_are_disabled_when_live_flag_is_true():
+    import os
+    from unittest.mock import patch
+    from crypto_super_radar.challenge1_v2 import _easy_demo_entry_enabled as signal_easy_demo_enabled
+    from crypto_super_radar.blofin_demo_executor import _easy_demo_entry_enabled as executor_easy_demo_enabled
+
+    env = {
+        "CHALLENGE_1_V2_TRADER_PERSONALITY": "RISK_TAKER_V1",
+        "CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE": "true",
+        "BLOFIN_DEMO_TRADING_ENABLED": "true",
+        "BLOFIN_LIVE_ENABLED": "true",
+    }
+    with patch.dict(os.environ, env, clear=True):
+        assert signal_easy_demo_enabled() is False
+        assert executor_easy_demo_enabled() is False
