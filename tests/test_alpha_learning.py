@@ -106,6 +106,17 @@ def test_learning_cycle_links_prediction_groq_vote_and_final_exchange_outcome():
     assert experience["events"][0]["payload"]["decision"]["groq_vote"]["reviewer_id"] == "groq"
 
 
+def test_learning_memory_accepts_multiple_symbols_in_one_autopilot_cycle():
+    db = sqlite3.connect(":memory:")
+    first = record_alpha_decision(db, cycle_id="shared-cycle", symbol="BTC-USDT", result=_decision_result())
+    second = record_alpha_decision(db, cycle_id="shared-cycle", symbol="ETH-USDT", result=_decision_result())
+    assert first["experience_id"] != second["experience_id"]
+    from crypto_super_radar.learning_experience_memory import LearningExperienceMemory
+    memory = LearningExperienceMemory(db)
+    assert memory.get_experience(first["experience_id"])["cycle_id"] == "shared-cycle:BTC-USDT"
+    assert memory.get_experience(second["experience_id"])["cycle_id"] == "shared-cycle:ETH-USDT"
+
+
 def test_dashboard_snapshot_exposes_alpha_groq_fear_greed_and_memory_summary():
     db = sqlite3.connect(":memory:")
     result = _decision_result()
