@@ -328,7 +328,7 @@ def _render_dashboard(panels, db_status="UNKNOWN"):
     win = metric(r"نرخ برد بر اساس realizedPnl:\s*\*\*(.*?)\*\*")
     net = metric(r"Net PnL \(realizedPnl ثبت‌شده صرافی\):\s*\*\*(.*?)\*\*")
     veto = metric(r"رخدادهای Groq veto در Audit payload:\s*\*\*(.*?)\*\*")
-    open_count = str(len([line for line in open_positions.splitlines() if line.startswith("- **")]))
+    open_count = ("نامشخص" if open_positions.startswith("جدول دفتر") else ("۰" if open_positions.startswith("هیچ پوزیشن") else str(len([line for line in open_positions.splitlines() if line.strip()]))))
     if count == "ناموجود":
         count = "۰ / ۵۰"
     else:
