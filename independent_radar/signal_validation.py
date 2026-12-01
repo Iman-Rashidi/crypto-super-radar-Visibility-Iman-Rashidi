@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import json
 import math
 import sqlite3
 from contextlib import contextmanager
@@ -70,12 +71,16 @@ class SignalValidator:
                 token_symbol TEXT, token_name TEXT, signal_type TEXT NOT NULL,
                 expected_direction INTEGER NOT NULL, source_status TEXT NOT NULL,
                 entry_price REAL NOT NULL, issued_at TEXT NOT NULL,
-                source TEXT NOT NULL
+                source TEXT NOT NULL, source_timestamp TEXT,
+                evidence_json TEXT NOT NULL DEFAULT '{}',
+                prediction_version TEXT NOT NULL DEFAULT 'directional-v1'
             )""")
             db.execute("""CREATE TABLE IF NOT EXISTS ir_signal_validation_observations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 chain_id TEXT NOT NULL, token_address TEXT NOT NULL,
                 price REAL NOT NULL, observed_at TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'UNKNOWN', source_timestamp TEXT,
+                evidence_json TEXT NOT NULL DEFAULT '{}',
                 UNIQUE(chain_id, token_address, observed_at)
             )""")
             db.execute("""CREATE TABLE IF NOT EXISTS ir_signal_validation_outcomes (
@@ -87,6 +92,24 @@ class SignalValidator:
                 FOREIGN KEY(signal_id) REFERENCES ir_signal_validation_signals(id)
             )""")
             db.execute("CREATE INDEX IF NOT EXISTS idx_ir_signal_obs_asset_time ON ir_signal_validation_observations(chain_id,token_address,observed_at)")
+            # Additive migrations preserve existing validation history.
+            migrations = {
+                "ir_signal_validation_signals": {
+                    "source_timestamp": "TEXT",
+                    "evidence_json": "TEXT NOT NULL DEFAULT '{}'",
+                    "prediction_version": "TEXT NOT NULL DEFAULT 'directional-v1'",
+                },
+                "ir_signal_validation_observations": {
+                    "source": "TEXT NOT NULL DEFAULT 'UNKNOWN'",
+                    "source_timestamp": "TEXT",
+                    "evidence_json": "TEXT NOT NULL DEFAULT '{}'",
+                },
+            }
+            for table, columns in migrations.items():
+                existing = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+                for column, definition in columns.items():
+                    if column not in existing:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
             db.execute("CREATE INDEX IF NOT EXISTS idx_ir_signal_issued ON ir_signal_validation_signals(issued_at)")
 
     def record_discoveries(self, rows, observed_at=None):
@@ -102,9 +125,21 @@ class SignalValidator:
                 price = _positive_number(row.get("price_usd"))
                 if not chain or not address or price is None:
                     continue
+                source = str(row.get("source") or "DISCOVERY")
+                source_timestamp = row.get("source_timestamp")
+                evidence_fields = (
+                    "token_symbol", "token_name", "status", "score", "price_usd",
+                    "liquidity_usd", "volume_24h_usd", "change_1h_pct",
+                    "change_24h_pct", "risk_flags", "risk_flags_json",
+                    "pair_address", "pair_url",
+                )
+                evidence = {key: row.get(key) for key in evidence_fields if key in row}
+                evidence_json = json.dumps(evidence, ensure_ascii=False, sort_keys=True, default=str)
                 cur = db.execute(
-                    "INSERT OR IGNORE INTO ir_signal_validation_observations(chain_id,token_address,price,observed_at) VALUES(?,?,?,?)",
-                    (chain, address, price, timestamp),
+                    """INSERT OR IGNORE INTO ir_signal_validation_observations
+                       (chain_id,token_address,price,observed_at,source,source_timestamp,evidence_json)
+                       VALUES(?,?,?,?,?,?,?)""",
+                    (chain, address, price, timestamp, source, source_timestamp, evidence_json),
                 )
                 observed += max(0, cur.rowcount)
                 signal_spec = SIGNAL_DIRECTIONS.get(str(row.get("status") or ""))
@@ -123,12 +158,13 @@ class SignalValidator:
                 db.execute(
                     """INSERT INTO ir_signal_validation_signals
                        (chain_id,token_address,token_symbol,token_name,signal_type,
-                        expected_direction,source_status,entry_price,issued_at,source)
-                       VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                        expected_direction,source_status,entry_price,issued_at,source,
+                        source_timestamp,evidence_json,prediction_version)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (chain, address, str(row.get("token_symbol") or "?"),
                      str(row.get("token_name") or ""), signal_type, direction,
-                     str(row.get("status")), price, timestamp,
-                     str(row.get("source") or "DISCOVERY")),
+                     str(row.get("status")), price, timestamp, source,
+                     source_timestamp, evidence_json, "directional-v1"),
                 )
                 created += 1
         self.evaluate_due(now=now)
@@ -311,12 +347,14 @@ class SignalValidator:
                     value = f'{outcome["net_directional_return_pct"]:+.2f}% خالصِ برآوردی'
                 cells.append(f"<td>{html.escape(value)}</td>")
             rows.append(
-                "<tr><td>{}</td><td>{}</td><td dir='ltr'>{:.12g}</td><td>{}</td><td>{}</td>{}</tr>".format(
+                "<tr><td>{}</td><td>{}</td><td dir='ltr'>{:.12g}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td>{}</tr>".format(
                     html.escape(signal["token_symbol"] or "?"),
                     html.escape(label),
                     float(signal["entry_price"]),
                     html.escape(signal["issued_at"][:19].replace("T", " ")),
                     html.escape(signal["source_status"]),
+                    html.escape(signal["source"] or "UNKNOWN"),
+                    html.escape(str(signal.get("source_timestamp") or "ناموجود")),
                     "".join(cells),
                 )
             )
@@ -324,10 +362,12 @@ class SignalValidator:
         return (
             "<div class='section-title'>راست‌آزمایی سیگنال‌های پژوهشی</div>"
             "<div class='cards'>" + "".join(cards) + "</div>"
+            "<div class='notice' style='margin-top:10px'>دفتر ثبت، زمان جمع‌آوری، منبع و شواهد Snapshot و نسخه فرضیه را نگه می‌دارد. زمان منبع فقط در صورت ارائه توسط Provider ثبت می‌شود. " 
+            "ماندگاری پس از Restart به Persistent Storage پیکربندی‌شده برای Space وابسته است و از روی SQLite به‌تنهایی تضمین نمی‌شود.</div>"
             "<div class='notice' style='margin-top:10px'>این موتور فقط جهت سیگنال را در افق‌های ۱، ۴ و ۲۴ ساعت می‌سنجد؛ "
             "TP/SL، اجرای سفارش و قیمت Fill شبیه‌سازی نمی‌شود. هزینه رفت‌وبرگشت فرضی {:.2f}% است و کارمزد/لغزش واقعی هر توکن نیست. "
             "فقط Snapshotهای ثبت‌شده در زمان اسکن ارزیابی می‌شوند؛ وقفه اسکن می‌تواند شکاف داده بسازد.</div>"
             "<div class='table-wrap' style='margin-top:10px'><table><thead><tr>"
-            "<th>نماد</th><th>نوع فرضیه</th><th>قیمت مبنا</th><th>زمان صدور UTC</th><th>وضعیت منبع</th>"
-            "<th>۱ ساعت</th><th>۴ ساعت</th><th>۲۴ ساعت</th></tr></thead><tbody>{}</tbody></table></div>"
+            "<th>نماد</th><th>نوع فرضیه</th><th>قیمت مبنا</th><th>زمان صدور UTC</th><th>وضعیت</th>"
+            "<th>منبع داده</th><th>زمان منبع UTC</th><th>۱ ساعت</th><th>۴ ساعت</th><th>۲۴ ساعت</th></tr></thead><tbody>{}</tbody></table></div>"
         ).format(self.round_trip_cost_bps / 100.0, body)
