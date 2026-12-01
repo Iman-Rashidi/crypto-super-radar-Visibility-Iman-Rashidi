@@ -291,9 +291,44 @@ class MarketIntelligence:
                     for instruction in group.get("instructions", []) or []:
                         if instruction.get("programId"): program_ids.add(instruction["programId"])
                 dex_programs = sorted(SOLANA_DEX_PROGRAMS[p] for p in program_ids if p in SOLANA_DEX_PROGRAMS)
+                # A known DEX elsewhere in the transaction is not enough:
+                # require the target token account to be referenced by that DEX instruction.
+                account_keys = []
+                for key in message.get("accountKeys", []) or []:
+                    account_keys.append(key.get("pubkey") if isinstance(key, dict) else key)
+                dex_target_account_match = False
+                for instruction in message.get("instructions", []) or []:
+                    program_id = instruction.get("programId")
+                    if program_id not in SOLANA_DEX_PROGRAMS:
+                        continue
+                    refs = instruction.get("accounts", []) or []
+                    resolved_refs = {
+                        ref if isinstance(ref, str) else account_keys[ref]
+                        for ref in refs
+                        if isinstance(ref, str) or (isinstance(ref, int) and 0 <= ref < len(account_keys))
+                    }
+                    if token_account in resolved_refs:
+                        dex_target_account_match = True
+                        break
+                if not dex_target_account_match:
+                    for group in meta.get("innerInstructions", []) or []:
+                        for instruction in group.get("instructions", []) or []:
+                            if instruction.get("programId") not in SOLANA_DEX_PROGRAMS:
+                                continue
+                            refs = instruction.get("accounts", []) or []
+                            resolved_refs = {
+                                ref if isinstance(ref, str) else account_keys[ref]
+                                for ref in refs
+                                if isinstance(ref, str) or (isinstance(ref, int) and 0 <= ref < len(account_keys))
+                            }
+                            if token_account in resolved_refs:
+                                dex_target_account_match = True
+                                break
+                        if dex_target_account_match:
+                            break
                 quote_out = any(value < 0 for value in quote_deltas.values())
                 quote_in = any(value > 0 for value in quote_deltas.values())
-                swap_candidate = bool(dex_programs and quote_deltas and ((delta > 0 and quote_out) or (delta < 0 and quote_in)))
+                swap_candidate = bool(dex_programs and dex_target_account_match and quote_deltas and ((delta > 0 and quote_out) or (delta < 0 and quote_in)))
                 interpretation = ("BUY_CANDIDATE_UNVERIFIED" if swap_candidate and delta > 0 else "SELL_CANDIDATE_UNVERIFIED" if swap_candidate and delta < 0 else "TRANSFER_OR_OTHER")
                 logs = meta.get("logMessages") or []
                 swap_hint = any("Instruction: Swap" in str(line) for line in logs)
