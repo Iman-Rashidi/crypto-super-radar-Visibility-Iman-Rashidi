@@ -145,6 +145,52 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertEqual(result["score_components"]["transaction_count_bias"],0)
         self.assertIn("TRANSACTION_COUNTS_NOT_WHALE_EVIDENCE",result["risk_flags"])
 
+    def test_solana_whale_samples_deduplicate_owners_and_transaction_signatures(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo":
+                    return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress":
+                    return [{"signature":"SameSignature123"}]
+                if method == "getTransaction":
+                    return {"slot":12345,"meta":{
+                        "preTokenBalances":[{"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}}],
+                        "postTokenBalances":[{"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}}],
+                        "logMessages":["Program log: Instruction: Swap"]
+                    }}
+                raise AssertionError(method)
+        intel=RPCIntelligence()
+        wallets=intel._solana_wallet_activity("Mint123",[
+            {"address":"TokenAccountA","uiAmount":60},
+            {"address":"TokenAccountB","uiAmount":40},
+        ])
+        self.assertEqual(len(wallets),1)
+        self.assertEqual(wallets[0]["wallet"],"WalletOwner123")
+        self.assertEqual(wallets[0]["token_accounts_sampled"],2)
+        self.assertEqual(wallets[0]["token_balance"],100)
+        self.assertEqual(len(wallets[0]["recent_events"]),1)
+        self.assertEqual(wallets[0]["net_sampled_token_delta"],25)
+        self.assertEqual(wallets[0]["inflow_events"],1)
+        self.assertEqual(wallets[0]["recent_events"][0]["interpretation"],"SWAP_LOG_HINT_UNVERIFIED")
+
+    def test_whale_report_shows_sample_counts_but_keeps_not_verified_status(self):
+        report={
+            "asset":"TEST","chain":"solana","snapshot_at":"2026-12-01T04:00:00+00:00",
+            "multi_timeframe_bias":"UNKNOWN","timeframe_coverage_pct":0,
+            "technical":{},"derivatives":{"status":"UNAVAILABLE"},
+            "holders":{"holder_count":None,"top10_account_concentration_pct":75.0,
+                "sampled_unique_wallet_owners":2,"sampled_wallets_with_inflow":1,
+                "sampled_wallets_with_outflow":1,"sampled_inflow_events":3,
+                "sampled_outflow_events":2,"wallet_activity":[]},
+            "whale":{"status":"UNKNOWN","note":"نمونه محدود است و خرید/فروش را اثبات نمی‌کند."},
+            "market_psychology":{"status":"UNAVAILABLE"},"related_news":[],
+        }
+        message=MarketIntelligence.format_persian(report)
+        self.assertIn("NOT VERIFIED",message)
+        self.assertIn("نمونه مالکان یکتا: 2",message)
+        self.assertIn("رویدادهای ورود/خروج: 3/2",message)
+        self.assertIn("خرید/فروش را اثبات نمی‌کند",message)
+
     def test_scoring_flags_possible_dump_on_sharp_hourly_reversal(self):
         pair=self.pair(liquidity=100000,volume=200000,change=120)
         pair["priceChange"]["h1"]=-18
