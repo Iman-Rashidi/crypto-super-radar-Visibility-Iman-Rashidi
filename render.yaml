@@ -1,0 +1,12 @@
+# Render-only dashboard service. The Demo trading worker remains on GitHub Actions.
+services:
+  - type: web
+    name: crypto-super-radar-unlimited-demo-staging
+    runtime: python
+    plan: free
+    region: frankfurt
+    branch: staging/challenge1-integration-2026-11-16
+    autoDeploy: false
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m crypto_super_radar.web_app
+    healthCheckPath: /health
