@@ -272,7 +272,7 @@ def compare_snapshots(current, previous):
                 "previous_share_pct": _number(prior.get("supply_share_pct")),
                 "current_share_pct": _number(wallet.get("supply_share_pct")),
                 "classification": "BALANCE_INCREASE" if delta > 0 else "BALANCE_DECREASE" if delta < 0 else "UNCHANGED",
-                "note": "مقایسه دو Snapshot؛ تغییر موجودی ممکن است انتقال، خرید، فروش، سوزاندن یا تغییر عرضه باشد.",
+                "note": "مقایسه دو Snapshot؛ تغییر موجودی به‌تنهایی خرید یا فروش را ثابت نمی‌کند و ممکن است انتقال، سوزاندن یا تغییر عرضه باشد.",
             })
     return {"status": "AVAILABLE" if rows else "NO_COMPARABLE_WALLETS",
             "previous_snapshot_at": (previous or {}).get("snapshot_at"),
@@ -318,12 +318,12 @@ def build_decision(target, market, flows, technical, sentiment, news):
     if price is None or liquidity is None or target.get("status") != "AVAILABLE":
         signal = "NO_SIGNAL_INSUFFICIENT_DATA"
         score = None
+    elif top1 is not None and top1 >= 50:
+        signal, score = "EXTREME_CONCENTRATION_RISK", 20
     elif flow == "DISTRIBUTION_CANDIDATE_UNVERIFIED" and bearish_tf >= 2:
         signal, score = "DISTRIBUTION_RISK_WATCH", 25
     elif flow == "ACCUMULATION_CANDIDATE_UNVERIFIED" and bullish_tf >= 2 and (buy_sell_ratio is None or buy_sell_ratio >= 1):
         signal, score = "ACCUMULATION_WATCH_NOT_ENTRY", 70
-    elif top1 is not None and top1 >= 50:
-        signal, score = "EXTREME_CONCENTRATION_RISK", 20
     else:
         signal, score = "WAIT_FOR_CONFIRMATION", 45
     return {
