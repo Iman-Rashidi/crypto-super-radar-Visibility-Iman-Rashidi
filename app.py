@@ -344,6 +344,8 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 @media(max-width:560px){.csr{padding:12px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.markets{grid-template-columns:1fr}h1{font-size:18px}.value{font-size:15px}}
 /* Explicit contrast rules: prevent Gradio/browser theme inheritance from dimming dashboard text. */
 .csr{color-scheme:dark!important;background:#0b1120!important;color:#f8fafc!important}
+.csr .card,.csr .card *,.csr .stat,.csr .stat *,.csr .market,.csr .market *{color:#f8fafc!important}
+.csr .card .sub,.csr .stat .label,.csr .card .label,.csr .market p,.csr td,.csr .foot{color:#e2e8f0!important}
 .csr h1,.csr .section,.csr .head,.csr .card,.csr .stat,.csr .market,
 .csr .market-head,.csr strong,.csr b,.csr summary{color:#f8fafc!important}
 .csr .sub,.csr .label,.csr .empty{color:#cbd5e1!important}
@@ -399,7 +401,7 @@ def build_app():
     import gradio as gr
     from independent_radar.app import render_independent_radar_tab
 
-    css = "body,.gradio-container{background:#0b1120!important;direction:rtl!important;text-align:right!important}.gradio-container{max-width:1440px!important;margin:auto!important}footer{display:none!important}"
+    css = "body,.gradio-container{background:#0b1120!important;direction:rtl!important;text-align:right!important}.gradio-container{max-width:1440px!important;margin:auto!important}footer{display:none!important}.gradio-container [role=tablist]{display:flex!important;position:sticky!important;top:0!important;z-index:30!important;background:#0b1120!important;border-bottom:1px solid #334155!important;padding:8px 12px!important;gap:8px!important}.gradio-container [role=tab]{color:#e2e8f0!important;background:#17263f!important;border:1px solid #334155!important;border-radius:10px 10px 0 0!important;font-weight:800!important}.gradio-container [role=tab][aria-selected=true]{color:#f8fafc!important;background:#1e3a8a!important;border-color:#60a5fa!important}"
     with gr.Blocks(title="CRYPTO SUPER RADAR — داشبورد + Independent Radar", css=css, theme=gr.themes.Base()) as demo:
         with gr.Tabs():
             with gr.Tab("📊 داشبورد نظارتی · Turso"):

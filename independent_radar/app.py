@@ -340,7 +340,7 @@ def add_watch(chain,address):
 def render_independent_radar_tab():
     """Mount the independent radar as a sibling tab in the host Gradio Blocks."""
     start_background_scanner()
-    with gr.Tab("📡 Independent Radar (رادار مستقل)"):
+    with gr.Tab("📡 Independent Radar · رادار مستقل"):
         # Keep the light theme scoped to this tab; do not override the legacy dashboard.
         scoped_css = CSS.replace(
             "body,.gradio-container{background:#f8fafc!important;color:#0f172a!important;font-family:Vazirmatn,Tahoma,Arial,sans-serif!important}",

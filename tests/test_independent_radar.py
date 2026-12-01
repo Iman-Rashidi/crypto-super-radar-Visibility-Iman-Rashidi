@@ -355,10 +355,12 @@ class IndependentRadarTests(unittest.TestCase):
         host = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
         self.assertIn('with gr.Tabs():', host)
         self.assertIn('with gr.Tab("📊 داشبورد نظارتی · Turso"):', host)
+        self.assertIn(".gradio-container [role=tablist]", host)
+        self.assertIn(".csr .card *{color:#f8fafc!important}", host)
         self.assertIn('build_app()', host)
         self.assertIn('from crypto_super_radar.database import connect_database', host)
         radar = (Path(__file__).resolve().parents[1] / "independent_radar" / "app.py").read_text(encoding="utf-8")
-        self.assertIn('with gr.Tab("📡 Independent Radar (رادار مستقل)"):', radar)
+        self.assertIn('with gr.Tab("📡 Independent Radar · رادار مستقل"):', radar)
         self.assertIn('independent_radar.db', (Path(__file__).resolve().parents[1] / "independent_radar" / "engine.py").read_text(encoding="utf-8"))
 
     def test_background_scan_runs_research_alert_scans(self):
