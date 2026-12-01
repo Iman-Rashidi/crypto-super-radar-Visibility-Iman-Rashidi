@@ -102,6 +102,19 @@ class TelegramNotifierTests(unittest.TestCase):
         sent = [call for call in self.calls if call[0].endswith("/sendMessage")]
         self.assertEqual(len(sent), 1)
 
+    def test_summary_bucket_skips_later_changed_snapshot(self):
+        first = self.notifier.send_once("challenge1-v2-summary:20261201T16", "summary snapshot A")
+        second = self.notifier.send_once("challenge1-v2-summary:20261201T16", "summary snapshot B")
+        self.assertEqual(first["status"], "SENT")
+        self.assertEqual(second["status"], "DUPLICATE_SKIPPED")
+        sent = [call for call in self.calls if call[0].endswith("/sendMessage")]
+        self.assertEqual(len(sent), 1)
+
+    def test_non_summary_key_still_rejects_changed_payload(self):
+        self.notifier.send_once("trade:entry:pos-4", "entry")
+        with self.assertRaises(TelegramNotificationError):
+            self.notifier.send_once("trade:entry:pos-4", "different entry text")
+
     def test_smoke_message_exact_text(self):
         self.assertEqual(
             SMOKE_MESSAGE,
