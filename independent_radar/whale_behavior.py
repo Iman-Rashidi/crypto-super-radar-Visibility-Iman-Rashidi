@@ -191,7 +191,7 @@ def analyze_wallet_flows(target, market, sol_price_usd=None):
                 if asset in ("USDC", "USDT"):
                     usd_known = usd_known + abs(amount)
                     quote_known = True
-                elif asset == "WSOL" and sol_price_usd is not None:
+                elif asset in ("WSOL", "SOL") and sol_price_usd is not None:
                     usd_known = usd_known + abs(amount) * sol_price_usd
                     quote_known = True
             normalized = dict(event)
