@@ -26,14 +26,8 @@ from .indicators import observed_price_ranges
 from .models import AssetSpec, AnalysisResult, GateResult, GateStatus, SafetyStatus, Signal
 from .paper_trading import PAPER_ASSETS, PaperTradingBot
 from .futures_paper_trading import FUTURES_PAPER_ASSETS, FuturesPaperTradingBot
-from .market_intelligence import search_dex_tokens
-from .gem_hunter_discovery import discover_gem_candidates
-from .gem_hunter_evaluator import evaluate_discovery_candidates
-from .gem_hunter_technical import enrich_discovery_candidates_with_technicals
-from .gem_hunter_pool_trades import enrich_discovery_candidates_with_pool_trades
-from .gem_hunter_market_validation import reconcile_discovery_candidates
-from .gem_hunter_security import screen_discovery_candidates
-from .gem_hunter_qualification import CRITICAL_GATES, FILTER_IDS, SCHEMA_VERSION, public_buy_candidates
+# Optional research modules are imported only when their explicit research routes are used.
+# The BloFin Demo trading and candle-chart paths do not depend on these modules.
 from .providers import _ohlcv_frame
 from .feed_health import build_feed_health_report
 from .global_market_data import GlobalMarketBoard
@@ -639,6 +633,13 @@ GEM_HUNTER_RESULT_CACHE_LOCK = threading.Lock()
 
 def _gem_hunter_discovery_payload(limit: int = 20, *, include_diagnostics: bool = False, progress_callback=None) -> dict:
     """Return strict BUYs and optionally publish discovery-only progress before validation."""
+    from .gem_hunter_discovery import discover_gem_candidates
+    from .gem_hunter_evaluator import evaluate_discovery_candidates
+    from .gem_hunter_technical import enrich_discovery_candidates_with_technicals
+    from .gem_hunter_pool_trades import enrich_discovery_candidates_with_pool_trades
+    from .gem_hunter_market_validation import reconcile_discovery_candidates
+    from .gem_hunter_security import screen_discovery_candidates
+    from .gem_hunter_qualification import CRITICAL_GATES, FILTER_IDS, SCHEMA_VERSION, public_buy_candidates
     limit = max(1, min(int(limit), 50))
     with GEM_HUNTER_CACHE_LOCK:
         now = time.monotonic()
@@ -5866,6 +5867,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(status_code, json.dumps(payload, ensure_ascii=False).encode(),
                               "application/json; charset=utf-8")
         if parsed.path == "/api/dex-search":
+            from .market_intelligence import search_dex_tokens
             query = parse_qs(parsed.query).get("q", [""])[0]
             payload = search_dex_tokens(getattr(ENGINE.data, "http", None), query)
             return self._send(200, json.dumps(payload, ensure_ascii=False).encode(),
