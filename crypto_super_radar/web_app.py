@@ -73,7 +73,7 @@ BLOFIN_EXECUTION_GUARD = threading.Lock()
 BLOFIN_ORDER_SUBMISSION_LOCK = threading.Lock()
 BLOFIN_EXECUTION_JOBS: dict[str, dict] = {}
 # Bounded process-local snapshots; durable execution history is stored separately.
-BLOFIN_EXECUTION_JOBS_MAX = 100
+BLOFIN_EXECUTION_JOBS_MAX = 25
 BLOFIN_AI_OBSERVER_SLOT = threading.BoundedSemaphore(1)
 BLOFIN_AUTOPILOT_LOCK = threading.Lock()
 BLOFIN_AUTOPILOT_START_LOCK = threading.Lock()
@@ -625,6 +625,7 @@ CRYPTO_MARKET_CACHE_LOCK = threading.Lock()
 
 LIVE_MARKET_RADAR_CACHE: dict[tuple[str, str], dict] = {}
 LIVE_MARKET_RADAR_CACHE_TTL_SECONDS = 8
+LIVE_MARKET_RADAR_CACHE_MAX_ENTRIES = 12
 LIVE_MARKET_RADAR_CACHE_LOCK = threading.RLock()
 GEM_HUNTER_CACHE_TTL_SECONDS = 60
 GEM_HUNTER_CACHE = {"expires_at": 0.0, "payload": None}
@@ -2329,7 +2330,7 @@ def _live_market_radar_payload(symbol: str, interval: str, *, force_refresh: boo
     cached_payload = {**copy.deepcopy(payload), "_cached_at": time.monotonic()}
     with LIVE_MARKET_RADAR_CACHE_LOCK:
         LIVE_MARKET_RADAR_CACHE[key] = cached_payload
-        while len(LIVE_MARKET_RADAR_CACHE) > 60:
+        while len(LIVE_MARKET_RADAR_CACHE) > LIVE_MARKET_RADAR_CACHE_MAX_ENTRIES:
             oldest = next(iter(LIVE_MARKET_RADAR_CACHE))
             LIVE_MARKET_RADAR_CACHE.pop(oldest, None)
     return payload
