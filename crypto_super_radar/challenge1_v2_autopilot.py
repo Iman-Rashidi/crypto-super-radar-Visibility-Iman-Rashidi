@@ -639,12 +639,44 @@ def _save_api_error_streak(connection: Any, count: int, failure_kind: str | None
     connection.commit()
 
 
+def rank_alpha_symbol_order(
+    symbols: tuple[str, ...],
+    analyses: Mapping[str, Mapping[str, Any]],
+    *,
+    learning_context_by_symbol: Mapping[str, str] | None = None,
+) -> tuple[tuple[str, ...], dict[str, dict[str, Any]]]:
+    """Return stable descending ALPHA priority; unavailable scores always sort last."""
+    contexts = learning_context_by_symbol or {}
+    ranks: dict[str, dict[str, Any]] = {}
+    original_index = {symbol: index for index, symbol in enumerate(symbols)}
+    for symbol in symbols:
+        result = analyses.get(symbol)
+        if not isinstance(result, Mapping) or str(result.get("signal") or "").upper() not in {"LONG", "SHORT"}:
+            ranks[symbol] = {"status": "UNAVAILABLE", "rank_score": None, "reason": "NO_DIRECTIONAL_CANDIDATE"}
+            continue
+        ranks[symbol] = rank_alpha_opportunity(
+            result, learning_context=str(contexts.get(symbol) or ""),
+        )
+    ordered = tuple(sorted(
+        symbols,
+        key=lambda symbol: (
+            ranks[symbol].get("rank_score") is None,
+            -(float(ranks[symbol]["rank_score"]) if ranks[symbol].get("rank_score") is not None else 0.0),
+            original_index[symbol],
+        ),
+    ))
+    return ordered, ranks
+
+
 def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str,...]=SYMBOLS,
               executor: Any | None=None, environ: Mapping[str,str] | None=None,
               notifier: Any | None=None) -> dict[str,Any]:
+    default_analyzer = analyzer is None
     if analyzer is None:
-        from .challenge1_v2_orchestration import analyze_challenge1_v2_market
+        from .challenge1_v2_orchestration import analyze_challenge1_v2_market, apply_challenge1_v2_groq_review
         analyzer=analyze_challenge1_v2_market
+    else:
+        apply_challenge1_v2_groq_review = None
     env=os.environ if environ is None else environ
     trading_active=_enabled(env.get("CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED")) and _enabled(env.get("BLOFIN_DEMO_TRADING_ENABLED"))
     requested_personality = str(env.get("CHALLENGE_1_V2_TRADER_PERSONALITY") or "ALPHA").strip().upper()
@@ -695,7 +727,55 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
     safe_mode_active = False
     last_api_error_kind = None
     manage_only=_enabled(env.get("CHALLENGE_1_V2_MANAGE_ONLY"))
-    for symbol in symbols:
+
+    # Phase A: collect technical evidence for every symbol without invoking Groq.
+    # This allows a true portfolio-wide ALPHA ranking before the first reviewer call.
+    analysis_cache: dict[str, Any] = {}
+    deferred_groq_symbols: set[str] = set()
+    scan_error_streak = api_error_count
+    if not manage_only:
+        for scan_symbol in symbols:
+            if scan_error_streak >= 3:
+                break
+            try:
+                if default_analyzer:
+                    scanned = analyzer(client, scan_symbol, defer_groq_review=True)
+                    deferred_groq_symbols.add(scan_symbol)
+                else:
+                    scanned = analyzer(client, scan_symbol)
+                if not isinstance(scanned, Mapping):
+                    raise TypeError("V2 analyzer returned a non-mapping result")
+                analysis_cache[scan_symbol] = dict(scanned)
+                scan_error_streak = 0
+            except Exception as scan_exc:
+                analysis_cache[scan_symbol] = scan_exc
+                if _blofin_api_error_kind(scan_exc):
+                    scan_error_streak += 1
+                else:
+                    scan_error_streak = 0
+    else:
+        for scan_symbol in symbols:
+            analysis_cache[scan_symbol] = {
+                "execution_profile":"CHALLENGE_1_V2","signal":"NO_TRADE",
+                "status":"MANAGEMENT_ONLY","reason":"New entries disabled; existing V2 positions remain under exit management",
+            }
+
+    learning_contexts = {
+        scan_symbol: (
+            alpha_learning_context(connection, scan_symbol)
+            if connection is not None and not isinstance(analysis_cache.get(scan_symbol), Exception)
+            else "LEARNING_HISTORY_UNAVAILABLE"
+        )
+        for scan_symbol in symbols
+    }
+    ranked_symbols, alpha_ranks = rank_alpha_symbol_order(
+        symbols,
+        {key: value for key, value in analysis_cache.items() if isinstance(value, Mapping)},
+        learning_context_by_symbol=learning_contexts,
+    )
+    ordered_symbols = ranked_symbols
+
+    for symbol in ordered_symbols:
         if safe_mode_active:
             safe = {"execution_profile":"CHALLENGE_1_V2","signal":"NO_TRADE",
                 "status":"SAFE_MODE_API_ERROR",
@@ -710,12 +790,15 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
             continue
         api_error_kind = None
         try:
-            if manage_only:
-                result={"execution_profile":"CHALLENGE_1_V2","signal":"NO_TRADE",
-                    "status":"MANAGEMENT_ONLY","reason":"New entries disabled; existing V2 positions remain under exit management"}
-            else:
-                result=analyzer(client,symbol)
-            if not isinstance(result,Mapping): raise TypeError("V2 analyzer returned a non-mapping result")
+            cached_analysis = analysis_cache.get(symbol)
+            if isinstance(cached_analysis, Exception):
+                raise cached_analysis
+            result = dict(cached_analysis or {})
+            if not isinstance(result, Mapping):
+                raise TypeError("V2 analyzer returned a non-mapping result")
+            result["opportunity_ranking"] = alpha_ranks.get(symbol, {"status": "UNAVAILABLE", "rank_score": None})
+            if symbol in deferred_groq_symbols and apply_challenge1_v2_groq_review is not None:
+                result = apply_challenge1_v2_groq_review(result)
             # A successful analyzer response means the preceding API failure streak is broken.
             api_error_count = 0
             last_api_error_kind = None
@@ -753,8 +836,7 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
             # Demo advisory approvals and vetoes are never accepted by the ALPHA execution gate.
             approved = standard_approved
             alpha_observation = evaluate_alpha_observation(safe, cycle_id=cycle_id, observed_at_utc=_utc_now(), symbol=symbol)
-            history_context = alpha_learning_context(connection, symbol) if connection is not None else "LEARNING_HISTORY_UNAVAILABLE"
-            alpha_rank = rank_alpha_opportunity(safe, learning_context=history_context)
+            alpha_rank = alpha_ranks.get(symbol, {"status": "UNAVAILABLE", "rank_score": None})
             alpha_observation["opportunity_ranking"] = alpha_rank
             alpha_observation["learning_context_status"] = ("VERIFIED_HISTORY_USED" if alpha_rank.get("verified_history_samples", 0) >= 5 else "INSUFFICIENT_VERIFIED_HISTORY")
             safe["opportunity_ranking"] = alpha_rank
@@ -835,14 +917,14 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
         "mode":"DEMO_AUTOPILOT" if trading_active else "DRY_RUN","environment":"BLOFIN_DEMO",
         "trader_personality_profile":requested_personality,
         "trader_personality_active":bool(alpha_profile_active),
-        "symbols":rows,"orders_submitted":submitted,"trade_executed":submitted}
+        "symbols":rows,"symbol_priority_order":list(ordered_symbols),"orders_submitted":submitted,"trade_executed":submitted}
     telegram_report_status = send_four_hour_telegram_summary(
         client, connection, cycle=cycle_payload, notifier=notifier
     )
     return {"cycle_id":cycle_id,"status":"CYCLE_COMPLETED" if not blocked else "CYCLE_PARTIAL",
         "telegram_report_status":telegram_report_status,
         "mode":"DEMO_AUTOPILOT" if trading_active else "DRY_RUN","environment":"BLOFIN_DEMO",
-        "symbols":rows,"orders_submitted":submitted,"trade_executed":submitted,
+        "symbols":rows,"symbol_priority_order":list(ordered_symbols),"orders_submitted":submitted,"trade_executed":submitted,
         "safe_mode_active":safe_mode_active,"api_error_count":api_error_count,
         "open_position_limit":4,"position_limit_enforced":trading_active,
         "trader_personality_profile":requested_personality,

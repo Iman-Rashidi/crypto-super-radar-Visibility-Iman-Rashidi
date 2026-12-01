@@ -238,6 +238,7 @@ def _regular_funding(
 def analyze_challenge1_v2_market(
     client: Any, instrument_id: str, *, local_now_ms: int | None = None,
     last_three_results: tuple[int, int, int] = (-1, -1, -1),
+    defer_groq_review: bool = False,
 ) -> dict[str, Any]:
     """Fetch the entire V2 evidence set and invoke the strategy at one shared as-of."""
     symbol = str(instrument_id or "").strip().upper()
@@ -409,6 +410,7 @@ def analyze_challenge1_v2_market(
     }
     record = dict(record)
     record["execution_profile"] = "CHALLENGE_1_V2"
+    record["instrument_id"] = symbol
     record["contract_specs"] = dict(contract)
     record["market_quote"] = quote
     record["market_data_proof"] = {
@@ -557,11 +559,44 @@ def analyze_challenge1_v2_market(
         confirmation_score=record.get("confidence_score"),
         estimated_risk_score=None, to_record=lambda:record,
     )
+    record["alpha_learning_context"] = learning_context
+    if defer_groq_review:
+        record["groq_review_deferred"] = True
+        return record
+    return apply_challenge1_v2_groq_review(record, learning_context=learning_context)
+
+
+def apply_challenge1_v2_groq_review(
+    record: Mapping[str, Any], *, learning_context: str | None = None,
+) -> dict[str, Any]:
+    """Apply the sole Groq review to an already-ranked, evidence-validated signal."""
+    reviewed = dict(record)
+    if str(reviewed.get("signal") or "").upper() not in {"LONG", "SHORT"}:
+        reviewed["groq_review_deferred"] = False
+        return reviewed
+    symbol = str(reviewed.get("instrument_id") or reviewed.get("inst_id") or reviewed.get("symbol") or "")
+    if not symbol:
+        raise Challenge1V2DataBlocked("Groq review cannot run without the validated instrument identity")
+    asset = AssetSpec.parse("perp:" + symbol.replace("-", ""))
+    context = str(learning_context if learning_context is not None else reviewed.get("alpha_learning_context") or "LEARNING_HISTORY_UNAVAILABLE")
+    analysis = SimpleNamespace(
+        signal=Signal(str(reviewed["signal"])), asset=asset.raw,
+        metrics={"execution_profile":"CHALLENGE_1_V2",
+                 "challenge1_v2_evidence":reviewed.get("challenge1_v2_evidence"),
+                 "market_data_proof":reviewed.get("market_data_proof"),
+                 "alpha_learning_context":context,
+                 "signal_id":reviewed.get("signal_id"),
+                 "fear_greed":reviewed.get("fear_greed")},
+        entry_price=reviewed.get("entry"), stop_loss=reviewed.get("stop_loss"),
+        take_profit=reviewed.get("take_profit"),
+        confirmation_score=reviewed.get("confidence_score"),
+        estimated_risk_score=None, to_record=lambda:reviewed,
+    )
     reviewers = run_challenge1_v2_supervisor_reviews(
-        analysis, asset, signal_id=str(record.get("signal_id") or ""),
+        analysis, asset, signal_id=str(reviewed.get("signal_id") or ""),
         single_reviewer=True,
     )
-    record.update({
+    reviewed.update({
         "ai_review":reviewers.get("ai_review"),
         "second_ai_review":reviewers.get("second_ai_review"),
         "ai_reviews":reviewers.get("ai_reviews") or [],
@@ -569,8 +604,9 @@ def analyze_challenge1_v2_market(
         "ai_status":reviewers.get("status") or "UNKNOWN",
         "ai_review_reason":reviewers.get("reason_fa"),
         "orders_submitted":False,
+        "groq_review_deferred":False,
     })
     if reviewers.get("approved") is not True:
-        record["status"]="AI_REVIEW_BLOCKED"
-        record["reason"]=reviewers.get("reason_fa") or "Two independent live AI approvals were not received"
-    return record
+        reviewed["status"]="AI_REVIEW_BLOCKED"
+        reviewed["reason"]=reviewers.get("reason_fa") or "Groq review did not approve this signal"
+    return reviewed
