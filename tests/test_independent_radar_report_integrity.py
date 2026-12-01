@@ -89,6 +89,30 @@ class IndependentRadarReportIntegrityTests(unittest.TestCase):
         self.assertIn("NOT VERIFIED", message)
         self.assertIn("نه احساسات اختصاصی این توکن", message)
 
+    def test_future_pool_creation_time_is_unknown_not_zero_age(self):
+        pair = pair_fixture()
+        pair["pairCreatedAt"] = int((time.time() + 600) * 1000)
+        result = score_pair(pair)
+        self.assertIsNone(result["age_hours"])
+        self.assertIn("VERY_NEW_OR_UNKNOWN_AGE", result["risk_flags"])
+        self.assertEqual(result["status"], "NEW_UNVERIFIED")
+
+    def test_future_snapshot_is_not_reported_as_fresh(self):
+        pair = pair_fixture()
+        future = time.time() + 600
+        from datetime import datetime, timezone
+        snapshot = datetime.fromtimestamp(future, timezone.utc).isoformat()
+        row = {
+            "raw_json": json.dumps(pair), "price_usd": 0.001,
+            "liquidity_usd": 25000, "volume_24h_usd": 120000,
+            "fdv_usd": 100000, "token_name": "Test Token",
+            "token_symbol": "TEST", "chain_id": "solana",
+            "token_address": "MintAddress123", "last_seen_at": snapshot,
+            "score": 50, "status": "WATCH",
+        }
+        report = RadarEngine.build_token_report(row)
+        self.assertIn("در آینده است", report["freshness"])
+
 
 if __name__ == "__main__":
     unittest.main()
