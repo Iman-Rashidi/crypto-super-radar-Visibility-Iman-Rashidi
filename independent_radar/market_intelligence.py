@@ -202,11 +202,9 @@ class MarketIntelligence:
         return result
 
     def _solana_wallet_activity(self, mint, accounts):
-        """Sample recent token-account activity for up to five largest accounts.
-        Balance changes are not labelled as buys/sells unless transaction evidence supports a swap.
-        """
-        wallets = []
-        for account in accounts[:5]:
+        """Aggregate sampled token-account evidence by owner; never assert whale trades."""
+        owners = {}
+        for account in accounts[:10]:
             token_account = account.get("address")
             if not token_account:
                 continue
@@ -216,33 +214,57 @@ class MarketIntelligence:
                 owner = ((parsed.get("info") or {}).get("owner"))
                 if not owner:
                     continue
-                signatures = self._rpc("getSignaturesForAddress", [token_account, {"limit": 3, "commitment": "confirmed"}]) or []
-                events = []
+                entry = owners.setdefault(owner, {
+                    "wallet": owner, "token_accounts": [], "token_balance": 0.0,
+                    "recent_events": [], "_seen_signatures": set(),
+                })
+                balance = _num(account.get("uiAmount"))
+                if balance is not None:
+                    entry["token_balance"] += balance
+                entry["token_accounts"].append(token_account)
+                signatures = self._rpc("getSignaturesForAddress", [
+                    token_account, {"limit": 3, "commitment": "confirmed"}]) or []
                 for signature in signatures[:3]:
                     sig = signature.get("signature")
-                    if not sig:
+                    if not sig or sig in entry["_seen_signatures"]:
                         continue
-                    tx = self._rpc("getTransaction", [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}])
+                    entry["_seen_signatures"].add(sig)
+                    tx = self._rpc("getTransaction", [
+                        sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}])
                     if not tx:
                         continue
                     meta = tx.get("meta") or {}
                     pre = sum(_num(x.get("uiTokenAmount", {}).get("uiAmount")) or 0
-                              for x in meta.get("preTokenBalances", []) if x.get("mint") == mint and x.get("owner") == owner)
+                              for x in meta.get("preTokenBalances", [])
+                              if x.get("mint") == mint and x.get("owner") == owner)
                     post = sum(_num(x.get("uiTokenAmount", {}).get("uiAmount")) or 0
-                               for x in meta.get("postTokenBalances", []) if x.get("mint") == mint and x.get("owner") == owner)
+                               for x in meta.get("postTokenBalances", [])
+                               if x.get("mint") == mint and x.get("owner") == owner)
                     delta = post - pre
                     if abs(delta) < 1e-15:
                         continue
-                    logs = " ".join(meta.get("logMessages") or [])
-                    swap_hint = "SWAP_INSTRUCTION_OBSERVED" if "Instruction: Swap" in logs or "swap" in logs.lower() else "TRANSFER_OR_OTHER"
-                    events.append({"signature": sig, "token_delta": delta,
+                    logs = meta.get("logMessages") or []
+                    swap_hint = any("Instruction: Swap" in str(line) for line in logs)
+                    entry["recent_events"].append({
+                        "signature": sig, "token_delta": delta,
                         "direction": "INFLOW" if delta > 0 else "OUTFLOW",
-                        "interpretation": swap_hint})
-                wallets.append({"wallet": owner, "token_account": token_account,
-                    "token_balance": _num(account.get("uiAmount")), "recent_events": events})
+                        "interpretation": "SWAP_LOG_HINT_UNVERIFIED" if swap_hint else "TRANSFER_OR_OTHER",
+                        "slot": tx.get("slot"),
+                    })
             except Exception:
                 continue
-        return wallets
+        result = []
+        for owner in owners.values():
+            owner.pop("_seen_signatures", None)
+            owner["token_accounts_sampled"] = len(owner["token_accounts"])
+            owner["recent_events"] = sorted(
+                owner["recent_events"], key=lambda event: event.get("slot") or 0, reverse=True)
+            owner["net_sampled_token_delta"] = sum(
+                event["token_delta"] for event in owner["recent_events"])
+            owner["inflow_events"] = sum(event["direction"] == "INFLOW" for event in owner["recent_events"])
+            owner["outflow_events"] = sum(event["direction"] == "OUTFLOW" for event in owner["recent_events"])
+            result.append(owner)
+        return sorted(result, key=lambda item: item["token_balance"], reverse=True)
 
     def _solana_holders(self, mint):
         if not mint:
@@ -254,12 +276,16 @@ class MarketIntelligence:
             accounts = ((largest or {}).get("value") or [])
             top_amount = sum(_num(x.get("uiAmount")) or 0 for x in accounts[:10])
             wallets = self._solana_wallet_activity(mint, accounts)
-            unique_wallets = len({item["wallet"] for item in wallets})
+            sampled_events = [event for wallet in wallets for event in wallet["recent_events"]]
             return {"status": "PARTIAL", "top_token_accounts_sampled": len(accounts[:10]),
                     "top10_account_concentration_pct": (top_amount / amount * 100) if amount else None,
-                    "sampled_unique_wallet_owners": unique_wallets,
+                    "sampled_unique_wallet_owners": len(wallets),
+                    "sampled_wallets_with_inflow": sum(wallet["inflow_events"] > 0 for wallet in wallets),
+                    "sampled_wallets_with_outflow": sum(wallet["outflow_events"] > 0 for wallet in wallets),
+                    "sampled_inflow_events": sum(event["direction"] == "INFLOW" for event in sampled_events),
+                    "sampled_outflow_events": sum(event["direction"] == "OUTFLOW" for event in sampled_events),
                     "wallet_activity": wallets, "holder_count": None,
-                    "note": "تعداد کل هولدرها از RPC عمومی قابل تأیید نیست؛ فقط مالکان نمونه ۵ حساب بزرگ و حداکثر ۳ تراکنش اخیر هر حساب بررسی شده‌اند. ورود/خروج توکن به‌تنهایی خرید/فروش قطعی نیست."}
+                    "note": "تمرکز مربوط به ۱۰ حساب توکن بزرگ است، نه ۱۰ مالک مستقل. مالکان حساب‌ها تجمیع شده‌اند؛ حداکثر ۳ امضای اخیر برای هر حساب نمونه‌برداری شده و رویدادهای تکراری حذف شده‌اند. تغییر موجودی فقط ورود/خروج توکن است، نه خرید/فروش قطعی یا اثبات نهنگ."}
         except Exception as exc:
             return {"status": "UNAVAILABLE", "reason": type(exc).__name__,
                     "note": "داده هولدر/تمرکز از RPC عمومی دریافت نشد."}
@@ -355,6 +381,13 @@ class MarketIntelligence:
                   f"تمرکز ۱۰ حساب بزرگ: {holders.get('top10_account_concentration_pct') if holders.get('top10_account_concentration_pct') is not None else 'نامشخص'}"]
         whale = report.get("whale") or {}
         lines += ["", "🐋 <b>ردیابی نهنگ‌ها · وضعیت: NOT VERIFIED</b>", html.escape(whale.get("note", "داده موجود نیست"))]
+        lines.append(
+            f"نمونه مالکان یکتا: {holders.get('sampled_unique_wallet_owners', 0)} · "
+            f"مالکان دارای ورود/خروج: {holders.get('sampled_wallets_with_inflow', 0)}/"
+            f"{holders.get('sampled_wallets_with_outflow', 0)} · "
+            f"رویدادهای ورود/خروج: {holders.get('sampled_inflow_events', 0)}/"
+            f"{holders.get('sampled_outflow_events', 0)}"
+        )
         lines += ["", "👛 <b>نمونه حساب‌های بزرگ (نه تأیید نهنگ)</b>"]
         for wallet in holders.get("wallet_activity", [])[:5]:
             lines.append("مالک نمونه: <code>" + html.escape(str(wallet.get("wallet"))) + "</code> · موجودی توکن: " +
