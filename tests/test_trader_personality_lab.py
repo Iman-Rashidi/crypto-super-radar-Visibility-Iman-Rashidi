@@ -93,3 +93,45 @@ def test_persist_result_writes_profile_observation_and_base_cycle_without_order_
     ).fetchone()
     assert base[0] == 0
     connection.close()
+
+
+def test_risk_taker_demo_uses_40_point_floor_only_with_demo_guards():
+    import os
+    from unittest.mock import patch
+    from crypto_super_radar.challenge1_v2 import entry_score_meets_threshold
+
+    env = {
+        "CHALLENGE_1_V2_TRADER_PERSONALITY": "RISK_TAKER_V1",
+        "CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE": "true",
+        "BLOFIN_DEMO_TRADING_ENABLED": "true",
+        "BLOFIN_LIVE_ENABLED": "false",
+    }
+    with patch.dict(os.environ, env, clear=True):
+        assert entry_score_meets_threshold(40.0)
+        assert not entry_score_meets_threshold(39.99)
+
+
+def test_baseline_and_live_context_keep_55_point_entry_floor():
+    import os
+    from unittest.mock import patch
+    from crypto_super_radar.challenge1_v2 import entry_score_meets_threshold
+
+    baseline = {
+        "CHALLENGE_1_V2_TRADER_PERSONALITY": "BASELINE",
+        "CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE": "true",
+        "BLOFIN_DEMO_TRADING_ENABLED": "true",
+        "BLOFIN_LIVE_ENABLED": "false",
+    }
+    with patch.dict(os.environ, baseline, clear=True):
+        assert not entry_score_meets_threshold(40.0)
+        assert entry_score_meets_threshold(55.0)
+
+    live = {
+        "CHALLENGE_1_V2_TRADER_PERSONALITY": "RISK_TAKER_V1",
+        "CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE": "true",
+        "BLOFIN_DEMO_TRADING_ENABLED": "true",
+        "BLOFIN_LIVE_ENABLED": "true",
+    }
+    with patch.dict(os.environ, live, clear=True):
+        assert not entry_score_meets_threshold(40.0)
+        assert entry_score_meets_threshold(55.0)
