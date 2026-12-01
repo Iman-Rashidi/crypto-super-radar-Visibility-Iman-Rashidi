@@ -307,6 +307,16 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertEqual(result["priority"], "LOW")
         self.assertEqual(result["affected_assets"], [])
 
+
+    def test_news_scenarios_are_specific_to_event_type(self):
+        jobs=analyze_news("US jobs report shows payrolls above forecasts and wages rise",source_domain="bls.gov")
+        rates=analyze_news("Federal Reserve signals higher rates for longer",source_domain="federalreserve.gov")
+        self.assertIn("دستمزد",jobs["bear_case_fa"])
+        self.assertIn("بازده اوراق",rates["bear_case_fa"])
+        self.assertNotEqual(jobs["bull_case_fa"],rates["bull_case_fa"])
+        generic=analyze_news("A company makes a general statement",source_domain="unknown.example")
+        self.assertIn("دارایی، کاتالیست",generic["bull_case_fa"])
+
     def test_source_quality_distinguishes_official_from_media(self):
         self.assertGreater(source_quality("sec.gov"), source_quality("decrypt.co"))
         self.assertGreater(source_quality("decrypt.co"), source_quality("unknown.example"))
