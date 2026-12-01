@@ -168,13 +168,13 @@ def build_v2_demo_risk_policy():
     """Return the four-slot Demo policy with evenly allocated risk and margin."""
     from .blofin_demo_executor import BloFinDemoRiskPolicy
     return BloFinDemoRiskPolicy(
-        risk_per_trade_pct=0.0025,
+        risk_per_trade_pct=0.005,
         daily_loss_limit_pct=0.02,
         max_drawdown_pct=0.05,
-        max_margin_usage_pct=0.25,
-        max_aggregate_risk_pct=0.01,
+        max_margin_usage_pct=0.10,
+        max_aggregate_risk_pct=0.005,
         max_position_notional_usdt=5000.0,
-        max_leverage=3,
+        max_leverage=1,
         max_concurrent_positions=4,
         min_reward_risk=1.4,
     )
@@ -192,6 +192,7 @@ def _safe_record(record: Mapping[str, Any]) -> dict[str, Any]:
         "ai_http_status", "ai_skip_reason_code", "orders_submitted", "execution_result",
         "entry_skipped_reason", "mode", "exit_manager_summary", "demo_entry_context",
         "easy_demo_entry_mode", "entry_gate_policy", "elliott_rejection_reason",
+        "trader_personality_profile", "trader_personality_active", "personality_execution_mode",
         "elliott_evidence_snapshot", "challenge1_v2_evidence", "challenge1_evidence",
         "elliott_wave", "wave_evidence", "trend_evidence", "filter_evidence",
         "confirmation_filters", "confirmed_filters", "failed_filters", "opposing_factors",
@@ -208,7 +209,9 @@ def _safe_record(record: Mapping[str, Any]) -> dict[str, Any]:
 def persist_result(connection: Any, *, cycle_id: str, symbol: str, result: Mapping[str, Any],
                    started_at: str, finished_at: str) -> None:
     safe = _safe_record(result)
-    observation = evaluate_risk_taker_observation(result, cycle_id=cycle_id, observed_at_utc=finished_at)
+    observation = evaluate_risk_taker_observation(
+        result, cycle_id=cycle_id, observed_at_utc=finished_at, symbol=symbol,
+    )
     safe["personality_observation"] = observation
 
     def write_symbol_record():
@@ -606,7 +609,16 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
         analyzer=analyze_challenge1_v2_market
     env=os.environ if environ is None else environ
     trading_active=_enabled(env.get("CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED")) and _enabled(env.get("BLOFIN_DEMO_TRADING_ENABLED"))
+    requested_personality = str(env.get("CHALLENGE_1_V2_TRADER_PERSONALITY") or "BASELINE").strip().upper()
+    risk_taker_profile_active = (
+        requested_personality == "RISK_TAKER_V1"
+        and trading_active
+        and _enabled(env.get("CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE"))
+        and not _enabled(env.get("BLOFIN_LIVE_ENABLED"))
+    )
     easy_demo_entry_mode = trading_active and _enabled(env.get("CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE"))
+    if requested_personality == "RISK_TAKER_V1" and trading_active and not risk_taker_profile_active:
+        raise RuntimeError("RISK_TAKER_V1 requires Demo-only Easy Entry mode and BLOFIN_LIVE_ENABLED=false.")
     if trading_active and executor is None:
         raise RuntimeError("Demo trading flags enabled without BloFinDemoExecutor.")
     cycle_id,started_at=uuid.uuid4().hex,_utc_now()
@@ -671,7 +683,13 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
             safe=_safe_record(result)
             safe.update(execution_profile="CHALLENGE_1_V2",orders_submitted=False,
                 mode="MANAGEMENT_ONLY" if manage_only else "DRY_RUN",
-                exit_manager_summary=exit_summary.get("results", []))
+                exit_manager_summary=exit_summary.get("results", []),
+                trader_personality_profile=requested_personality,
+                trader_personality_active=bool(risk_taker_profile_active),
+                personality_execution_mode=(
+                    "RISK_TAKER_V1_EASY_ENTRY_STRICT_EXIT"
+                    if risk_taker_profile_active else "SHADOW_OR_BASELINE"
+                ))
             if easy_demo_entry_mode:
                 safe.update(
                     easy_demo_entry_mode=True,
@@ -713,10 +731,11 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
                 and consensus.get("reviewed_signal_id") == safe.get("signal_id")
             )
             approved = standard_approved or demo_advisory_approved
-            if trading_active and approved and str(safe.get("signal") or "").upper() in {"LONG","SHORT"}:
+            if (trading_active and approved and str(safe.get("signal") or "").upper() in {"LONG","SHORT"}
+                    and (not requested_personality == "RISK_TAKER_V1" or risk_taker_profile_active)):
                 inst=str(result.get("instrument_id") or result.get("inst_id") or symbol).upper()
                 execution=executor.execute(result,inst_id=inst,allow_demo_orders=True,
-                    leverage=int(env.get("CHALLENGE_1_V2_LEVERAGE","2")))
+                    leverage=int(env.get("CHALLENGE_1_V2_LEVERAGE","1")))
                 entry_state = _persist_entry_state(client,executor.store,execution,result,
                     now_ms=int(datetime.now(timezone.utc).timestamp()*1000))
                 if notifier is not None:
@@ -727,7 +746,15 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
                         f"هدف اول TP1: {format((Decimal(entry_state['entry_price']) + (Decimal(entry_state['entry_price']) - Decimal(entry_state['initial_stop_loss'])) * Decimal('1.2') if entry_state['side'] == 'LONG' else Decimal(entry_state['entry_price']) - (Decimal(entry_state['initial_stop_loss']) - Decimal(entry_state['entry_price'])) * Decimal('1.2')).normalize(), 'f')}\n"
                         f"شناسه موقعیت: {entry_state['position_id']}\nسفارش حفاظتی SL: فعال و تأییدشده",
                     )
-                safe.update(execution_result=dict(execution),orders_submitted=True,mode="DEMO_AUTOPILOT")
+                safe.update(execution_result=dict(execution),orders_submitted=True,mode="DEMO_AUTOPILOT",
+                    trader_personality_profile=requested_personality,
+                    trader_personality_active=bool(risk_taker_profile_active),
+                    personality_execution_mode=(
+                        "RISK_TAKER_V1_EASY_ENTRY_STRICT_EXIT"
+                        if risk_taker_profile_active else "BASELINE"
+                    ))
+            elif trading_active and requested_personality == "RISK_TAKER_V1" and not risk_taker_profile_active:
+                safe["entry_skipped_reason"]="RISK_TAKER_PROFILE_NOT_ACTIVE"
             elif trading_active and not manage_only:
                 safe["entry_skipped_reason"]="GROQ_APPROVAL_NOT_PRESENT"
         except Exception as exc:
@@ -762,6 +789,8 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
     submitted=any(bool(row.get("orders_submitted")) for row in rows)
     cycle_payload = {"cycle_id":cycle_id,"status":"CYCLE_COMPLETED" if not blocked else "CYCLE_PARTIAL",
         "mode":"DEMO_AUTOPILOT" if trading_active else "DRY_RUN","environment":"BLOFIN_DEMO",
+        "trader_personality_profile":requested_personality,
+        "trader_personality_active":bool(risk_taker_profile_active),
         "symbols":rows,"orders_submitted":submitted,"trade_executed":submitted}
     telegram_report_status = send_four_hour_telegram_summary(
         client, connection, cycle=cycle_payload, notifier=notifier
@@ -772,7 +801,9 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
         "symbols":rows,"orders_submitted":submitted,"trade_executed":submitted,
         "safe_mode_active":safe_mode_active,"api_error_count":api_error_count,
         "open_position_limit":4,"position_limit_enforced":trading_active,
-        "entry_mode":"EASY_DEMO_ENTRY_STRICT_EXIT" if easy_demo_entry_mode else "STANDARD",
+        "trader_personality_profile":requested_personality,
+        "trader_personality_active":bool(risk_taker_profile_active),
+        "entry_mode":"RISK_TAKER_V1_EASY_ENTRY_STRICT_EXIT" if risk_taker_profile_active else ("EASY_DEMO_ENTRY_STRICT_EXIT" if easy_demo_entry_mode else "STANDARD"),
         "entry_gate_policy":{
             "opposed_4h":"ADVISORY" if easy_demo_entry_mode else "STANDARD",
             "btc_master_guard":"ADVISORY" if easy_demo_entry_mode else "STANDARD",
@@ -781,11 +812,13 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
             "m15_rsi_alignment":"ADVISORY" if easy_demo_entry_mode else "STANDARD",
             "hard_safety_gates":["fresh_market_data","funding_freshness","spread_cap",
                 "atr_shock_cap","valid_stop_geometry","groq_signal_approval",
-                "isolated_margin","isolated_max_3x","full_size_exchange_sl",
-                "four_position_capacity","same_candle_idempotency"],
+                "isolated_margin","isolated_max_1x","full_size_exchange_sl",
+                "risk_per_trade_max_0_5pct","aggregate_risk_max_0_5pct",
+                "margin_usage_max_10pct","four_position_capacity","same_candle_idempotency"],
         },
-        "risk_policy":{"risk_per_trade_pct":0.0025,"max_aggregate_risk_pct":0.01,
-            "daily_loss_limit_pct":0.02,"max_margin_usage_pct":0.25,"leverage":2,
+        "risk_policy":{"risk_per_trade_pct":0.005,"max_aggregate_risk_pct":0.005,
+            "daily_loss_limit_pct":0.02,"max_margin_usage_pct":0.10,
+            "leverage":int(env.get("CHALLENGE_1_V2_LEVERAGE","1")),"max_leverage":1,
             "max_concurrent_positions":4,"min_reward_risk":1.4},
         "tpsl_verified":trading_active,"exit_manager":exit_summary,
         "ai_reviews_performed":any(bool(row.get("ai_reviews")) for row in rows),
