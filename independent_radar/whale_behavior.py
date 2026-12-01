@@ -480,7 +480,9 @@ def build_persian_report(target, market, flows, technical, sentiment, news, deci
         )
         lines.append(f"رفتار: {wallet.get('behaviour_candidate')} · فرضیه انگیزه: {wallet.get('motive_hypothesis')} · اطمینان: {wallet.get('motive_confidence')}")
         lines.append(f"تعداد نامزد خرید/فروش: {len(wallet.get('recent_buy_candidates', []))}/{len(wallet.get('recent_sell_candidates', []))} · انتقال ورودی/خروجی: {len(wallet.get('transfer_in_events', []))}/{len(wallet.get('transfer_out_events', []))}")
-        for event in (wallet.get("recent_buy_candidates", []) + wallet.get("recent_sell_candidates", [])):
+        all_events = (wallet.get("recent_buy_candidates", []) + wallet.get("recent_sell_candidates", [])
+                      + wallet.get("transfer_in_events", []) + wallet.get("transfer_out_events", []))
+        for event in all_events:
             block_time = event.get("block_time")
             try:
                 event_time = datetime.fromtimestamp(float(block_time), timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -495,6 +497,12 @@ def build_persian_report(target, market, flows, technical, sentiment, news, deci
         "۸) مقایسه با اجرای قبلی",
         f"وضعیت تاریخچه: {(history or {}).get('status', 'در دسترس نیست')} · تعداد کیف‌پول‌های قابل مقایسه: {(history or {}).get('compared_wallets', 0)}",
         "تغییر موجودی بین دو Snapshot به‌تنهایی خرید یا فروش را ثابت نمی‌کند.",
+    ]
+    for change in (history or {}).get("wallet_changes", [])[:12]:
+        lines.append(
+            f"تغییر {change.get('wallet')} · موجودی قبلی {fmt(change.get('previous_balance'), 4)} · فعلی {fmt(change.get('current_balance'), 4)} · خالص {fmt(change.get('balance_delta'), 4)} توکن · تغییر سهم {fmt((change.get('current_share_pct') or 0) - (change.get('previous_share_pct') or 0), 4)} واحد درصد · {change.get('classification')}"
+        )
+    lines += [
         "",
         "مرز اطمینان: هدف ذهنی نهنگ قابل مشاهده مستقیم نیست. گزارش فقط سناریوهای محتمل را از روی شواهد می‌سازد؛ هیچ سفارش یا معامله‌ای انجام نمی‌شود.",
     ]
