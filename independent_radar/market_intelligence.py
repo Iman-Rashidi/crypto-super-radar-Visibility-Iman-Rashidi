@@ -21,6 +21,17 @@ GECKO_NETWORKS = {
 SYMBOLS = {"BTC": "BTCUSDT", "ETH": "ETHUSDT", "SOL": "SOLUSDT",
            "XRP": "XRPUSDT", "LINK": "LINKUSDT", "DOGE": "DOGEUSDT",
            "BNB": "BNBUSDT"}
+SOLANA_STABLE_MINTS = {
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": "USDC",
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": "USDT",
+}
+SOLANA_DEX_PROGRAMS = {
+    "675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v": "RAYDIUM_AMM_V4",
+    "CPMMoo8L3F4NbTegBCKVN4xJk9xQf5Y5Q4M4V9QZ": "RAYDIUM_CPMM",
+    "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc": "ORCA_WHIRLPOOL",
+    "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4": "JUPITER_V6",
+}
+
 
 
 def _num(value):
@@ -256,17 +267,42 @@ class MarketIntelligence:
                     continue
                 audit["transactions_examined"] += 1
                 meta = tx.get("meta") or {}
-                pre = sum(_num(x.get("uiTokenAmount", {}).get("uiAmount")) or 0 for x in meta.get("preTokenBalances", []) if x.get("mint") == mint and x.get("owner") == owner)
-                post = sum(_num(x.get("uiTokenAmount", {}).get("uiAmount")) or 0 for x in meta.get("postTokenBalances", []) if x.get("mint") == mint and x.get("owner") == owner)
-                delta = post - pre
+                pre_rows = [x for x in meta.get("preTokenBalances", []) if x.get("owner") == owner]
+                post_rows = [x for x in meta.get("postTokenBalances", []) if x.get("owner") == owner]
+                pre_by_mint, post_by_mint = {}, {}
+                for row in pre_rows:
+                    value = _num((row.get("uiTokenAmount") or {}).get("uiAmount"))
+                    if value is not None:
+                        pre_by_mint[row.get("mint")] = pre_by_mint.get(row.get("mint"), 0.0) + value
+                for row in post_rows:
+                    value = _num((row.get("uiTokenAmount") or {}).get("uiAmount"))
+                    if value is not None:
+                        post_by_mint[row.get("mint")] = post_by_mint.get(row.get("mint"), 0.0) + value
+                all_mints = set(pre_by_mint) | set(post_by_mint)
+                deltas = {asset: post_by_mint.get(asset, 0.0) - pre_by_mint.get(asset, 0.0) for asset in all_mints}
+                delta = deltas.get(mint, 0.0)
                 if abs(delta) < 1e-15:
                     continue
+                quote_deltas = {SOLANA_STABLE_MINTS[asset]: value for asset, value in deltas.items() if asset in SOLANA_STABLE_MINTS and abs(value) >= 1e-12}
+                message = (tx.get("transaction") or {}).get("message") or {}
+                program_ids = set()
+                for instruction in message.get("instructions", []) or []:
+                    if instruction.get("programId"): program_ids.add(instruction["programId"])
+                for group in meta.get("innerInstructions", []) or []:
+                    for instruction in group.get("instructions", []) or []:
+                        if instruction.get("programId"): program_ids.add(instruction["programId"])
+                dex_programs = sorted(SOLANA_DEX_PROGRAMS[p] for p in program_ids if p in SOLANA_DEX_PROGRAMS)
+                quote_out = any(value < 0 for value in quote_deltas.values())
+                quote_in = any(value > 0 for value in quote_deltas.values())
+                swap_candidate = bool(dex_programs and quote_deltas and ((delta > 0 and quote_out) or (delta < 0 and quote_in)))
+                interpretation = ("BUY_CANDIDATE_UNVERIFIED" if swap_candidate and delta > 0 else "SELL_CANDIDATE_UNVERIFIED" if swap_candidate and delta < 0 else "TRANSFER_OR_OTHER")
                 logs = meta.get("logMessages") or []
                 swap_hint = any("Instruction: Swap" in str(line) for line in logs)
                 entry["recent_events"].append({
                     "signature": sig, "token_delta": delta,
                     "direction": "INFLOW" if delta > 0 else "OUTFLOW",
-                    "interpretation": "SWAP_LOG_HINT_UNVERIFIED" if swap_hint else "TRANSFER_OR_OTHER",
+                    "quote_asset_deltas": quote_deltas, "dex_programs_seen": dex_programs,
+                    "interpretation": interpretation, "swap_log_hint_unverified": swap_hint,
                     "slot": tx.get("slot"), "block_time": tx.get("blockTime"),
                 })
         self._last_wallet_activity_audit = audit
