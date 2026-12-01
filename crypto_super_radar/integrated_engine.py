@@ -35,16 +35,33 @@ class _BoundedStateDict(dict):
     def __init__(self, max_entries: int, *args, **kwargs):
         self.max_entries = max(1, int(max_entries))
         super().__init__(*args, **kwargs)
+        self._trim()
+
+    def _trim(self) -> None:
         while len(self) > self.max_entries:
-            self.pop(next(iter(self)))
+            super().pop(next(iter(self)))
 
     def __setitem__(self, key, value):
         # Refresh insertion order for an existing key, then evict oldest state.
         if key in self:
             super().pop(key, None)
         super().__setitem__(key, value)
-        while len(self) > self.max_entries:
-            self.pop(next(iter(self)))
+        self._trim()
+
+    def update(self, *args, **kwargs) -> None:
+        # dict.update() on a dict subclass can bypass __setitem__.
+        super().update(*args, **kwargs)
+        self._trim()
+
+    def setdefault(self, key, default=None):
+        if key in self:
+            return self[key]
+        self[key] = default
+        return default
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
 
 
 class WhaleAwareMarketDataService(MarketDataService):
