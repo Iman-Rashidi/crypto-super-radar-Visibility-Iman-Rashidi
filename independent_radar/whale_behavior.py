@@ -192,7 +192,8 @@ def analyze_wallet_flows(target, market, sol_price_usd=None, sentiment=None, new
     totals = {"buy_candidate_token": 0.0, "sell_candidate_token": 0.0,
               "buy_candidate_events": 0, "sell_candidate_events": 0,
               "transfer_in_events": 0, "transfer_out_events": 0,
-              "quote_usd_known": 0.0, "quote_usd_unknown_events": 0}
+              "quote_usd_known": 0.0, "buy_quote_usd_known": 0.0,
+              "sell_quote_usd_known": 0.0, "quote_usd_unknown_events": 0}
     for whale in whales:
         events = whale.get("recent_events") or []
         buys, sells, transfers_in, transfers_out = [], [], [], []
@@ -214,12 +215,16 @@ def analyze_wallet_flows(target, market, sol_price_usd=None, sentiment=None, new
                     quote_known = True
             normalized = dict(event)
             normalized["quote_value_usd"] = usd_known if quote_known else None
+            normalized["historical_execution_price_usd_estimated"] = (
+                usd_known / abs(delta) if quote_known and abs(delta) > 1e-15 else None
+            )
             if kind == "BUY_CANDIDATE_UNVERIFIED":
                 buys.append(normalized)
                 totals["buy_candidate_token"] += max(delta, 0)
                 totals["buy_candidate_events"] += 1
                 if quote_known:
                     totals["quote_usd_known"] += usd_known
+                    totals["buy_quote_usd_known"] += usd_known
                 else:
                     totals["quote_usd_unknown_events"] += 1
             elif kind == "SELL_CANDIDATE_UNVERIFIED":
@@ -228,6 +233,7 @@ def analyze_wallet_flows(target, market, sol_price_usd=None, sentiment=None, new
                 totals["sell_candidate_events"] += 1
                 if quote_known:
                     totals["quote_usd_known"] += usd_known
+                    totals["sell_quote_usd_known"] += usd_known
                 else:
                     totals["quote_usd_unknown_events"] += 1
             elif event.get("direction") == "INFLOW":
@@ -316,6 +322,14 @@ def analyze_wallet_flows(target, market, sol_price_usd=None, sentiment=None, new
             "event_coverage": "PARTIAL_RECENT_SIGNATURE_SAMPLE",
         })
     totals["net_candidate_token_flow"] = totals["buy_candidate_token"] - totals["sell_candidate_token"]
+    totals["weighted_avg_buy_price_usd_estimated"] = (
+        totals["buy_quote_usd_known"] / totals["buy_candidate_token"]
+        if totals["buy_candidate_token"] > 0 and totals["buy_quote_usd_known"] > 0 else None
+    )
+    totals["weighted_avg_sell_price_usd_estimated"] = (
+        totals["sell_quote_usd_known"] / totals["sell_candidate_token"]
+        if totals["sell_candidate_token"] > 0 and totals["sell_quote_usd_known"] > 0 else None
+    )
     if totals["buy_candidate_events"] + totals["sell_candidate_events"] == 0:
         state = "NO_VERIFIED_SWAP_EVIDENCE"
         confidence = "LOW"
@@ -565,6 +579,7 @@ def build_persian_report(target, market, flows, technical, sentiment, news, deci
         f"طبقه‌بندی جریان: {flows.get('classification')} · اطمینان: {flows.get('confidence')} · کیف‌پول بررسی‌شده: {flows.get('wallets_analyzed')}",
         f"نامزد خرید: {flows['totals']['buy_candidate_events']} رویداد / {fmt(flows['totals']['buy_candidate_token'], 4)} توکن",
         f"نامزد فروش: {flows['totals']['sell_candidate_events']} رویداد / {fmt(flows['totals']['sell_candidate_token'], 4)} توکن",
+        f"ارزش مظنه قابل محاسبه نامزد خرید/فروش: {fmt(flows['totals'].get('buy_quote_usd_known'), 2)}/{fmt(flows['totals'].get('sell_quote_usd_known'), 2)} دلار · میانگین قیمت خرید/فروش برآوردی: {fmt(flows['totals'].get('weighted_avg_buy_price_usd_estimated'), 10)}/{fmt(flows['totals'].get('weighted_avg_sell_price_usd_estimated'), 10)} دلار",
         f"ورود/خروج انتقالی غیرمعامله‌ای یا نامشخص: {flows['totals']['transfer_in_events']}/{flows['totals']['transfer_out_events']}",
         flows.get("critical_note", ""),
         "",
@@ -624,7 +639,7 @@ def build_persian_report(target, market, flows, technical, sentiment, news, deci
             delta = fmt(event.get("token_delta"), 8)
             quote = "، ".join(f"{asset}: {fmt(amount, 8)}" for asset, amount in (event.get("quote_asset_deltas") or {}).items()) or "مظنه نامشخص"
             signature = event.get("signature") or "امضا ناموجود"
-            lines.append(f"رویداد {event.get('interpretation')} · زمان {event_time} · تغییر مالک {delta} توکن · مظنه {quote} · ارزش مظنه برآوردی {fmt(event.get('quote_value_usd'), 4)} دلار · امضا {signature} · https://solscan.io/tx/{signature}")
+            lines.append(f"رویداد {event.get('interpretation')} · زمان {event_time} · تغییر مالک {delta} توکن · مظنه {quote} · ارزش مظنه برآوردی {fmt(event.get('quote_value_usd'), 4)} دلار · قیمت اجرای تاریخی برآوردی {fmt(event.get('historical_execution_price_usd_estimated'), 10)} دلار/توکن · امضا {signature} · https://solscan.io/tx/{signature}")
     lines += [
         "",
         "۸) مقایسه با اجرای قبلی",
