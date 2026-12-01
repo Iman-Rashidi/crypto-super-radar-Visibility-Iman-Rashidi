@@ -358,7 +358,7 @@ class SignalValidator:
                     "".join(cells),
                 )
             )
-        body = "".join(rows) or "<tr><td colspan='8'>هنوز سیگنال جهت‌دار قابل راست‌آزمایی ثبت نشده است.</td></tr>"
+        body = "".join(rows) or "<tr><td colspan='10'>هنوز سیگنال جهت‌دار قابل راست‌آزمایی ثبت نشده است.</td></tr>"
         return (
             "<div class='section-title'>راست‌آزمایی سیگنال‌های پژوهشی</div>"
             "<div class='cards'>" + "".join(cards) + "</div>"
