@@ -204,6 +204,27 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertEqual(event["dex_programs_seen"],["RAYDIUM_AMM_V4"])
 
 
+
+    def test_solana_owner_aggregate_delta_cannot_override_target_account_delta(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo": return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress": return [{"signature":"SeparateOwnerAccountSignature"}]
+                if method == "getTransaction":
+                    return {"transaction":{"message":{"accountKeys":["TokenAccountA","TokenAccountB","USDCAccountA"],
+                        "instructions":[{"programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v","accounts":["TokenAccountA","USDCAccountA"]}]}},
+                        "meta":{"preTokenBalances":[
+                            {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},
+                            {"accountIndex":1,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":0}},
+                            {"accountIndex":2,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}],
+                            "postTokenBalances":[
+                            {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},
+                            {"accountIndex":1,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":25}},
+                            {"accountIndex":2,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":40}}]}}
+                raise AssertionError(method)
+        wallets=RPCIntelligence()._solana_wallet_activity("Mint123",[{"address":"TokenAccountA","uiAmount":100}])
+        self.assertEqual(wallets[0]["recent_events"][0]["interpretation"],"TRANSFER_OR_OTHER")
+
     def test_solana_candidate_requires_quote_account_in_same_dex_instruction(self):
         class RPCIntelligence(MarketIntelligence):
             def _rpc(self, method, params):
