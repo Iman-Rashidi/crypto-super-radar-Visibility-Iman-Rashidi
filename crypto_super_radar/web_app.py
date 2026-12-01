@@ -6792,7 +6792,7 @@ let blofinInstrumentRecords=[];
                 close.addEventListener('click',async()=>{
                   const positionId=String(row.positionId||'');
                   const loss=Number.isFinite(pnl)&&pnl<0;
-                  const confirmText='فقط همین پوزیشن '+row.instId+' / '+(positionId||row.positionSide)+' بسته شود؟\n'
+                  const confirmText='فقط همین پوزیشن '+row.instId+' / '+(positionId||row.positionSide)+' بسته شود؟\\n'
                     +'PnL شناور فعلی: '+pnlText+'. '+(loss?'پوزیشن در ضرر است و بستن آن می‌تواند زیان را قطعی کند. ':'')
                     +'سفارش خروج Market به BloFin Demo فرستاده می‌شود.';
                   if(!window.confirm(confirmText))return;
