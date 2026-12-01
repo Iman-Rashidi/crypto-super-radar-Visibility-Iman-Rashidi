@@ -254,7 +254,7 @@ class MarketIntelligence:
                 continue
             entry = owners.setdefault(owner, {
                 "wallet": owner, "token_accounts": [], "token_balance": 0.0,
-                "recent_events": [], "_seen_signatures": set(),
+                "recent_events": [], "_transaction_cache": {},
             })
             balance = _num(account.get("uiAmount"))
             if balance is not None:
@@ -267,18 +267,25 @@ class MarketIntelligence:
                 continue
             for signature in signatures[:3]:
                 sig = signature.get("signature")
-                if not sig or sig in entry["_seen_signatures"]:
+                if not sig:
                     continue
-                entry["_seen_signatures"].add(sig)
-                try:
-                    tx = self._rpc("getTransaction", [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}])
-                except Exception:
-                    audit["transaction_fetch_failures"] += 1
-                    continue
+                # A signature can be returned for several sampled ATAs of one owner.
+                # Fetch it once, but evaluate it separately against every sampled ATA.
+                if sig not in entry["_transaction_cache"]:
+                    try:
+                        tx = self._rpc("getTransaction", [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}])
+                    except Exception:
+                        audit["transaction_fetch_failures"] += 1
+                        entry["_transaction_cache"][sig] = None
+                        continue
+                    entry["_transaction_cache"][sig] = tx
+                    if tx:
+                        audit["transactions_examined"] += 1
+                    else:
+                        audit["transactions_unavailable"] += 1
+                tx = entry["_transaction_cache"][sig]
                 if not tx:
-                    audit["transactions_unavailable"] += 1
                     continue
-                audit["transactions_examined"] += 1
                 meta = tx.get("meta") or {}
                 pre_rows = [x for x in meta.get("preTokenBalances", []) if x.get("owner") == owner]
                 post_rows = [x for x in meta.get("postTokenBalances", []) if x.get("owner") == owner]
@@ -368,7 +375,8 @@ class MarketIntelligence:
                 logs = meta.get("logMessages") or []
                 swap_hint = any("Instruction: Swap" in str(line) for line in logs)
                 entry["recent_events"].append({
-                    "signature": sig, "token_delta": delta,
+                    "signature": sig, "token_account": token_account,
+                    "token_delta": delta,
                     "sampled_account_token_delta": target_account_delta,
                     "direction": "INFLOW" if delta > 0 else "OUTFLOW" if delta < 0 else "NO_NET_OWNER_DELTA",
                     "quote_asset_deltas": quote_deltas, "dex_programs_seen": dex_programs,
@@ -378,10 +386,32 @@ class MarketIntelligence:
         self._last_wallet_activity_audit = audit
         result = []
         for owner in owners.values():
-            owner.pop("_seen_signatures", None)
             owner["token_accounts_sampled"] = len(owner["token_accounts"])
+            # Collapse repeated owner/signature rows only after every sampled ATA has
+            # been evaluated. Keep per-ATA deltas and let any corroborated ATA match
+            # preserve the unverified candidate classification.
+            events_by_signature = {}
+            for event in owner["recent_events"]:
+                sig = event.get("signature")
+                current = events_by_signature.get(sig)
+                account_evidence = {
+                    "token_account": event.get("token_account"),
+                    "delta": event.get("sampled_account_token_delta"),
+                }
+                if current is None:
+                    current = dict(event)
+                    current["sampled_account_deltas"] = [account_evidence]
+                    events_by_signature[sig] = current
+                    continue
+                current["sampled_account_deltas"].append(account_evidence)
+                if event.get("interpretation") in ("BUY_CANDIDATE_UNVERIFIED", "SELL_CANDIDATE_UNVERIFIED"):
+                    current["interpretation"] = event["interpretation"]
+                    current["sampled_account_token_delta"] = event.get("sampled_account_token_delta")
+                    current["matched_token_account"] = event.get("token_account")
+                    current["dex_programs_seen"] = sorted(set(current.get("dex_programs_seen", [])) | set(event.get("dex_programs_seen", [])))
+                current["swap_log_hint_unverified"] = current.get("swap_log_hint_unverified") or event.get("swap_log_hint_unverified")
             owner["recent_events"] = sorted(
-                owner["recent_events"], key=lambda event: event.get("slot") or 0, reverse=True)
+                events_by_signature.values(), key=lambda event: event.get("slot") or 0, reverse=True)
             owner["net_sampled_token_delta"] = sum(
                 event["token_delta"] for event in owner["recent_events"])
             owner["inflow_events"] = sum(event["direction"] == "INFLOW" for event in owner["recent_events"])
