@@ -3,7 +3,6 @@ name: Deploy read-only dashboard to Hugging Face Space
 on:
   push:
     branches:
-      - staging/challenge1-integration-2026-11-16
     paths:
       - app.py
       - hf-requirements.txt
