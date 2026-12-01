@@ -435,7 +435,8 @@ class RadarEngine:
         e=lambda x: html.escape(str(x if x is not None else "—"),quote=True)
         list_html=lambda values: "".join("<li>"+e(v)+"</li>" for v in values)
         return (f"<article class='token-report' dir='rtl'><h3>{e(r['title'])}</h3>"
-            f"<p><b>🟠 {e(r['status_fa'])}</b> · امتیاز پژوهشی {r['score']}/100</p>"
+            f"<p><b>🟠 {e(r['status_fa'])}</b> · امتیاز غربال {r['score']}/100 · پوشش داده {r['evidence_coverage_pct']:.1f}%</p>"
+            f"<p class='muted'>اجزای امتیاز: {e(json.dumps(r['score_components'],ensure_ascii=False))} · امتیاز، احتمال موفقیت نیست.</p>"
             f"<h4>🧾 بخش ۱ | شناسنامه و اعداد کلیدی</h4>"
             f"<p>شبکه: {e(r['chain'])} · قیمت: {e(r['price'])}<br>مقدار تقریبی با ۱۰۰ دلار: {e(r['buy_amount'])}<br>"
             f"نقدینگی: {e(r['liquidity'])} · حجم ۲۴ساعته: {e(r['volume24'])}<br>"
