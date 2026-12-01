@@ -66,6 +66,8 @@ jobs:
       BLOFIN_DEMO_TRADING_ENABLED: ${{ vars.BLOFIN_DEMO_TRADING_ENABLED || 'true' }}
       # Context-only entry relaxations are scoped to this Demo worker; risk, Groq, SL/TP and exits remain hard gates.
       CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE: 'true'
+      CHALLENGE_1_V2_TRADER_PERSONALITY: 'RISK_TAKER_V1'
+      BLOFIN_LIVE_ENABLED: 'false'
       # Legacy V1 and smoke-test paths remain disabled.
       BLOFIN_DEMO_AUTOPILOT_ENABLED: 'false'
       BLOFIN_DEMO_SMOKE_TEST_ENABLED: 'false'
@@ -143,9 +145,21 @@ jobs:
                   (cycle_id,),
               ).fetchone()
               count = int(row[0]) if row else 0
-              print(json.dumps({"cycle_id": cycle_id, "turso_rows": count, "expected_rows": 5}))
+              personality_row = connection.execute(
+                  "SELECT COUNT(*), SUM(CASE WHEN profile_id='RISK_TAKER_V1' THEN 1 ELSE 0 END) "
+                  "FROM trader_personality_observations WHERE cycle_id = ?",
+                  (cycle_id,),
+              ).fetchone()
+              personality_count = int(personality_row[0] or 0) if personality_row else 0
+              risk_taker_count = int(personality_row[1] or 0) if personality_row else 0
+              print(json.dumps({
+                  "cycle_id": cycle_id, "turso_rows": count, "expected_rows": 5,
+                  "personality_rows": personality_count, "risk_taker_rows": risk_taker_count,
+              }))
               if count != 5:
                   raise SystemExit("Turso cycle read-back did not return exactly five symbol records")
+              if personality_count != 5 or risk_taker_count != 5:
+                  raise SystemExit("Turso read-back did not return five RISK_TAKER_V1 observations")
           finally:
               connection.close()
           PY
