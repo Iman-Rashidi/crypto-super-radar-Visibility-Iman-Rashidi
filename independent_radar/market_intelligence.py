@@ -557,9 +557,19 @@ class MarketIntelligence:
             lines.append("مالک نمونه: <code>" + html.escape(str(wallet.get("wallet"))) + "</code> · موجودی توکن: " +
                 html.escape(str(wallet.get("token_balance"))) + " · مالکیت ذی‌نفع/هویت مستقل تأیید نشده")
             for event in wallet.get("recent_events", [])[:3]:
-                direction = "ورود" if event.get("direction") == "INFLOW" else "خروج"
+                direction_labels = {
+                    "INFLOW": "ورود خالص در مجموع حساب‌های مالک",
+                    "OUTFLOW": "خروج خالص در مجموع حساب‌های مالک",
+                    "NO_NET_OWNER_DELTA": "بدون تغییر خالص در مجموع حساب‌های مالک",
+                }
+                direction = direction_labels.get(event.get("direction"), "جهت خالص مالک نامشخص")
+                owner_delta = event.get("token_delta")
+                account_delta = event.get("sampled_account_token_delta")
+                delta_text = ("تغییر خالص مالک: " + (f"{owner_delta:+.8g}" if isinstance(owner_delta, (int, float)) else "ناموجود"))
+                if account_delta is not None:
+                    delta_text += " · تغییر ATA نمونه: " + (f"{account_delta:+.8g}" if isinstance(account_delta, (int, float)) else "ناموجود")
                 quote_deltas = event.get("quote_asset_deltas") or {}
-                quote_text = "، ".join(f"{asset}: {amount:+.8g}" for asset, amount in quote_deltas.items()) or "تغییر استیبل‌کوین ثبت نشده"
+                quote_text = "، ".join(f"{asset}: {amount:+.8g}" for asset, amount in quote_deltas.items()) or "تغییر خالص استیبل‌کوین مالک ثبت نشده"
                 programs = ", ".join(event.get("dex_programs_seen") or []) or "برنامه DEX شناسایی نشد"
                 block_time = event.get("block_time")
                 try:
@@ -567,7 +577,7 @@ class MarketIntelligence:
                 except (TypeError, ValueError, OverflowError, OSError):
                     event_time = "زمان نامعتبر"
                 lines.append(
-                    f"  • {direction} {event.get('token_delta'):.8g} توکن · {event.get('interpretation')} · "
+                    f"  • {direction} · {delta_text} توکن · {event.get('interpretation')} · "
                     f"مظنه: {html.escape(quote_text)} · DEX: {html.escape(programs)} · {html.escape(event_time)} · "
                     "<a href='https://solscan.io/tx/" + html.escape(str(event.get("signature"))) + "'>تراکنش</a>"
                 )
