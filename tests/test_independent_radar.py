@@ -301,6 +301,9 @@ class IndependentRadarTests(unittest.TestCase):
         }
         message=MarketIntelligence.format_persian(report)
         self.assertIn("NOT VERIFIED",message)
+        self.assertIn("نمونه مالکان یکتا: 2",message)
+        self.assertIn("رویدادهای ورود/خروج: 3/2",message)
+        self.assertIn("خرید/فروش را اثبات نمی‌کند",message)
 
     def test_whale_report_does_not_render_zero_owner_delta_as_outflow(self):
         report={
@@ -323,9 +326,6 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn("تغییر خالص مالک: +0",message)
         self.assertIn("تغییر ATA نمونه: +25",message)
         self.assertNotIn("خروج خالص در مجموع حساب‌های مالک",message)
-        self.assertIn("نمونه مالکان یکتا: 2",message)
-        self.assertIn("رویدادهای ورود/خروج: 3/2",message)
-        self.assertIn("خرید/فروش را اثبات نمی‌کند",message)
 
     def test_whale_event_report_exposes_quote_dex_and_timestamp_evidence(self):
         report={
