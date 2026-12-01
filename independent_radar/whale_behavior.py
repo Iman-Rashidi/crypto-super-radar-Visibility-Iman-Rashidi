@@ -15,6 +15,7 @@ import requests
 GECKO = "https://api.geckoterminal.com/api/v2"
 DEXSCREENER = "https://api.dexscreener.com/latest/dex/tokens/"
 BINANCE_TICKER = "https://api.binance.com/api/v3/ticker/price?symbol=SOLUSDT"
+BINANCE_24H = "https://api.binance.com/api/v3/ticker/24hr"
 GOOGLE_NEWS = "https://news.google.com/rss/search?q="
 POSITIVE_TERMS = ("partnership", "integration", "launch", "listing", "adoption",
                   "upgrade", "funding", "approval", "collaboration", "launches")
@@ -165,6 +166,23 @@ def fetch_sol_price_usd(session=None):
         return _number(payload.get("price"))
     except Exception:
         return None
+
+
+def fetch_market_benchmarks(session=None):
+    session = session or requests
+    result = {}
+    for symbol in ("BTCUSDT", "ETHUSDT", "SOLUSDT"):
+        try:
+            row = _get_json(session, BINANCE_24H, params={"symbol": symbol}, timeout=8)
+            result[symbol.replace("USDT", "")] = {
+                "status": "AVAILABLE",
+                "price_usd": _number(row.get("lastPrice")),
+                "change_24h_pct": _number(row.get("priceChangePercent")),
+                "quote_volume_24h_usd": _number(row.get("quoteVolume")),
+            }
+        except Exception as exc:
+            result[symbol.replace("USDT", "")] = {"status": "UNAVAILABLE", "reason": type(exc).__name__}
+    return result
 
 
 def analyze_wallet_flows(target, market, sol_price_usd=None):
@@ -397,7 +415,7 @@ def build_decision(target, market, flows, technical, sentiment, news):
     }
 
 
-def build_persian_report(target, market, flows, technical, sentiment, news, decision, history=None):
+def build_persian_report(target, market, flows, technical, sentiment, news, decision, history=None, benchmarks=None):
     def fmt(value, digits=4):
         value = _number(value)
         return f"{value:,.{digits}f}" if value is not None else "ناموجود"
@@ -431,6 +449,11 @@ def build_persian_report(target, market, flows, technical, sentiment, news, deci
         "۴) روان‌شناسی بازار و اخبار",
         f"شاخص Fear & Greed کلی بازار: {(sentiment or {}).get('value', 'ناموجود')} · {(sentiment or {}).get('classification', (sentiment or {}).get('status', 'ناموجود'))}",
         "این شاخص احساسات کل بازار است و جایگزین احساسات اختصاصی توکن نیست.",
+        "احساسات شبکه‌های اجتماعی: داده معتبر متصل نیست؛ از تعداد لایک/پست یا شایعه، احساسات ساختگی تولید نمی‌شود.",
+    ]
+    for asset, row in (benchmarks or {}).items():
+        lines.append(f"بازار مرجع {asset}: قیمت ${fmt(row.get('price_usd'), 4)} · تغییر ۲۴ساعت {fmt(row.get('change_24h_pct'), 2)}٪ · حجم {fmt(row.get('quote_volume_24h_usd'), 0)} دلار")
+    lines += [
     ]
     news_items = (news or {}).get("items") or []
     if news_items:
