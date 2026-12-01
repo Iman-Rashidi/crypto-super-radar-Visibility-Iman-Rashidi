@@ -32,7 +32,7 @@ def _age_hours(created_ms, now=None):
     if value is None or value <= 0: return None
     now=now or datetime.now(timezone.utc)
     created=datetime.fromtimestamp(value/1000,tz=timezone.utc)
-    if created > now.timestamp() * 0 + now.replace(tzinfo=timezone.utc).timestamp() + 60:
+    if (created-now).total_seconds() > 60:
         return None
     return max(0.0,(now-created).total_seconds()/3600)
 
@@ -366,7 +366,7 @@ class RadarEngine:
                 if snapshot_dt.tzinfo is None: snapshot_dt=snapshot_dt.replace(tzinfo=timezone.utc)
                 now_utc=datetime.now(timezone.utc)
                 snapshot_utc=snapshot_dt.astimezone(timezone.utc)
-                if snapshot_utc > now_utc + __import__("datetime").timedelta(seconds=60):
+                if (snapshot_utc-now_utc).total_seconds() > 60:
                     freshness="زمان Snapshot در آینده است؛ تازگی داده قابل تأیید نیست."
                 else:
                     age_minutes=max(0.0,(now_utc-snapshot_utc).total_seconds()/60)
