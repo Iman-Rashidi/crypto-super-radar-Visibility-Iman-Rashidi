@@ -80,7 +80,6 @@ from .ai_supervisor import (
     _run_two_reviewer_challenge1_supervisor_reviews,
 )
 from .execution_diagnostics import build_execution_error_diagnostic
-from .challenge1_v2_render_scheduler import run_scheduler
 
 ENGINE = WhaleAwareConfirmationEngine()
 STORE = ENGINE.whale_store
@@ -124,8 +123,8 @@ BLOFIN_STARTUP_RECONCILE_LOCK = threading.Lock()
 BLOFIN_STARTUP_RECONCILE_DONE = False
 BLOFIN_STARTUP_RECONCILE_THREAD = None
 BLOFIN_AUTOPILOT_THREAD = None
-# A dashboard operator may start/stop AutoPilot for this process without editing
-# Render environment variables. None means use the configured Render value.
+# Legacy process-local override retained for unit compatibility; this web runtime is retired.
+# Trading execution is controlled only by the GitHub Actions Demo worker.
 BLOFIN_AUTOPILOT_RUNTIME_OVERRIDE: bool | None = None
 
 
@@ -4625,9 +4624,9 @@ def _record_challenge1_audit(
                 ensure_ascii=False, sort_keys=True, default=str,
             )[:1750],
             "source_url": (
-                os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+                os.getenv("PUBLIC_APP_URL", "").rstrip("/")
                 + "/api/blofin/demo/audit/" + str(saved["cycle_id"])
-                if os.getenv("RENDER_EXTERNAL_URL", "").strip() else ""
+                if os.getenv("PUBLIC_APP_URL", "").strip() else ""
             ),
         })
         notion_status = "QUEUED"
@@ -7737,7 +7736,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            health = {"status": "ok", "commit": os.getenv("RENDER_GIT_COMMIT") or None}
+            health = {"status": "ok", "commit": os.getenv("GITHUB_SHA") or None}
             return self._send(200, json.dumps(health, separators=(",", ":")).encode(), "application/json")
         if parsed.path == "/api/blofin/demo-challenges":
             payload = {
@@ -11752,21 +11751,10 @@ async function loadBlofinInstruments(){
                             "message_fa": "ذخیره‌سازی پایدار Turso برای چرخه V2 آماده نیست.",
                             "orders_submitted": False,
                         }, ensure_ascii=False).encode(), "application/json; charset=utf-8")
-                    # V2 has its own 10-minute scheduler. The legacy worker deliberately
-                    # exits with V2_EXCLUSIVE, so treating its absence as WORKER_START_FAILED
-                    # caused the observed HTTP 503 even when V2 was correctly selected.
-                    if not _start_challenge1_v2_render_scheduler():
-                        return self._send(409, json.dumps({
-                            "status": "BLOCKED",
-                            "blocker": "V2_SCHEDULER_PREREQUISITES_NOT_MET",
-                            "message_fa": "زمان‌بند V2 آماده نیست؛ نقش WEB، کلیدهای V2 و Demo و خاموش‌بودن Smoke Test بررسی شوند.",
-                            "orders_submitted": False,
-                        }, ensure_ascii=False).encode(), "application/json; charset=utf-8")
-                    _set_blofin_demo_autopilot_runtime_override(True)
-                    _mark_challenge1_v2_autopilot_scheduled()
-                    return self._send(202, json.dumps({
-                        "status": "SCHEDULED", "enabled": True, "interval_seconds": 600,
-                        "message_fa": "زمان‌بند اتوپایلوت V2 فعال شد؛ نخستین چرخه پس از ۶۰۰ ثانیه اجرا می‌شود.",
+                    return self._send(410, json.dumps({
+                        "status": "RETIRED",
+                        "blocker": "GITHUB_ACTIONS_ONLY",
+                        "message_fa": "زمان‌بند قدیمی سرور غیرفعال است؛ چرخه CHALLENGE_1_V2 فقط از مسیر زمان‌بندی GitHub Actions اجرا می‌شود.",
                         "orders_submitted": False,
                     }, ensure_ascii=False).encode(), "application/json; charset=utf-8")
                 else:
@@ -14146,7 +14134,7 @@ def _blofin_activity_journal_snapshot(job_id: str, instrument_id: str, job: dict
         "reviewer_consensus": reviewer_consensus,
         "ai_consensus": consensus,
         "ai_reviews": ai_reviews,
-        "source_url": (os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/") + "/api/blofin/demo/autopilot/status") if os.getenv("RENDER_EXTERNAL_URL", "").strip() else "",
+        "source_url": (os.getenv("PUBLIC_APP_URL", "").rstrip("/") + "/api/blofin/demo/autopilot/status") if os.getenv("PUBLIC_APP_URL", "").strip() else "",
     }
 
 def _queue_blofin_activity_journal(job_id: str, instrument_id: str, job: dict) -> dict:
@@ -14419,7 +14407,7 @@ def _blofin_job_notion_events(job_id: str, instrument_id: str, job: dict) -> lis
         "experience_id": experience_id,
         "order_id": order_id,
         "position_id": position_id,
-        "source_url": (os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/") + "/api/blofin/demo/autopilot/status") if os.getenv("RENDER_EXTERNAL_URL", "").strip() else "",
+        "source_url": (os.getenv("PUBLIC_APP_URL", "").rstrip("/") + "/api/blofin/demo/autopilot/status") if os.getenv("PUBLIC_APP_URL", "").strip() else "",
         "input_data_type": "LIVE_MARKET",
         "reviewer_consensus": consensus_status,
     }
@@ -14692,55 +14680,13 @@ def _start_notion_sync_worker() -> None:
         NOTION_SYNC_THREAD.start()
 
 
-CHALLENGE1_V2_RENDER_SCHEDULER_THREAD = None
-CHALLENGE1_V2_RENDER_SCHEDULER_START_LOCK = threading.Lock()
-
-
-def _start_challenge1_v2_render_scheduler() -> bool:
-    """Start the exclusive 10-minute V2 Demo scheduler in the WEB process."""
-    global CHALLENGE1_V2_RENDER_SCHEDULER_THREAD
-    from .challenge1_v2_render_scheduler import scheduler_is_configured
-    if not scheduler_is_configured(os.environ):
-        return False
-
-    def run_v2_cycle() -> None:
-        from .challenge1_v2_autopilot import main as run_v2_main
-        run_v2_main()
-
-    with CHALLENGE1_V2_RENDER_SCHEDULER_START_LOCK:
-        if CHALLENGE1_V2_RENDER_SCHEDULER_THREAD is not None and CHALLENGE1_V2_RENDER_SCHEDULER_THREAD.is_alive():
-            return True
-        CHALLENGE1_V2_RENDER_SCHEDULER_THREAD = threading.Thread(
-            target=run_scheduler,
-            kwargs={"cycle_runner": run_v2_cycle, "cycle_lock": BLOFIN_AUTOPILOT_LOCK, "interval_seconds": 600},
-            daemon=True, name="challenge1-v2-render-autopilot",
-        )
-        CHALLENGE1_V2_RENDER_SCHEDULER_THREAD.start()
-        return CHALLENGE1_V2_RENDER_SCHEDULER_THREAD.is_alive()
-
-
-def _mark_challenge1_v2_autopilot_scheduled() -> None:
-    """Publish the WEB scheduler state only after its thread has started."""
-    from .challenge1_v2_render_scheduler import scheduled_status_fields
-    with LOCK:
-        BLOFIN_AUTOPILOT_STATE.update(scheduled_status_fields())
-    _persist_blofin_autopilot_state()
-
 
 def main():
-    port = int(os.getenv("PORT", "10000"))
-    host = os.getenv("HOST", "0.0.0.0")
-    server = ThreadingHTTPServer((host, port), Handler)
-    role = os.getenv("BLOFIN_DEMO_AUTOPILOT_ROLE", "WEB").strip().upper() or "WEB"
-    if role == "WEB":
-        _start_notion_sync_worker()
-        _start_blofin_demo_position_manager()
-    _start_blofin_demo_autopilot()
-    if role == "WEB" and _blofin_demo_autopilot_enabled():
-        if _start_challenge1_v2_render_scheduler():
-            _mark_challenge1_v2_autopilot_scheduled()
-    print(f"CRYPTO SUPER RADAR listening on {host}:{port}")
-    server.serve_forever()
+    """Prevent accidental restart of the retired Render web runtime."""
+    raise RuntimeError(
+        "Legacy Render web runtime is retired. Use the Hugging Face read-only dashboard "
+        "and the GitHub Actions Challenge 1 V2 Demo worker."
+    )
 
 
 if __name__ == "__main__":
