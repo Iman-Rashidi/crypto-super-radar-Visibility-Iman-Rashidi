@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: independent-radar-wallet-finder
+  group: independent-radar-wallet-finder-bounded
   cancel-in-progress: true
 
 jobs:
