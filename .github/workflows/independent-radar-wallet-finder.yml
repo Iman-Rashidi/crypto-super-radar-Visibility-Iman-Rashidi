@@ -1,0 +1,45 @@
+name: Independent Radar read-only wallet finder
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - independent-radar/report-integrity-2026-12-01
+    paths:
+      - scripts/run_independent_radar_wallet_finder.py
+      - independent_radar/market_intelligence.py
+      - .github/workflows/independent-radar-wallet-finder.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: independent-radar-wallet-finder
+  cancel-in-progress: false
+
+jobs:
+  wallet-finder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: independent-radar/report-integrity-2026-12-01
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install read-only scan dependency
+        run: python -m pip install --disable-pip-version-check requests
+      - name: Run wallet finder for DER, Upcember and SHT
+        env:
+          INDEPENDENT_RADAR_SOLANA_RPC: https://api.mainnet-beta.solana.com
+          WALLET_FINDER_OUTPUT: wallet-finder-report.json
+        run: python scripts/run_independent_radar_wallet_finder.py
+      - name: Upload wallet finder evidence report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: independent-radar-wallet-finder-report
+          path: wallet-finder-report.json
+          if-no-files-found: warn
+          retention-days: 14
