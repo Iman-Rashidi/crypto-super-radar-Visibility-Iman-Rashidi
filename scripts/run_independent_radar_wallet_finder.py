@@ -10,6 +10,10 @@ import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+import sys
+
+# Make the repository package importable when this file is executed by path.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from independent_radar.market_intelligence import MarketIntelligence
 
