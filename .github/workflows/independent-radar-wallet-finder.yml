@@ -2,6 +2,8 @@ name: Independent Radar read-only wallet finder
 
 on:
   workflow_dispatch:
+  # GitHub cron runs from the default branch only; this schedule becomes active
+  # after the workflow is merged into the repository default branch.
   schedule:
     - cron: '*/30 * * * *'
   push:
@@ -18,7 +20,7 @@ permissions:
 
 concurrency:
   group: independent-radar-wallet-finder
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   wallet-finder:
