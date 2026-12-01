@@ -174,10 +174,17 @@ class WhaleBehaviourAnalysisTests(unittest.TestCase):
         market = {"price_usd": 0.1, "price_change_24h_pct": -8,
                   "liquidity_usd": 50000, "fdv_usd": 500000,
                   "volume_24h_usd": 10000, "buys_24h": 30, "sells_24h": 20}
-        flows = analyze_wallet_flows(target, market, sol_price_usd=50)
+        flows = analyze_wallet_flows(
+            target, market, sol_price_usd=50,
+            sentiment={"value": 18},
+            news={"items": [{"rule_based_tone": "NEGATIVE"}]},
+            benchmarks={"BTC": {"change_24h_pct": -3}, "SOL": {"change_24h_pct": -6}},
+        )
         self.assertEqual(flows["totals"]["quote_usd_known"], 100)
         self.assertEqual(flows["wallets"][0]["motive_confidence"], "LOW_UNVERIFIED")
         self.assertIn("خرید در افت", flows["wallets"][0]["motive_hypothesis"])
+        self.assertTrue(any("BTC" in item for item in flows["wallets"][0]["motive_evidence"]))
+        self.assertEqual(flows["wallets"][0]["motive_context"]["negative_news_count"], 1)
         decision = build_decision(target, market, flows, {}, {"status": "AVAILABLE"}, {"status": "NO_MATCHES"})
         report = build_persian_report(target, market, flows, {}, {"value": 20}, {"items": []},
                                       decision, {"status": "NO_COMPARABLE_WALLETS"})
