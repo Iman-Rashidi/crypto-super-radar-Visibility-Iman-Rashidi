@@ -91,6 +91,15 @@ class SignalValidationJournalTests(unittest.TestCase):
         self.assertEqual(one_hour["direction_correct"], 1)
         self.assertAlmostEqual(one_hour["gross_return_pct"], 10.0, places=6)
 
+    def test_dashboard_displays_source_provenance(self):
+        issued = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+        self.validator.record_discoveries([self.row()], observed_at=issued)
+        dashboard = self.validator.dashboard_html()
+        self.assertIn("DEXSCREENER", dashboard)
+        self.assertIn("2026-12-01T10:00:00+00:00", dashboard)
+        self.assertIn("<th>منبع داده</th>", dashboard)
+        self.assertIn("<th>زمان منبع UTC</th>", dashboard)
+
     def test_additive_migration_preserves_legacy_tables(self):
         legacy_path = os.path.join(self.temp.name, "legacy.sqlite")
         with sqlite3.connect(legacy_path) as db:
