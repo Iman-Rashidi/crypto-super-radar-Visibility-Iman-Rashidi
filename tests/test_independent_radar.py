@@ -42,6 +42,9 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn("داده معتبر معاملات نهنگ در دسترس نیست",telegram)
         self.assertIn("امنیت قرارداد ممیزی نشده",telegram)
         self.assertIn("token-report",dashboard)
+        self.assertIn("background-color:#ffffff !important",dashboard)
+        self.assertIn("color:#0f172a !important",dashboard)
+        self.assertIn("border:1px solid #cbd5e1 !important",dashboard)
         self.assertIn(row["token_address"],telegram)
 
 
@@ -367,6 +370,10 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn('with gr.Tab("📊 داشبورد نظارتی · Turso"):', host)
         self.assertIn(".gradio-container [role=tablist]", host)
         self.assertIn(".csr .card *{color:#f8fafc!important}", host)
+        self.assertIn("#ir-shell .token-report", radar)
+        self.assertIn("background-color:#ffffff !important", radar)
+        self.assertIn("color:#0f172a !important", radar)
+        self.assertIn("border:1px solid #cbd5e1 !important", radar)
         self.assertIn('build_app()', host)
         self.assertIn('from crypto_super_radar.database import connect_database', host)
         radar = (Path(__file__).resolve().parents[1] / "independent_radar" / "app.py").read_text(encoding="utf-8")

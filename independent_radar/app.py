@@ -166,8 +166,31 @@ body,.gradio-container{background:#f8fafc!important;color:#0f172a!important;font
 #ir-shell .tag.warn{background:#493514;color:#fcd34d}#ir-shell .tag.bad{background:#4b2029;color:#fda4af}
 #ir-shell .notice{background:#2b2415;border-color:#6b4c1e;color:#fcd38d}
 #ir-shell #ir-status{background:#0b1b2c;border-color:#25435e;color:#b8cce0}
-.token-report{background:#0d1b2b;border-color:#20374f;color:#cbd8e6}
-.token-report h3{color:#e2edf7}.token-report h4{color:#5eead4}.token-report a{color:#67e8f9}
+/* Explicit light surfaces for every content card in the Independent Radar tab.
+   These declarations intentionally win over Gradio/browser dark-mode defaults. */
+#ir-shell .card,#ir-shell .market,#ir-shell .table-wrap,#ir-shell .token-report,#ir-shell .notice{
+  background-color:#ffffff !important;
+  border:1px solid #cbd5e1 !important;
+}
+#ir-shell .section-title,
+#ir-shell .card *,#ir-shell .market *,#ir-shell .table-wrap *,
+#ir-shell .token-report *,#ir-shell .notice *{
+  color:#0f172a !important;
+}
+#ir-shell .token-report{
+  background-color:#ffffff !important;
+  color:#0f172a !important;
+  border:1px solid #cbd5e1 !important;
+}
+#ir-shell .token-report h1,#ir-shell .token-report h2,#ir-shell .token-report h3,
+#ir-shell .token-report h4,#ir-shell .token-report h5,#ir-shell .token-report h6,
+#ir-shell .token-report p,#ir-shell .token-report b,#ir-shell .token-report strong,
+#ir-shell .token-report span,#ir-shell .token-report li,#ir-shell .token-report code,
+#ir-shell .token-report a,#ir-shell .token-report td,#ir-shell .token-report th{
+  color:#0f172a !important;
+}
+#ir-shell .table-wrap th{background-color:#f1f5f9 !important}
+#ir-shell .token-report a{text-decoration:underline !important}
 
 """
 

@@ -410,7 +410,7 @@ class RadarEngine:
         r=cls.build_token_report(row)
         e=lambda x: html.escape(str(x if x is not None else "—"),quote=True)
         list_html=lambda values: "".join("<li>"+e(v)+"</li>" for v in values)
-        return (f"<article class='token-report' dir='rtl'><h3>{e(r['title'])}</h3>"
+        return (f"<article class='token-report' dir='rtl' style='background-color:#ffffff !important;color:#0f172a !important;border:1px solid #cbd5e1 !important'><h3>{e(r['title'])}</h3>"
             f"<p><b>🟠 {e(r['status_fa'])}</b> · امتیاز پژوهشی {r['score']}/100</p>"
             f"<h4>🧾 بخش ۱ | شناسنامه و اعداد کلیدی</h4>"
             f"<p>شبکه: {e(r['chain'])} · قیمت: {e(r['price'])}<br>مقدار تقریبی با ۱۰۰ دلار: {e(r['buy_amount'])}<br>"
