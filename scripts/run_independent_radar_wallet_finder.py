@@ -17,6 +17,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import requests
 from independent_radar.market_intelligence import MarketIntelligence
+from independent_radar.whale_behavior import (
+    analyze_wallet_flows, build_decision, build_persian_report,
+    compare_snapshots, fetch_related_news, fetch_sol_price_usd,
+    fetch_token_market,
+)
 
 TARGETS = [
     {"symbol": "DER", "chain_id": "solana", "token_address": "EhjFw3uP8jiB3iG8v8gdPDPDbRqp8HFPP38qsn1opump"},
@@ -30,7 +35,8 @@ TOKEN_PROGRAMS = {
 }
 BURN_ADDRESSES = {"1nc1nerator11111111111111111111111111111111"}
 WHALE_MIN_SUPPLY_SHARE_PCT = float(os.getenv("WALLET_FINDER_WHALE_MIN_SHARE_PCT", "0.50"))
-MAX_ACTIVITY_TOKEN_ACCOUNTS = 10
+MAX_ACTIVITY_TOKEN_ACCOUNTS = 80
+MAX_SIGNATURES_PER_TOKEN_ACCOUNT = 5
 RPC_TIMEOUT_SECONDS = 10
 
 
@@ -142,6 +148,7 @@ def discover_token_accounts(mint):
         "getAccountInfo", [mint, {"encoding": "jsonParsed", "commitment": "confirmed"}]
     )
     mint_account = (mint_info or {}).get("value") or {}
+    mint_parsed = (((mint_account.get("data") or {}).get("parsed") or {}).get("info") or {})
     token_program = mint_account.get("owner")
     if token_program not in TOKEN_PROGRAMS:
         raise RuntimeError("TOKEN_PROGRAM_UNKNOWN_OR_UNSUPPORTED:" + str(token_program))
@@ -175,6 +182,9 @@ def discover_token_accounts(mint):
         "mint_info_rpc": mint_rpc,
         "holder_scan_rpc": endpoint,
         "token_accounts_discovered": len(accounts),
+        "mint_authority": mint_parsed.get("mintAuthority"),
+        "freeze_authority": mint_parsed.get("freezeAuthority"),
+        "mint_extensions": mint_parsed.get("extensions") or [],
     }
 
 
@@ -232,18 +242,20 @@ def scan_target(target, intelligence):
 
     holders, ordered_accounts = aggregate_holder_accounts(accounts, supply_amount)
     whales = [row for row in holders if row["classification"] == "WHALE_CANDIDATE_UNVERIFIED"]
-    # Activity sampling is deliberately separate from holder enumeration.
-    # Only the largest 10 token accounts are inspected for recent signatures.
-    activity = {}
-    if ordered_accounts:
+    # Sample recent transactions for every discovered whale-owned token account.
+    # The signature window remains bounded and the report declares this limitation.
+    whale_owners = {row["wallet"] for row in whales}
+    whale_accounts = [row for row in ordered_accounts if row.get("owner") in whale_owners]
+    activity = []
+    if whale_accounts:
         try:
             activity = intelligence._solana_wallet_activity(
-                target["token_address"], ordered_accounts[:MAX_ACTIVITY_TOKEN_ACCOUNTS]
+                target["token_address"], whale_accounts,
+                signature_limit=MAX_SIGNATURES_PER_TOKEN_ACCOUNT,
+                max_accounts=MAX_ACTIVITY_TOKEN_ACCOUNTS,
             )
         except Exception as exc:
             errors.append({"stage": "WALLET_ACTIVITY_SAMPLE", "type": type(exc).__name__, "error": str(exc)[:300]})
-    else:
-        activity = []
 
     for whale in whales:
         whale["explorer_url"] = "https://explorer.solana.com/address/" + whale["wallet"]
@@ -278,8 +290,11 @@ def scan_target(target, intelligence):
         "whale_wallets": whales,
         "top_wallets": holders[:100],
         "activity_sampling": {
-            "scope": "TOP_10_TOKEN_ACCOUNTS_ONLY",
-            "accounts_sampled": min(len(ordered_accounts), MAX_ACTIVITY_TOKEN_ACCOUNTS),
+            "scope": "WHALE_OWNED_TOKEN_ACCOUNTS_RECENT_SIGNATURE_SAMPLE",
+            "accounts_available": len(whale_accounts),
+            "accounts_sampled": min(len(whale_accounts), MAX_ACTIVITY_TOKEN_ACCOUNTS),
+            "signature_limit_per_account": MAX_SIGNATURES_PER_TOKEN_ACCOUNT,
+            "whale_owners_not_sampled": max(0, len(whales) - len(activity or [])),
             "owner_activity_records": len(activity or []),
             "audit": getattr(intelligence, "_last_wallet_activity_audit", {}),
         },
@@ -288,8 +303,8 @@ def scan_target(target, intelligence):
             "Wallet owner is an on-chain token-account authority, not verified beneficial identity.",
             "A whale candidate is based on aggregate share of token supply, not verified human ownership.",
             "Pool, exchange, custody, vesting and program-controlled wallets require separate labeling and are not automatically excluded.",
-            "Recent activity is sampled separately and is not complete transaction history.",
-            "Cross-run accumulation/distribution history is not persisted by this workflow yet.",
+            "Recent activity samples up to five recent signatures per whale-owned token account; it is not complete transaction history.",
+            "Cross-run balance comparison is available only when the previous successful artifact is downloaded; long-term history remains bounded by artifact retention.",
             "Buy/sell candidates remain unverified unless independently corroborated.",
         ],
     }
@@ -349,10 +364,69 @@ def main() -> int:
             "Full discovery depends on the selected RPC allowing getProgramAccounts for the mint's token program.",
             "If full enumeration is blocked, the report falls back to at most 20 largest token accounts and is explicitly partial.",
             "A wallet candidate is not proof of beneficial ownership, whale intent, or buy/sell activity.",
-            "This workflow currently produces per-run snapshots; it does not yet compare balances across runs.",
+            "Cross-run comparisons require the prior successful workflow artifact; comparisons are snapshots, not proof of trading intent.",
             "No private keys are accessed, no transaction is signed, no funds are moved, and no Telegram message is sent.",
         ],
     }
+    previous_path = Path(os.getenv("WALLET_FINDER_PREVIOUS_OUTPUT", "previous-wallet-report/wallet-finder-report.json"))
+    previous_report = None
+    if previous_path.exists():
+        try:
+            previous_report = json.loads(previous_path.read_text(encoding="utf-8"))
+        except Exception:
+            previous_report = None
+    history = compare_snapshots(output, previous_report)
+    output["history_comparison"] = history
+    sol_price = fetch_sol_price_usd()
+    for target in results:
+        market = fetch_token_market(target.get("token_address"), target.get("symbol"))
+        news = fetch_related_news(target.get("token_address"), target.get("symbol"), target.get("name"))
+        technical = {}
+        if market.get("status") == "AVAILABLE" and market.get("pool_address"):
+            try:
+                technical, technical_errors = intelligence._technical(
+                    {"chain_id": "solana", "pair_address": market.get("pool_address")}, None
+                )
+                if technical_errors:
+                    target.setdefault("errors", []).append({
+                        "stage": "MULTI_TIMEFRAME_TECHNICAL",
+                        "errors": technical_errors,
+                    })
+            except Exception as exc:
+                target.setdefault("errors", []).append({
+                    "stage": "MULTI_TIMEFRAME_TECHNICAL", "type": type(exc).__name__
+                })
+        sentiment = intelligence._fear_greed()
+        flows = analyze_wallet_flows(target, market, sol_price_usd=sol_price)
+        decision = build_decision(target, market, flows, technical, sentiment, news)
+        token_history = {
+            "status": history.get("status"),
+            "previous_snapshot_at": history.get("previous_snapshot_at"),
+            "wallet_changes": [
+                row for row in history.get("wallet_changes", [])
+                if row.get("symbol") == target.get("symbol")
+            ],
+        }
+        token_history["compared_wallets"] = len(token_history["wallet_changes"])
+        target["market_snapshot"] = market
+        target["sol_reference_price_usd"] = sol_price
+        target["market_psychology"] = sentiment
+        target["related_news"] = news
+        target["technical_multi_timeframe"] = technical
+        target["whale_behavior"] = flows
+        target["decision"] = decision
+        target["history_comparison"] = token_history
+        target["persian_analysis"] = build_persian_report(
+            target, market, flows, technical, sentiment, news, decision, token_history
+        )
+    output["summary"]["targets_with_market_price"] = sum(
+        (x.get("market_snapshot") or {}).get("price_usd") is not None for x in results
+    )
+    output["summary"]["targets_with_whale_swap_candidates"] = sum(
+        ((x.get("whale_behavior") or {}).get("totals") or {}).get("buy_candidate_events", 0)
+        + ((x.get("whale_behavior") or {}).get("totals") or {}).get("sell_candidate_events", 0) > 0
+        for x in results
+    )
     output_path = Path(os.getenv("WALLET_FINDER_OUTPUT", "wallet-finder-report.json"))
     output_path.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(output["summary"], ensure_ascii=False), flush=True)
