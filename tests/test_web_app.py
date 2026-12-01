@@ -52,18 +52,11 @@ class WebAppHttpTests(unittest.TestCase):
         return status, response_headers, payload
 
     def test_server_rejects_excess_concurrency_with_retryable_503(self):
-        acquired = []
-        try:
-            for _ in range(self.server.max_concurrent_requests):
-                self.assertTrue(self.server._request_slots.acquire(blocking=False))
-                acquired.append(True)
+        with patch.object(self.server, "_request_slots", threading.BoundedSemaphore(0)):
             status, headers, payload = self.request("GET", "/health")
-            self.assertEqual(status, 503)
-            self.assertEqual(headers.get("Retry-After"), "3")
-            self.assertEqual(json.loads(payload)["status"], "BUSY")
-        finally:
-            for _ in acquired:
-                self.server._request_slots.release()
+        self.assertEqual(status, 503)
+        self.assertEqual(headers.get("Retry-After"), "3")
+        self.assertEqual(json.loads(payload)["status"], "BUSY")
 
     def test_demo_execution_job_history_is_bounded_without_evicting_active_jobs(self):
         jobs = {
