@@ -6865,8 +6865,8 @@ let blofinInstrumentRecords=[];
                 manualOrderStatus.textContent='نماد، حجم، حد ضرر و حد سود همگی الزامی‌اند.';
                 return;
               }
-              const preview='سفارش '+direction+' Market برای '+instrument+' در BloFin DEMO ارسال شود؟\n'
-                +'حجم: '+size+' · SL: '+stop+' · TP: '+target+' · اهرم: ایزوله 1x.\n'
+              const preview='سفارش '+direction+' Market برای '+instrument+' در BloFin DEMO ارسال شود؟\\n'
+                +'حجم: '+size+' · SL: '+stop+' · TP: '+target+' · اهرم: ایزوله 1x.\\n'
                 +'اگر روی همین نماد پوزیشن/سفارش باز وجود داشته باشد، ورود متوقف می‌شود.';
               if(!window.confirm(preview))return;
               await runManualAction('/api/blofin/demo/manual-open',{
