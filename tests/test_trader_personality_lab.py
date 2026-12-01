@@ -24,7 +24,7 @@ def valid_candidate(**overrides):
 def test_risk_taker_labels_valid_lower_score_as_candidate_without_order_authority():
     observed = evaluate_risk_taker_observation(valid_candidate(), cycle_id="cycle-1")
     assert observed["profile_id"] == PROFILE_ID
-    assert observed["profile_decision"] == "RISK_TAKER_ENTRY_CANDIDATE"
+    assert observed["profile_decision"] == "ALPHA_ENTRY_CANDIDATE"
     assert observed["missed_opportunity_candidate"] is True
     assert observed["execution_authority"] == "NONE_TELEMETRY_ONLY"
 
@@ -83,7 +83,7 @@ def test_persist_result_writes_profile_observation_and_base_cycle_without_order_
         "FROM trader_personality_observations"
     ).fetchone()
     assert row[0] == PROFILE_ID
-    assert row[1] == "RISK_TAKER_ENTRY_CANDIDATE"
+    assert row[1] == "ALPHA_ENTRY_CANDIDATE"
     assert row[2] == 1
     payload = json.loads(row[3])
     assert payload["execution_authority"] == "NONE_TELEMETRY_ONLY"
@@ -95,7 +95,7 @@ def test_persist_result_writes_profile_observation_and_base_cycle_without_order_
     connection.close()
 
 
-def test_risk_taker_demo_uses_40_point_floor_only_with_demo_guards():
+def test_alpha_demo_uses_38_point_floor_only_with_demo_guards():
     import os
     from unittest.mock import patch
     from crypto_super_radar.challenge1_v2 import entry_score_meets_threshold
@@ -107,8 +107,8 @@ def test_risk_taker_demo_uses_40_point_floor_only_with_demo_guards():
         "BLOFIN_LIVE_ENABLED": "false",
     }
     with patch.dict(os.environ, env, clear=True):
-        assert entry_score_meets_threshold(40.0)
-        assert not entry_score_meets_threshold(39.99)
+        assert entry_score_meets_threshold(38.0)
+        assert not entry_score_meets_threshold(37.99)
 
 
 def test_baseline_and_live_context_keep_55_point_entry_floor():
