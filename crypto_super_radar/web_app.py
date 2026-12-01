@@ -13662,15 +13662,11 @@ def _start_notion_sync_worker() -> None:
 
 
 def main():
+    """Run the Render dashboard HTTP server only; trading workers remain external."""
     port = int(os.getenv("PORT", "10000"))
     host = os.getenv("HOST", "0.0.0.0")
     server = ThreadingHTTPServer((host, port), Handler)
-    role = os.getenv("BLOFIN_DEMO_AUTOPILOT_ROLE", "WEB").strip().upper() or "WEB"
-    if role == "WEB":
-        _start_notion_sync_worker()
-        _start_blofin_demo_position_manager()
-    _start_blofin_demo_autopilot()
-    print(f"CRYPTO SUPER RADAR listening on {host}:{port}")
+    print(f"CRYPTO SUPER RADAR read-only web dashboard listening on {host}:{port}", flush=True)
     server.serve_forever()
 
 
