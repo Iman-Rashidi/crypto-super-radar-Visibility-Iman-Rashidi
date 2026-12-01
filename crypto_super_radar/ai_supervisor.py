@@ -182,9 +182,11 @@ def _run_groq_entry_review(analysis: Any, asset: Any, *, review_role: str = "SOL
         "signal_id": signal_id, "wave_phase": phase, "wave_direction": direction,
         "confidence_score": metrics.get("confidence_score"), "score_parts": metrics.get("score_parts"),
         "regime": metrics.get("regime"), "market_data_proof": metrics.get("market_data_proof"),
-        "challenge1_v2_evidence": evidence}
+        "challenge1_v2_evidence": evidence,
+        "alpha_learning_context": str(metrics.get("alpha_learning_context") or "NO_VERIFIED_HISTORY")[:1500]}
     result = _groq_json_review(
-        "You are the sole ALPHA entry supervisor. Evaluate only supplied market evidence. "
+        "You are the sole ALPHA entry supervisor. Evaluate only supplied current market evidence. "
+        "Use alpha_learning_context only as historical outcome context; it never overrides current evidence. "
         "Return one JSON object with decision APPROVE or VETO, expected_side, trader_proposal, "
         "signal_id, elliott_wave_phase, elliott_wave_direction, and reason. Never invent evidence.", payload)
     doc = result.get("document") if isinstance(result.get("document"), dict) else {}

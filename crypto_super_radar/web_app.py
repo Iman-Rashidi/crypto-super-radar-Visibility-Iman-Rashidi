@@ -1093,6 +1093,32 @@ def _v2_status_fa(status: Any) -> str:
     }.get(str(status or "").upper(), str(status or "وضعیت نامشخص"))
 
 
+
+def _alpha_dashboard_snapshot() -> dict:
+    """Return a read-only ALPHA/Turso snapshot; local ephemeral SQLite is not accepted."""
+    connection = None
+    try:
+        from .database import connect_database, storage_backend
+        from .alpha_learning import alpha_dashboard_snapshot
+        if storage_backend() != "TURSO_CLOUD_SQLITE":
+            raise RuntimeError("DURABLE_TURSO_NOT_CONFIGURED")
+        connection = connect_database()
+        return alpha_dashboard_snapshot(connection)
+    except Exception as exc:
+        return {
+            "status": "UNAVAILABLE", "personality": "ALPHA", "active": False,
+            "fear_greed": {"status": "UNAVAILABLE", "index": None, "label": "UNAVAILABLE"},
+            "groq_recent_votes": [], "learning_memory": {"status": "UNAVAILABLE"},
+            "error_type": type(exc).__name__, "read_only": True, "orders_submitted": False,
+        }
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+
 def _blofin_v2_public_cycle_snapshot() -> dict:
     """Read and expose the latest five public market rows from Turso with a short read-only cache."""
     now = time.monotonic()
@@ -7813,6 +7839,11 @@ class Handler(BaseHTTPRequestHandler):
                     outbox.close()
                 if activity_journal is not None:
                     activity_journal.close()
+        if parsed.path == "/api/alpha/status":
+            payload = _alpha_dashboard_snapshot()
+            return self._send(200 if payload.get("status") == "OK" else 503,
+                              json.dumps(payload, ensure_ascii=False, default=str).encode(),
+                              "application/json; charset=utf-8")
         if parsed.path == "/api/blofin/demo/v2-autopilot/latest-public":
             payload = _blofin_v2_public_cycle_snapshot()
             return self._send(200 if payload.get("status") == "OK" else 503,
@@ -11349,6 +11380,47 @@ async function loadBlofinInstruments(){
             }catch(e){st.textContent='سرویس جست‌وجوی DEX در دسترس نیست.';}finally{b.disabled=false;}
           });
           q.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();b.click();}});
+        })();
+        </script>
+        <section class="card" id="alpha-personality-panel">
+          <h2>شخصیت معاملاتی ALPHA</h2>
+          <p id="alpha-active-status" class="muted">در حال دریافت وضعیت از Turso...</p>
+          <div class="grid">
+            <div><strong>ترس و طمع بازار</strong><p id="alpha-fear-greed">UNAVAILABLE</p></div>
+            <div><strong>حافظه یادگیری Turso</strong><p id="alpha-learning-summary">UNAVAILABLE</p></div>
+          </div>
+          <p><strong>آخرین رأی‌های ناظر Groq</strong></p>
+          <ul id="alpha-groq-votes"><li>در انتظار داده معتبر</li></ul>
+          <p class="muted" id="alpha-observation">آخرین مشاهده ALPHA: UNAVAILABLE</p>
+        </section>
+        <script>
+        (async function(){
+          const el=id=>document.getElementById(id);
+          try {
+            const response=await fetch('/api/alpha/status',{cache:'no-store'});
+            const data=await response.json();
+            el('alpha-active-status').textContent=data.status==='OK'
+              ? ('ALPHA · '+(data.active?'فعال در چرخه اخیر Demo':'در چرخه اخیر فعال نیست'))
+              : 'وضعیت ALPHA/Turso در دسترس نیست: '+(data.error_type||data.status||'UNAVAILABLE');
+            const fg=data.fear_greed||{};
+            el('alpha-fear-greed').textContent=fg.status==='AVAILABLE'
+              ? (fg.index+'/100 · '+fg.label+' · '+((data.latest_observation||{}).symbol||''))
+              : 'UNAVAILABLE · شواهد کامل قیمت/حجم/Funding/واگرایی موجود نیست';
+            const memory=data.learning_memory||{};
+            el('alpha-learning-summary').textContent=memory.status==='AVAILABLE'
+              ? ('تصمیم‌ها '+memory.decision_count+' · نتایج نهایی '+memory.outcome_count+' · منتظر نتیجه '+memory.pending_outcome_count+' · صحت زنجیره '+(memory.integrity||{}).status)
+              : (memory.status||'UNAVAILABLE');
+            const votes=Array.isArray(data.groq_recent_votes)?data.groq_recent_votes:[];
+            const list=el('alpha-groq-votes');list.replaceChildren();
+            if(!votes.length){const li=document.createElement('li');li.textContent='رأی ثبت‌شده‌ای موجود نیست';list.appendChild(li);}
+            votes.forEach(v=>{const li=document.createElement('li');li.textContent=[v.model,v.decision,v.verified?'تأییدشده':'اعتبارسنجی‌نشده',v.reason].filter(Boolean).join(' · ');list.appendChild(li);});
+            const obs=data.latest_observation||{};
+            el('alpha-observation').textContent='آخرین مشاهده: '+(obs.symbol||'UNAVAILABLE')+' · '+(obs.profile_decision||'UNAVAILABLE')+' · '+(obs.observed_at_utc||'');
+          } catch(e) {
+            el('alpha-active-status').textContent='خطا در خواندن پنل ALPHA';
+            el('alpha-fear-greed').textContent='UNAVAILABLE';
+            el('alpha-learning-summary').textContent='UNAVAILABLE';
+          }
         })();
         </script>
         <section class="card" id="market-tools">

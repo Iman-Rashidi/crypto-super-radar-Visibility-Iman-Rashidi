@@ -9,7 +9,11 @@ on:
       - crypto_super_radar/challenge1_v2_autopilot.py
       - crypto_super_radar/trader_personality_lab.py
       - crypto_super_radar/challenge1_v2.py
+      - crypto_super_radar/challenge1_v2_orchestration.py
+      - crypto_super_radar/alpha_learning.py
+      - crypto_super_radar/web_app.py
       - tests/test_alpha_groq_authority.py
+      - tests/test_alpha_learning.py
       - tests/test_challenge1_v2_autopilot.py
       - tests/test_trader_personality_lab.py
       - .github/workflows/alpha-core-offline-ci.yml
@@ -36,10 +40,10 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --disable-pip-version-check -r requirements.txt
       - name: Compile changed modules and tests
-        run: python -m compileall -q crypto_super_radar/ai_supervisor.py crypto_super_radar/challenge1_v2_autopilot.py crypto_super_radar/trader_personality_lab.py crypto_super_radar/challenge1_v2.py tests/test_alpha_groq_authority.py tests/test_challenge1_v2_autopilot.py tests/test_trader_personality_lab.py
+        run: python -m compileall -q crypto_super_radar/ai_supervisor.py crypto_super_radar/challenge1_v2_autopilot.py crypto_super_radar/trader_personality_lab.py crypto_super_radar/challenge1_v2.py crypto_super_radar/challenge1_v2_orchestration.py crypto_super_radar/alpha_learning.py crypto_super_radar/web_app.py tests/test_alpha_groq_authority.py tests/test_alpha_learning.py tests/test_challenge1_v2_autopilot.py tests/test_trader_personality_lab.py
       - name: Run ALPHA authority and regression tests
         run: |
           python -m unittest discover -s tests -p 'test_alpha_groq_authority.py' -v
           python -m pip install --disable-pip-version-check pytest
-          python -m pytest -q tests/test_trader_personality_lab.py
+          python -m pytest -q tests/test_trader_personality_lab.py tests/test_alpha_learning.py
           python -m unittest discover -s tests -p 'test_challenge1_v2_autopilot.py' -v

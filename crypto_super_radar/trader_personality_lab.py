@@ -115,6 +115,8 @@ def evaluate_alpha_observation(
             "valid": bool(has_valid_market_evidence),
         },
         "indicator_evidence": dict(score_parts),
+        "fear_greed": dict(result.get("fear_greed")) if isinstance(result.get("fear_greed"), Mapping) else {"status": "UNAVAILABLE", "index": None, "label": "UNAVAILABLE"},
+        "market_psychology_evidence": dict(result.get("market_psychology_evidence")) if isinstance(result.get("market_psychology_evidence"), Mapping) else {},
         "sentiment_evidence": dict(sentiment) if sentiment else {"status": "UNAVAILABLE"},
         "whale_evidence": dict(whale) if whale else {"status": "UNAVAILABLE"},
         "execution_evidence": {
@@ -129,6 +131,73 @@ def evaluate_alpha_observation(
             else "SHADOW_OBSERVER"
         ),
         "execution_authority": "NONE_TELEMETRY_ONLY",
+    }
+
+
+def calculate_market_fear_greed(
+    *, price_change_1h_pct: Any = None, price_change_24h_pct: Any = None,
+    volume_ratio: Any = None, funding_rate: Any = None,
+    divergence_type: Any = None,
+) -> dict[str, Any]:
+    """Calculate an auditable per-market 0-100 index from four real evidence groups.
+
+    The composite is UNAVAILABLE unless price momentum, volume, funding and
+    confirmed divergence are all available. No proxy or synthetic sentiment is used.
+    """
+    def clamp(value: float) -> float:
+        return round(max(0.0, min(100.0, value)), 2)
+
+    p1, p24 = _finite_number(price_change_1h_pct), _finite_number(price_change_24h_pct)
+    vr, funding = _finite_number(volume_ratio), _finite_number(funding_rate)
+    divergence = str(divergence_type or "").strip().upper()
+    components: dict[str, Any] = {}
+
+    if p1 is not None and p24 is not None:
+        components["price_momentum"] = {
+            "status": "AVAILABLE",
+            "score": clamp(50.0 + (p1 * 5.0 + p24 * 1.5) / 2.0),
+            "price_change_1h_pct": p1, "price_change_24h_pct": p24,
+            "source": "BLOFIN_COMPLETED_15M_CANDLES",
+        }
+    else:
+        components["price_momentum"] = {"status": "UNAVAILABLE", "score": None}
+
+    if vr is not None and vr >= 0:
+        components["volume"] = {
+            "status": "AVAILABLE", "score": clamp(50.0 + (vr - 1.0) * 20.0),
+            "volume_ratio_vs_previous_20": vr,
+            "source": "BLOFIN_COMPLETED_15M_CANDLES",
+        }
+    else:
+        components["volume"] = {"status": "UNAVAILABLE", "score": None}
+
+    if funding is not None:
+        components["funding"] = {
+            "status": "AVAILABLE", "score": clamp(50.0 + funding * 10000.0),
+            "funding_rate": funding, "source": "BLOFIN_REGULAR_FUNDING_HISTORY",
+        }
+    else:
+        components["funding"] = {"status": "UNAVAILABLE", "score": None}
+
+    if divergence in {"BULLISH", "BEARISH", "NONE"}:
+        divergence_score = {"BULLISH": 80.0, "BEARISH": 20.0, "NONE": 50.0}[divergence]
+        components["divergence"] = {
+            "status": "AVAILABLE", "score": divergence_score,
+            "type": divergence, "source": "CONFIRMED_RSI_PIVOTS",
+        }
+    else:
+        components["divergence"] = {"status": "UNAVAILABLE", "score": None}
+
+    available = [item["score"] for item in components.values() if item.get("status") == "AVAILABLE"]
+    complete = len(available) == 4
+    index = round(sum(available) / 4.0, 2) if complete else None
+    label = ("FEAR" if index < 40 else "GREED" if index > 60 else "NEUTRAL") if complete else "UNAVAILABLE"
+    return {
+        "status": "AVAILABLE" if complete else "UNAVAILABLE",
+        "index": index, "label": label, "scale": "0-100",
+        "components": components,
+        "method": "equal_weight_mean_of_price_momentum_volume_funding_confirmed_divergence",
+        "missing_components": [key for key, item in components.items() if item.get("status") != "AVAILABLE"],
     }
 
 

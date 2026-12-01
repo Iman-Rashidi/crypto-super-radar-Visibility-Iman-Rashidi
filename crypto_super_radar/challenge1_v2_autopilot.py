@@ -14,6 +14,7 @@ from typing import Any
 from .ai_second_opinion import GROQ_DEFAULT_MODEL, GROQ_FALLBACK_MODEL, GROQ_ALLOWED_MODELS
 from .position_manager import PositionManager, ActionType
 from .trader_personality_lab import evaluate_alpha_observation
+from .alpha_learning import alpha_experience_id, record_alpha_decision, record_alpha_outcome
 
 SYMBOLS = ("BTC-USDT", "ETH-USDT", "SOL-USDT", "XRP-USDT", "LINK-USDT")
 TABLE = "challenge1_v2_autopilot_cycles"
@@ -195,6 +196,7 @@ def _safe_record(record: Mapping[str, Any]) -> dict[str, Any]:
         "entry_skipped_reason", "mode", "exit_manager_summary", "demo_entry_context",
         "easy_demo_entry_mode", "entry_gate_policy", "elliott_rejection_reason",
         "trader_personality_profile", "trader_personality_active", "personality_execution_mode",
+        "fear_greed", "market_psychology_evidence", "learning_experience_id", "learning_memory_status", "instrument_id",
         "elliott_evidence_snapshot", "challenge1_v2_evidence", "challenge1_evidence",
         "elliott_wave", "wave_evidence", "trend_evidence", "filter_evidence",
         "confirmation_filters", "confirmed_filters", "failed_filters", "opposing_factors",
@@ -215,6 +217,17 @@ def persist_result(connection: Any, *, cycle_id: str, symbol: str, result: Mappi
         result, cycle_id=cycle_id, observed_at_utc=finished_at, symbol=symbol,
     )
     safe["personality_observation"] = observation
+    experience_id = str(result.get("learning_experience_id") or alpha_experience_id(cycle_id, symbol))
+    safe["learning_experience_id"] = experience_id
+    if result.get("learning_memory_status") == "DECISION_RECORDED":
+        safe["learning_memory_status"] = "DECISION_RECORDED"
+    else:
+        try:
+            record_alpha_decision(connection, cycle_id=cycle_id, symbol=symbol, result={**safe, "alpha_observation": observation})
+            safe["learning_memory_status"] = "DECISION_RECORDED"
+        except Exception as memory_exc:
+            safe["learning_memory_status"] = "WRITE_FAILED"
+            logging.getLogger(__name__).warning("ALPHA_LEARNING_DECISION_WRITE_FAILED error_type=%s", type(memory_exc).__name__)
 
     def write_symbol_record():
         connection.execute("""CREATE TABLE IF NOT EXISTS challenge1_v2_autopilot_cycles (
@@ -266,7 +279,7 @@ def _exit_id(prefix: str, position_id: str) -> str:
     return (prefix + hashlib.sha256(position_id.encode()).hexdigest()[:20])[:32]
 
 
-def manage_open_positions(client: Any, store: Any, *, now_ms: int | None = None, notifier: Any | None = None) -> dict[str, Any]:
+def manage_open_positions(client: Any, store: Any, *, now_ms: int | None = None, notifier: Any | None = None, connection: Any | None = None) -> dict[str, Any]:
     """Manage exact Turso-journaled V2 positions; ambiguous state never triggers a write."""
     now_ms = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
     states = store.list_v2_position_exit_states(active_only=True, limit=100)
@@ -321,6 +334,14 @@ def manage_open_positions(client: Any, store: Any, *, now_ms: int | None = None,
                                 exit_reason = raw_reason[:48] or "EXCHANGE_CLOSED"
                             state.update(status="CLOSED", exit_reason=exit_reason,
                                 closed_history_ids=outcome.get("history_ids", []))
+                            if connection is not None and state.get("learning_experience_id"):
+                                try:
+                                    state["learning_outcome"] = record_alpha_outcome(
+                                        connection, state=state, outcome=outcome, exit_reason=exit_reason,
+                                    )
+                                except Exception as memory_exc:
+                                    state["learning_outcome"] = {"status": "WRITE_FAILED", "error_type": type(memory_exc).__name__}
+                                    logging.getLogger(__name__).warning("ALPHA_LEARNING_OUTCOME_WRITE_FAILED error_type=%s", type(memory_exc).__name__)
                             store.save_v2_position_exit_state(state)
                             if notifier is not None:
                                 notifier.notify_async(
@@ -552,6 +573,7 @@ def _persist_entry_state(client: Any, store: Any, execution: Mapping[str, Any],
     if len(active)!=1:
         raise RuntimeError("Exact full-size active protective SL could not be linked by supported exchange fields.")
     state={"position_id":pid,"client_order_id":cid,"instrument_id":inst,
+        "learning_experience_id": str(signal.get("learning_experience_id") or ""),
         "side":side,
         "entry_price":str(execution.get("entry_price") or execution.get("entry_reference_price") or ""),
         "initial_stop_loss":stop,
@@ -666,7 +688,7 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
             )
             notifier = None
     # Existing positions are managed before the entry circuit breaker is consulted.
-    exit_summary=manage_open_positions(client,executor.store,notifier=notifier) if trading_active else {"positions_checked":0,"results":[]}
+    exit_summary=manage_open_positions(client,executor.store,notifier=notifier,connection=connection) if trading_active else {"positions_checked":0,"results":[]}
     rows=[]
     api_error_count = _api_error_streak(connection)
     safe_mode_active = False
@@ -731,14 +753,24 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
             approved = standard_approved
             alpha_observation = evaluate_alpha_observation(safe, cycle_id=cycle_id, observed_at_utc=_utc_now(), symbol=symbol)
             safe["alpha_observation"] = alpha_observation
+            experience_id = alpha_experience_id(cycle_id, symbol)
+            safe["learning_experience_id"] = experience_id
+            try:
+                record_alpha_decision(connection, cycle_id=cycle_id, symbol=symbol, result=safe)
+                safe["learning_memory_status"] = "DECISION_RECORDED"
+            except Exception as memory_exc:
+                safe["learning_memory_status"] = "WRITE_FAILED"
+                logging.getLogger(__name__).warning("ALPHA_LEARNING_DECISION_WRITE_FAILED error_type=%s", type(memory_exc).__name__)
             alpha_candidate = alpha_observation.get("profile_decision") == "ALPHA_ENTRY_CANDIDATE"
             if (trading_active and approved and str(safe.get("signal") or "").upper() in {"LONG","SHORT"}
                     and (not requested_personality == "ALPHA" or alpha_profile_active)
-                    and (not alpha_profile_active or alpha_candidate)):
+                    and (not alpha_profile_active or alpha_candidate)
+                    and (not alpha_profile_active or safe.get("learning_memory_status") == "DECISION_RECORDED")):
                 inst=str(result.get("instrument_id") or result.get("inst_id") or symbol).upper()
                 execution=executor.execute(result,inst_id=inst,allow_demo_orders=True,
                     leverage=int(env.get("CHALLENGE_1_V2_LEVERAGE","1")))
-                entry_state = _persist_entry_state(client,executor.store,execution,result,
+                entry_signal = {**dict(result), "learning_experience_id": experience_id}
+                entry_state = _persist_entry_state(client,executor.store,execution,entry_signal,
                     now_ms=int(datetime.now(timezone.utc).timestamp()*1000))
                 if notifier is not None:
                     notifier.notify_async(
@@ -757,6 +789,8 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
                     ))
             elif trading_active and requested_personality == "ALPHA" and not alpha_profile_active:
                 safe["entry_skipped_reason"]="ALPHA_PROFILE_NOT_ACTIVE"
+            elif trading_active and alpha_profile_active and safe.get("learning_memory_status") != "DECISION_RECORDED":
+                safe["entry_skipped_reason"]="ALPHA_LEARNING_MEMORY_UNAVAILABLE"
             elif trading_active and alpha_profile_active and not alpha_candidate:
                 safe["entry_skipped_reason"]="ALPHA_OPPORTUNITY_SCORE_OR_MARKET_PROOF_BELOW_THRESHOLD"
             elif trading_active and not manage_only:

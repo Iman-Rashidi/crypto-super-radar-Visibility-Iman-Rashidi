@@ -21,7 +21,9 @@ from .challenge1_v2 import (
     challenge1_v2_execution_evidence_ready, rsi_divergence_entry_guard,
     _easy_demo_entry_enabled,
     calculate_wave4_fibonacci, breakout_volume_confirmation, build_wave5_entry_signal,
+    detect_confirmed_rsi_divergence,
 )
+from .trader_personality_lab import calculate_market_fear_greed
 from .challenge1_strategy import analyze_blofin_challenge1
 
 BAR_INTERVAL_MS = {"5m": 5 * 60_000, "15m": 15 * 60_000, "1H": 60 * 60_000, "4H": 4 * 60 * 60_000}
@@ -432,6 +434,48 @@ def analyze_challenge1_v2_market(
         "contract_specs_verified": True,
         "common_asof": True,
     }
+    # Build market psychology only from exchange-derived, completed candle/funding data.
+    price_1h = price_24h = volume_ratio = None
+    try:
+        closes_15m = frame_15m["close"]
+        volumes_15m = frame_15m["volume"]
+        if len(closes_15m) >= 5 and float(closes_15m.iloc[-5]) > 0:
+            price_1h = (float(closes_15m.iloc[-1]) / float(closes_15m.iloc[-5]) - 1.0) * 100.0
+        if len(closes_15m) >= 97 and float(closes_15m.iloc[-97]) > 0:
+            price_24h = (float(closes_15m.iloc[-1]) / float(closes_15m.iloc[-97]) - 1.0) * 100.0
+        if len(volumes_15m) >= 21:
+            baseline_volume = float(volumes_15m.iloc[-21:-1].mean())
+            if baseline_volume > 0:
+                volume_ratio = float(volumes_15m.iloc[-1]) / baseline_volume
+    except (KeyError, TypeError, ValueError, IndexError, ZeroDivisionError):
+        pass
+    divergence_type = "UNAVAILABLE"
+    try:
+        div5 = detect_confirmed_rsi_divergence(frame_5m, timeframe="5m") if len(frame_5m) >= 30 else {"type": "UNAVAILABLE"}
+        div15 = detect_confirmed_rsi_divergence(frame_15m, timeframe="15m") if len(frame_15m) >= 30 else {"type": "UNAVAILABLE"}
+        div_types = {str(item.get("type") or "UNAVAILABLE").upper() for item in (div5, div15)}
+        if "UNKNOWN" in div_types or "UNAVAILABLE" in div_types or ("BULLISH" in div_types and "BEARISH" in div_types):
+            divergence_type = "UNAVAILABLE"
+        elif "BEARISH" in div_types:
+            divergence_type = "BEARISH"
+        elif "BULLISH" in div_types:
+            divergence_type = "BULLISH"
+        elif div_types == {"NONE"}:
+            divergence_type = "NONE"
+    except Exception:
+        divergence_type = "UNAVAILABLE"
+    record["fear_greed"] = calculate_market_fear_greed(
+        price_change_1h_pct=price_1h, price_change_24h_pct=price_24h,
+        volume_ratio=volume_ratio, funding_rate=funding.get("funding_rate"),
+        divergence_type=divergence_type,
+    )
+    record["market_psychology_evidence"] = {
+        "price_change_1h_pct": price_1h if price_1h is not None else "UNAVAILABLE",
+        "price_change_24h_pct": price_24h if price_24h is not None else "UNAVAILABLE",
+        "volume_ratio_vs_previous_20": volume_ratio if volume_ratio is not None else "UNAVAILABLE",
+        "funding_rate": funding.get("funding_rate", "UNAVAILABLE"),
+        "divergence_type": divergence_type,
+    }
     if record.get("signal") not in {"LONG", "SHORT"}:
         record.update({
             "signal": "NO_TRADE",
@@ -482,11 +526,32 @@ def analyze_challenge1_v2_market(
     record["status"] = "ANALYSIS_READY"
     record["orders_submitted"] = False
     asset = AssetSpec.parse("perp:" + symbol.replace("-", ""))
+    learning_context = "LEARNING_HISTORY_UNAVAILABLE"
+    learning_connection = None
+    try:
+        from .database import connect_database, storage_backend
+        from .alpha_learning import alpha_learning_context
+        if storage_backend() == "TURSO_CLOUD_SQLITE":
+            learning_connection = connect_database()
+            learning_context = alpha_learning_context(learning_connection, symbol)
+        else:
+            learning_context = "TURSO_NOT_CONFIGURED"
+    except Exception:
+        learning_context = "LEARNING_HISTORY_UNAVAILABLE"
+    finally:
+        if learning_connection is not None:
+            try:
+                learning_connection.close()
+            except Exception:
+                pass
     analysis = SimpleNamespace(
         signal=Signal(str(record["signal"])), asset=asset.raw,
         metrics={"execution_profile":"CHALLENGE_1_V2",
                  "challenge1_v2_evidence":record.get("challenge1_v2_evidence"),
-                 "market_data_proof":record.get("market_data_proof")},
+                 "market_data_proof":record.get("market_data_proof"),
+                 "alpha_learning_context":learning_context,
+                 "signal_id":record.get("signal_id"),
+                 "fear_greed":record.get("fear_greed")},
         entry_price=record.get("entry"), stop_loss=record.get("stop_loss"),
         take_profit=record.get("take_profit"),
         confirmation_score=record.get("confidence_score"),
