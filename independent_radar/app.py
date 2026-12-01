@@ -46,7 +46,7 @@ def _deliver_cycle_digest(discovery, news_result):
              if x.get("priority") in {"CRITICAL","HIGH","MEDIUM"}]
     now=datetime.now(timezone.utc)
     fresh_tokens=[]
-    for row in discovery.get("items",[]):
+    for row in ENGINE.get_discoveries(limit=40):
         stamp=row.get("first_seen_at")
         try:
             dt=datetime.fromisoformat(str(stamp).replace("Z","+00:00"))

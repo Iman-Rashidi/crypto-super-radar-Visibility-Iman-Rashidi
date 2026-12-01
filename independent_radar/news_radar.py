@@ -446,7 +446,8 @@ class NewsRadar:
             db.row_factory = sqlite3.Row
             rows = db.execute("""SELECT guid,title,title_fa,summary_fa,source,url,published_at,event_type,
                 priority,impact_score,confidence_score,direction,affected_assets_json,analysis_fa,
-                market_reaction_json,bull_case_fa,bear_case_fa,market_reaction_fa,\n                corroborating_sources_json,source_quality,event_label_fa FROM news_items WHERE alerted_at IS NULL
+                market_reaction_json,bull_case_fa,bear_case_fa,market_reaction_fa,
+                corroborating_sources_json,source_quality,event_label_fa FROM news_items WHERE alerted_at IS NULL
                 ORDER BY published_at DESC LIMIT ?""", (max(1,min(limit,40)),)).fetchall()
         result=[]
         for row in rows:
@@ -460,6 +461,8 @@ class NewsRadar:
                 "MARKET_COMMENTARY":"اظهارنظر بازار","CRYPTO_ADOPTION":"پذیرش رمزارز","GENERAL":"خبر عمومی"
                 }.get(item.get("event_type"),"رویداد بازار")
             item["market_reaction_fa"]=item.get("market_reaction_fa") or "واکنش قیمت معتبر موجود نیست"
+            try: item["corroborating_sources"]=json.loads(item.get("corroborating_sources_json") or "[]")
+            except (TypeError,ValueError): item["corroborating_sources"]=[]
             result.append(item)
         return result
 
