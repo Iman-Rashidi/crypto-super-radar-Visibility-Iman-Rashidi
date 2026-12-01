@@ -191,6 +191,38 @@ class WhaleBehaviourAnalysisTests(unittest.TestCase):
         self.assertIn("فرضیه انگیزه کیف‌پول‌ها", report)
         self.assertIn("هیچ سفارش یا معامله‌ای انجام نمی‌شود", report)
 
+    def test_snapshot_history_tracks_whale_set_entries_and_exits_only_on_full_scans(self):
+        current = {"snapshot_at": "2026-12-01T01:00:00Z", "targets": [{
+            "symbol": "DER", "token_address": "MINT", "coverage": "FULL_PROGRAM_ACCOUNT_SCAN",
+            "whale_wallets": [{"wallet": "WALLET_A", "token_balance": 130, "supply_share_pct": 13},
+                              {"wallet": "WALLET_C", "token_balance": 80, "supply_share_pct": 8}],
+        }]}
+        previous = {"snapshot_at": "2026-12-01T00:30:00Z", "targets": [{
+            "symbol": "DER", "token_address": "MINT", "coverage": "FULL_PROGRAM_ACCOUNT_SCAN",
+            "whale_wallets": [{"wallet": "WALLET_A", "token_balance": 100, "supply_share_pct": 10},
+                              {"wallet": "WALLET_B", "token_balance": 90, "supply_share_pct": 9}],
+        }]}
+        result = compare_snapshots(current, previous)
+        self.assertEqual(result["compared_wallets"], 3)
+        rows = {x["wallet"]: x for x in result["wallet_changes"]}
+        self.assertEqual(rows["WALLET_A"]["balance_delta"], 30)
+        self.assertEqual(rows["WALLET_C"]["classification"], "NEW_IN_CURRENT_WHALE_SET_NOT_NEW_WALLET")
+        self.assertEqual(rows["WALLET_B"]["classification"], "NOT_IN_CURRENT_WHALE_SET_NOT_PROOF_OF_SELL")
+
+    def test_partial_snapshot_is_not_used_for_whale_history_comparison(self):
+        current = {"snapshot_at": "2026-12-01T01:00:00Z", "targets": [{
+            "symbol": "DER", "token_address": "MINT", "coverage": "PARTIAL_TOP20_TOKEN_ACCOUNTS_ONLY",
+            "whale_wallets": [{"wallet": "WALLET_A", "token_balance": 130, "supply_share_pct": 13}],
+        }]}
+        previous = {"snapshot_at": "2026-12-01T00:30:00Z", "targets": [{
+            "symbol": "DER", "token_address": "MINT", "coverage": "FULL_PROGRAM_ACCOUNT_SCAN",
+            "whale_wallets": [{"wallet": "WALLET_A", "token_balance": 100, "supply_share_pct": 10}],
+        }]}
+        result = compare_snapshots(current, previous)
+        self.assertEqual(result["status"], "NO_COMPARABLE_WALLETS")
+        self.assertEqual(result["compared_wallets"], 0)
+        self.assertEqual(result["skipped_targets"][0]["reason"], "PARTIAL_OR_UNMATCHED_HOLDER_COVERAGE")
+
 
 if __name__ == "__main__":
     unittest.main()
