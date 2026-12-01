@@ -153,7 +153,7 @@ class IndependentRadarTests(unittest.TestCase):
                 if method == "getSignaturesForAddress":
                     return [{"signature":"SameSignature123"}]
                 if method == "getTransaction":
-                    return {"slot":12345,"meta":{
+                    return {"slot":12345,"blockTime":1796100000,"meta":{
                         "preTokenBalances":[{"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}}],
                         "postTokenBalances":[{"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}}],
                         "logMessages":["Program log: Instruction: Swap"]
@@ -172,6 +172,10 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertEqual(wallets[0]["net_sampled_token_delta"],25)
         self.assertEqual(wallets[0]["inflow_events"],1)
         self.assertEqual(wallets[0]["recent_events"][0]["interpretation"],"SWAP_LOG_HINT_UNVERIFIED")
+        self.assertEqual(wallets[0]["recent_events"][0]["block_time"],1796100000)
+        self.assertEqual(intel._last_wallet_activity_audit["accounts_requested"],2)
+        self.assertEqual(intel._last_wallet_activity_audit["owner_resolved_accounts"],2)
+        self.assertEqual(intel._last_wallet_activity_audit["transactions_examined"],1)
 
     def test_whale_report_shows_sample_counts_but_keeps_not_verified_status(self):
         report={
@@ -191,6 +195,18 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn("رویدادهای ورود/خروج: 3/2",message)
         self.assertIn("خرید/فروش را اثبات نمی‌کند",message)
 
+    def test_missing_whale_sample_counts_are_not_rendered_as_zero(self):
+        report={
+            "asset":"TEST","chain":"solana","snapshot_at":"2026-12-01T04:00:00+00:00",
+            "multi_timeframe_bias":"UNKNOWN","timeframe_coverage_pct":0,
+            "technical":{},"derivatives":{"status":"UNAVAILABLE"},
+            "holders":{"holder_count":None,"top10_account_concentration_pct":None},
+            "whale":{"status":"UNKNOWN","note":"اطلاعات نمونه‌برداری موجود نیست."},
+            "market_psychology":{"status":"UNAVAILABLE"},"related_news":[],
+        }
+        message=MarketIntelligence.format_persian(report)
+        self.assertIn("نمونه مالکان یکتا: ناموجود",message)
+        self.assertNotIn("نمونه مالکان یکتا: 0",message)
     def test_scoring_flags_possible_dump_on_sharp_hourly_reversal(self):
         pair=self.pair(liquidity=100000,volume=200000,change=120)
         pair["priceChange"]["h1"]=-18
