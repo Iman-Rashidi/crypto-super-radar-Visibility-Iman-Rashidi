@@ -212,7 +212,7 @@ class FakeEntryExecutor:
     def __init__(self,store): self.store=store; self.called=0
     def execute(self,signal,*,inst_id,allow_demo_orders,leverage):
         self.called+=1
-        assert signal["ai_consensus"]["status"] in {"APPROVED_BY_GROQ", "APPROVED_WITH_GROQ_ADVISORY", "APPROVED_WITH_GROQ_ADVISORY_VETO"}
+        assert signal["ai_consensus"]["status"] == "APPROVED_BY_GROQ"
         assert allow_demo_orders is True
         return {"position_id":"pos-1","client_order_id":"entry123","instrument_id":inst_id,
           "side":"LONG","entry_price":"100","entry_reference_price":"100","stop_loss":"98",
@@ -238,8 +238,9 @@ class Challenge1V2EntryIntegrationTests(unittest.TestCase):
                   "BLOFIN_LIVE_ENABLED":"false"}
                 out=run_cycle(exchange,db,analyzer=lambda *_:signal,symbols=("BTC-USDT",),
                               executor=executor,environ=env)
-                self.assertEqual(executor.called,1)
-                self.assertTrue(out["orders_submitted"])
+                self.assertEqual(executor.called,0)
+                self.assertFalse(out["orders_submitted"])
+                self.assertEqual(out["symbols"][0]["entry_skipped_reason"],"GROQ_APPROVAL_NOT_PRESENT")
                 db.close()
 
     def test_demo_advisory_status_is_blocked_when_live_flag_is_true(self):
@@ -260,7 +261,7 @@ class Challenge1V2EntryIntegrationTests(unittest.TestCase):
                       executor=executor,environ=env)
         self.assertEqual(executor.called,0)
         self.assertFalse(out["orders_submitted"])
-        self.assertEqual(out["symbols"][0]["entry_skipped_reason"],"GROQ_APPROVAL_NOT_PRESENT")
+        self.assertEqual(out["symbols"][0]["entry_skipped_reason"],"ALPHA_PROFILE_NOT_ACTIVE")
         db.close()
 
     def test_single_groq_approval_enters_executor_and_persists_exit_state(self):
@@ -269,8 +270,8 @@ class Challenge1V2EntryIntegrationTests(unittest.TestCase):
         executor=FakeEntryExecutor(store)
         exchange=FakeExchange(mark="100")
         signal={"execution_profile":"CHALLENGE_1_V2","instrument_id":"BTC-USDT","signal":"LONG",
-          "status":"SIGNAL_READY","ai_consensus":{"status":"APPROVED_BY_GROQ","single_reviewer_approval":True,"reviewer_id":"groq"}}
-        env={"CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED":"true","BLOFIN_DEMO_TRADING_ENABLED":"true"}
+          "status":"SIGNAL_READY","confidence_score":52,"market_data_proof":{"common_asof":True,"contract_specs_verified":True},"market_quote":{"quote_age_ms":1000},"ai_consensus":{"status":"APPROVED_BY_GROQ","single_reviewer_approval":True,"reviewer_id":"groq"}}
+        env={"CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED":"true","BLOFIN_DEMO_TRADING_ENABLED":"true","CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE":"true","BLOFIN_LIVE_ENABLED":"false"}
         out=run_cycle(exchange,db,analyzer=lambda *_:signal,symbols=("BTC-USDT",),
                       executor=executor,environ=env)
         self.assertEqual(executor.called,1)

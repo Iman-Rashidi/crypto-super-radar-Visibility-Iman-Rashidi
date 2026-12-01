@@ -68,13 +68,13 @@ def adx_meets_entry_threshold(value: float) -> bool:
 
 
 def active_entry_score_threshold() -> float:
-    """Resolve the 38-point floor only for guarded ALPHA Demo entries."""
-    alpha_demo = (
-        str(os.getenv("CHALLENGE_1_V2_TRADER_PERSONALITY", "")).strip().upper() == "ALPHA"
+    """Resolve the entry floor; the lower floor is exclusive to guarded RISK_TAKER Demo."""
+    risk_taker_demo = (
+        str(os.getenv("CHALLENGE_1_V2_TRADER_PERSONALITY", "")).strip().upper() == "RISK_TAKER_V1"
         and _easy_demo_entry_enabled()
         and str(os.getenv("BLOFIN_LIVE_ENABLED", "")).strip().lower() != "true"
     )
-    return 38.0 if alpha_demo else MIN_ENTRY_SCORE
+    return 40.0 if risk_taker_demo else MIN_ENTRY_SCORE
 
 
 def entry_score_meets_threshold(value: float) -> bool:

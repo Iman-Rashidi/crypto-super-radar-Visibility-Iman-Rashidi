@@ -1,7 +1,7 @@
 """Guarded AI supervision for Demo entries.
 
-Challenge 1 V2 uses one verified Groq reviewer. Other legacy supervision paths
-retain their independent-provider quorum. Any valid reviewer veto wins.
+Challenge 1 V2 uses one verified Groq reviewer for entry and normal exits.
+Protective exchange exits remain independent. Other legacy paths retain their own quorum.
 """
 from __future__ import annotations
 
@@ -520,7 +520,7 @@ def run_challenge1_v2_supervisor_reviews(
     second_reviewer: Callable[..., dict[str, Any]] | None = None,
     single_reviewer: bool = True,
 ) -> dict[str, Any]:
-    """Run the sole Groq V2 review, with a tightly scoped Demo advisory override."""
+    """Run the sole Groq V2 review as a mandatory, fail-closed entry gate."""
     del primary_reviewer, single_reviewer
     reviewed_at = datetime.now(timezone.utc).isoformat()
     signal_value = getattr(analysis, "signal", "UNKNOWN")

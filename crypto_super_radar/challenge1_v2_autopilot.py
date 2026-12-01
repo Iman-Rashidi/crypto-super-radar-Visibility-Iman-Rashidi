@@ -636,8 +636,6 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
         and _enabled(env.get("CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE"))
         and not _enabled(env.get("BLOFIN_LIVE_ENABLED"))
     )
-    if requested_personality == "ALPHA" and trading_active and not alpha_profile_active:
-        raise RuntimeError("ALPHA requires Demo-only Easy Entry mode and BLOFIN_LIVE_ENABLED=false.")
     if trading_active and executor is None:
         raise RuntimeError("Demo trading flags enabled without BloFinDemoExecutor.")
     cycle_id,started_at=uuid.uuid4().hex,_utc_now()
@@ -712,7 +710,7 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
             if easy_demo_entry_mode:
                 safe.update(
                     easy_demo_entry_mode=True,
-                    entry_gate_policy="EASY_DEMO_ENTRY_STRICT_EXIT",
+                    entry_gate_policy="ALPHA_GROQ_REQUIRED_STRICT_EXIT",
                 )
             consensus=safe.get("ai_consensus")
             groq_review_rows = consensus.get("reviews") if isinstance(consensus, Mapping) else None
@@ -729,26 +727,7 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
                 and consensus.get("reviewer_id") == "groq"
                 and not explicit_groq_veto
             )
-            # In explicitly enabled Demo advisory mode, Groq's vote is telemetry.
-            # The technical reviewer must still approve this exact directional signal;
-            # the executor independently re-validates these bindings and Demo-only flags.
-            advisory_statuses = {
-                "APPROVED_WITH_GROQ_ADVISORY",
-                "APPROVED_WITH_GROQ_ADVISORY_VETO",
-            }
-            demo_advisory_approved = (
-                trading_active
-                and easy_demo_entry_mode
-                and _enabled(env.get("BLOFIN_DEMO_TRADING_ENABLED"))
-                and not _enabled(env.get("BLOFIN_LIVE_ENABLED"))
-                and isinstance(consensus, Mapping)
-                and consensus.get("status") in advisory_statuses
-                and consensus.get("demo_advisory_mode") is True
-                and consensus.get("reviewer_approved") is True
-                and consensus.get("technical_approved") is True
-                and consensus.get("expected_side") == str(safe.get("signal") or "").upper()
-                and consensus.get("reviewed_signal_id") == safe.get("signal_id")
-            )
+            # Demo advisory approvals and vetoes are never accepted by the ALPHA execution gate.
             approved = standard_approved
             alpha_observation = evaluate_alpha_observation(safe, cycle_id=cycle_id, observed_at_utc=_utc_now(), symbol=symbol)
             safe["alpha_observation"] = alpha_observation

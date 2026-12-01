@@ -1,7 +1,8 @@
 """Behavioral observation for the ALPHA trader personality.
 
-This module scores opportunities from existing evidence; it never submits, amends,
-or cancels exchange orders. Missing sentiment or whale data stays unavailable.
+This module is telemetry-only: it never submits, amends, or cancels exchange orders.
+It records the opportunity the profile would consider and compares it with the
+base engine/execution outcome. Missing sentiment or whale data stays unavailable.
 """
 from __future__ import annotations
 
