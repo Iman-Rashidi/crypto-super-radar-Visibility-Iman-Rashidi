@@ -79,11 +79,12 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
         self.assertIn("zerogpu_probe_button.click(fn=_zerogpu_probe, inputs=None, outputs=None)", source)
         self.assertIn('except ImportError', source)
 
-    def test_modern_dashboard_html_is_rtl_dark_and_card_based(self):
+    def test_modern_dashboard_html_is_rtl_light_and_card_based(self):
         panels = app.render_panels({})
         rendered = app._render_dashboard(panels)
         self.assertIn('dir="rtl" lang="fa"', rendered)
-        self.assertIn("#0b1120", rendered)
+        self.assertIn("#ffffff", rendered)
+        self.assertIn("color-scheme:light", rendered)
         self.assertIn("grid-template-columns:repeat(4,minmax(0,1fr))", rendered)
         self.assertIn("Win Rate", rendered)
         self.assertIn("Net PnL", rendered)
@@ -129,13 +130,15 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
         self.assertIn("independent_radar.db", engine_source)
         self.assertIn("INDEPENDENT_RADAR_DB_PATH", engine_source)
 
-    def test_root_app_mounts_both_tabs_in_one_blocks(self):
+    def test_root_app_mounts_three_tabs_in_one_blocks(self):
         source = (ROOT / "app.py").read_text(encoding="utf-8")
         self.assertIn("with gr.Blocks(", source)
         self.assertIn("with gr.Tabs():", source)
         self.assertIn('with gr.Tab("📊 داشبورد نظارتی · Turso"):', source)
         self.assertIn("from independent_radar.app import render_independent_radar_tab", source)
         self.assertIn("render_independent_radar_tab()", source)
+        self.assertIn("from crypto_super_radar.dashboard_elliott import render_elliott_tab", source)
+        self.assertIn("render_elliott_tab()", source)
         self.assertIn("refresh_timer = gr.Timer(60)", source)
         self.assertIn("load_panels()", source)
 
