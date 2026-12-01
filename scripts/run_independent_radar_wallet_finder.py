@@ -399,7 +399,10 @@ def main() -> int:
                     "stage": "MULTI_TIMEFRAME_TECHNICAL", "type": type(exc).__name__
                 })
         sentiment = intelligence._fear_greed()
-        flows = analyze_wallet_flows(target, market, sol_price_usd=sol_price)
+        flows = analyze_wallet_flows(
+            target, market, sol_price_usd=sol_price,
+            sentiment=sentiment, news=news, benchmarks=benchmarks,
+        )
         decision = build_decision(target, market, flows, technical, sentiment, news)
         token_history = {
             "status": history.get("status"),
