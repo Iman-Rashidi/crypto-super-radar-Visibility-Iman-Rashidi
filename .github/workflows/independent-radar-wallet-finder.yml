@@ -32,7 +32,7 @@ jobs:
         run: python -m pip install --disable-pip-version-check requests
       - name: Run wallet finder for DER, Upcember and SHT
         env:
-          INDEPENDENT_RADAR_SOLANA_RPC: https://rpc.magicblock.app/mainnet
+          INDEPENDENT_RADAR_SOLANA_RPC: https://public.rpc.solanavibestation.com
           WALLET_FINDER_OUTPUT: wallet-finder-report.json
         run: python scripts/run_independent_radar_wallet_finder.py
       - name: Upload wallet finder evidence report
