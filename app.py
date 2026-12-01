@@ -345,6 +345,7 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 /* Explicit contrast rules: prevent Gradio/browser theme inheritance from dimming dashboard text. */
 .csr{color-scheme:dark!important;background:#0b1120!important;color:#f8fafc!important}
 .csr .card,.csr .card *,.csr .stat,.csr .stat *,.csr .market,.csr .market *{color:#f8fafc!important}
+.csr .card *{color:#f8fafc!important}
 .csr .card .sub,.csr .stat .label,.csr .card .label,.csr .market p,.csr td,.csr .foot{color:#e2e8f0!important}
 .csr h1,.csr .section,.csr .head,.csr .card,.csr .stat,.csr .market,
 .csr .market-head,.csr strong,.csr b,.csr summary{color:#f8fafc!important}
