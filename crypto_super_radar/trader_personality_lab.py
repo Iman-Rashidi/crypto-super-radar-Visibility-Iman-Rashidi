@@ -1,0 +1,105 @@
+"""Behavioral observation for the RISK_TAKER trader personality.
+
+This module is telemetry-only: it never submits, amends, or cancels exchange orders.
+It records the opportunity the profile would consider and compares it with the
+base engine/execution outcome. Missing sentiment or whale data stays unavailable.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+PROFILE_ID = "RISK_TAKER_V1"
+PROFILE_ENTRY_SCORE_FLOOR = 40.0
+
+
+def _finite_number(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if number == number and abs(number) != float("inf") else None
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def evaluate_risk_taker_observation(
+    result: Mapping[str, Any], *, cycle_id: str = "", observed_at_utc: str = "",
+) -> dict[str, Any]:
+    """Create one auditable profile observation without changing the trade decision."""
+    signal = str(result.get("signal") or "NO_TRADE").strip().upper()
+    if signal not in {"LONG", "SHORT"}:
+        signal = "NO_TRADE"
+
+    status = str(result.get("status") or "UNKNOWN").strip().upper()
+    score = _finite_number(result.get("confidence_score"))
+    if score is None:
+        score = _finite_number(result.get("confirmation_score"))
+
+    proof = _mapping(result.get("market_data_proof"))
+    quote = _mapping(result.get("market_quote"))
+    contract = _mapping(result.get("contract_specs"))
+    score_parts = _mapping(result.get("score_parts"))
+    sentiment = _mapping(result.get("fear_greed") or result.get("sentiment"))
+    whale = _mapping(result.get("whale_flow") or result.get("whale_activity"))
+    execution = _mapping(result.get("execution_result"))
+
+    quote_age_ms = _finite_number(quote.get("quote_age_ms"))
+    common_asof = proof.get("common_asof") is True
+    contracts_verified = proof.get("contract_specs_verified") is True
+    valid_quote = quote_age_ms is not None and quote_age_ms <= 60_000
+    has_valid_market_evidence = common_asof and contracts_verified and valid_quote
+
+    executed = (
+        str(execution.get("status") or "").upper() == "FILLED"
+        and bool(execution.get("exchange_order_id"))
+        and _finite_number(execution.get("filled_size")) not in (None, 0.0)
+    )
+
+    if executed:
+        profile_decision = "FILLED_TRADE_OBSERVED"
+    elif signal in {"LONG", "SHORT"} and has_valid_market_evidence and score is not None and score >= PROFILE_ENTRY_SCORE_FLOOR:
+        profile_decision = "RISK_TAKER_ENTRY_CANDIDATE"
+    elif signal in {"LONG", "SHORT"} and not has_valid_market_evidence:
+        profile_decision = "DATA_OR_MARKET_PROOF_INSUFFICIENT"
+    elif signal in {"LONG", "SHORT"} and score is None:
+        profile_decision = "SCORE_UNAVAILABLE"
+    else:
+        profile_decision = "NO_DIRECTIONAL_OPPORTUNITY"
+
+    # Telemetry only: this comparison exposes opportunities the base engine or
+    # execution layer did not fill; it does not override either layer.
+    base_filled = executed
+    missed_candidate = profile_decision == "RISK_TAKER_ENTRY_CANDIDATE" and not base_filled
+    return {
+        "profile_id": PROFILE_ID,
+        "profile_version": 1,
+        "cycle_id": str(cycle_id or ""),
+        "observed_at_utc": str(observed_at_utc or ""),
+        "symbol": str(result.get("symbol") or result.get("instrument_id") or ""),
+        "signal": signal,
+        "base_status": status,
+        "base_signal_score": score,
+        "risk_taker_score_floor": PROFILE_ENTRY_SCORE_FLOOR,
+        "profile_decision": profile_decision,
+        "missed_opportunity_candidate": bool(missed_candidate),
+        "base_engine_filled": bool(base_filled),
+        "market_proof": {
+            "common_asof": common_asof,
+            "contract_specs_verified": contracts_verified,
+            "quote_age_ms": quote_age_ms,
+            "valid": bool(has_valid_market_evidence),
+        },
+        "indicator_evidence": dict(score_parts),
+        "sentiment_evidence": dict(sentiment) if sentiment else {"status": "UNAVAILABLE"},
+        "whale_evidence": dict(whale) if whale else {"status": "UNAVAILABLE"},
+        "execution_evidence": {
+            "status": str(execution.get("status") or "NOT_FILLED"),
+            "exchange_order_id_present": bool(execution.get("exchange_order_id")),
+            "filled_size": str(execution.get("filled_size") or ""),
+            "position_id": str(execution.get("position_id") or ""),
+        },
+        "execution_authority": "NONE_TELEMETRY_ONLY",
+    }
