@@ -242,7 +242,7 @@ class IndependentRadarTests(unittest.TestCase):
         rss = b"""<?xml version="1.0"?><rss version="2.0"><channel>
         <item><title>Crypto token launch announcement</title>
         <link>https://example-news.test/story/1</link><guid>story-1</guid>
-        <pubDate>Mon, 30 Nov 2026 10:00:00 GMT</pubDate>
+        <pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate>
         <description>New token launch details</description></item>
         </channel></rss>"""
         class RSSSession:
@@ -269,7 +269,7 @@ class IndependentRadarTests(unittest.TestCase):
           <entry><title>Ethereum protocol update</title>
           <id>https://blog.ethereum.org/posts/update-1</id>
           <link href="https://blog.ethereum.org/posts/update-1"/>
-          <updated>2026-11-30T10:00:00Z</updated>
+          <updated>2026-12-01T10:00:00Z</updated>
           <summary>Protocol development update</summary></entry>
         </feed>"""
         news=NewsRadar(self.db,session=FakeSession({}))
