@@ -6,7 +6,7 @@ on:
       - independent-radar/report-integrity-2026-12-01
     paths:
       - independent_radar/**
-      - tests/test_independent_radar_report_integrity.py
+      - tests/test_independent_radar*.py
       - .github/workflows/independent-radar-report-integrity.yml
 
 permissions:
