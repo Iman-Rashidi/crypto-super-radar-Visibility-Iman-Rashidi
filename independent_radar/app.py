@@ -44,6 +44,20 @@ def _deliver_cycle_digest(discovery, news_result):
     if not token or not chat: return {"status":"NOT_CONFIGURED"}
     pending=[x for x in ENGINE.news.get_pending_digest_analysis(20)
              if x.get("priority") in {"CRITICAL","HIGH","MEDIUM"}]
+    pending=sorted(pending,key=lambda x:({"CRITICAL":4,"HIGH":3,"MEDIUM":2}.get(x.get("priority"),0),
+        int(x.get("impact_score") or 0),int(x.get("confidence_score") or 0)),reverse=True)
+    # Include contracts discovered from the actual news narrative, not just the general token feed.
+    token_candidates=[]
+    for item in news_result.get("analyzed",[]):
+        for candidate in item.get("news_token_candidates",[]):
+            token_candidates.append({
+                "token_symbol":candidate.get("symbol"),"token_name":candidate.get("name"),
+                "chain_id":candidate.get("chain"),"token_address":candidate.get("contract"),
+                "score":candidate.get("score"),"status":candidate.get("status"),
+                "price_usd":None,"liquidity_usd":candidate.get("liquidity_usd"),
+                "volume_24h_usd":candidate.get("volume_24h_usd"),"pair_url":candidate.get("url"),
+                "source":"NEWS_TOKEN_HUNT"
+            })
     now=datetime.now(timezone.utc)
     fresh_tokens=[]
     for row in ENGINE.get_discoveries(limit=40):
@@ -55,6 +69,11 @@ def _deliver_cycle_digest(discovery, news_result):
                 fresh_tokens.append(row)
         except (TypeError,ValueError):
             continue
+    merged={}
+    for row in fresh_tokens+token_candidates:
+        key=(str(row.get("chain_id") or "").lower(),str(row.get("token_address") or "").lower())
+        if key[0] and key[1]: merged[key]=row
+    fresh_tokens=sorted(merged.values(),key=lambda x:int(x.get("score") or 0),reverse=True)
     # Avoid repeating the same dashboard snapshot every ten-minute polling cycle.
     if not pending and not fresh_tokens: return {"status":"SKIPPED_NO_NEW_ITEMS"}
     fresh_tokens=fresh_tokens[:4]

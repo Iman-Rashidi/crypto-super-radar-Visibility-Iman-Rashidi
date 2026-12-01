@@ -29,8 +29,9 @@ def build_cycle_digest(news_items,token_rows,wallet_report=None,generated_at=Non
         priority={"CRITICAL":"بحرانی","HIGH":"زیاد","MEDIUM":"متوسط","LOW":"کم"}.get(item.get("priority"),"نامشخص")
         lines.extend([f"<b>{i}. {_esc(item.get('title_fa') or item.get('title'))}</b>",
           f"اولویت {priority} · {_esc(item.get('event_label_fa') or item.get('event_type'))} · جهت {direction}",
-          f"دارایی‌ها: {_esc(', '.join(assets) if assets else 'ارتباط مستقیم با دارایی مشخص نشد')} · اثر {item.get('impact_score','—')}/100 · اطمینان {item.get('confidence_score','—')}/100",
+          f"دارایی‌ها: {_esc(', '.join(assets) if assets else 'ارتباط مستقیم با دارایی مشخص نشد')} · اثر {item.get('impact_score','—')}/100 · اطمینان {item.get('confidence_score','—')}/100 · اعتبار منبع {item.get('source_quality','—')}/100",
           f"تحلیل: {_esc(item.get('analysis_fa'))}",
+          f"خلاصه: {_esc(item.get('summary_fa'))}",
           f"سناریوی مثبت: {_esc(item.get('bull_case_fa'))}",
           f"سناریوی منفی: {_esc(item.get('bear_case_fa'))}",
           f"واکنش بازار: {_esc(item.get('market_reaction_fa') or 'واکنش قیمت معتبر موجود نیست')}",
