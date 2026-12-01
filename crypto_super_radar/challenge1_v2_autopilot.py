@@ -135,8 +135,10 @@ def send_four_hour_telegram_summary(
         result = notifier.send_once(event_key, message)
         return str(result.get("status") or "UNKNOWN")
     except Exception as exc:
+        detail = str(exc)[:180] if type(exc).__name__ == "TelegramNotificationError" else type(exc).__name__
         logging.getLogger(__name__).error(
-            "FOUR_HOUR_TELEGRAM_SUMMARY_FAILED error_type=%s", type(exc).__name__
+            "FOUR_HOUR_TELEGRAM_SUMMARY_FAILED error_type=%s safe_detail=%s",
+            type(exc).__name__, detail,
         )
         return "FAILED"
 
