@@ -1,8 +1,6 @@
 name: BloFin Demo scheduled runner
 
 on:
-  schedule:
-    - cron: "2-57/5 * * * *"
   workflow_dispatch:
     inputs:
       confirm_demo_cycle:
