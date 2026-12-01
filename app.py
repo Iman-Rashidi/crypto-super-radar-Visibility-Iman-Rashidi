@@ -362,6 +362,20 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 .csr a{color:#7dd3fc!important;text-decoration:underline}
 .csr .foot{color:#94a3b8!important;border-top-color:#334155!important}
 @media(max-width:560px){.csr .section{font-size:15px!important}.csr .value{font-size:16px!important}}
+
+/* Light, high-contrast palette for the embedded trading dashboard. */
+.csr{color-scheme:light!important;background:#ffffff!important;color:#0f172a!important;border:1px solid #e2e8f0}
+.csr .card,.csr .card *,.csr .stat,.csr .stat *,.csr .market,.csr .market *{color:#0f172a!important}
+.csr .card{background:#f8fafc!important;border-color:#cbd5e1!important}
+.csr .stat,.csr .market{background:#ffffff!important;border-color:#cbd5e1!important}
+.csr .card .sub,.csr .stat .label,.csr .card .label,.csr .market p,.csr td,.csr .foot{color:#475569!important}
+.csr .sub,.csr .label,.csr .empty{color:#475569!important}
+.csr .value,.csr h1,.csr .section,.csr .head,.csr .market-head,.csr strong,.csr b,.csr summary{color:#0f172a!important}
+.csr .green{color:#15803d!important}.csr .red{color:#be123c!important}.csr .yellow{color:#a16207!important}.csr .muted{color:#64748b!important}
+.csr .badge.green{background:#dcfce7!important;border-color:#86efac!important}.csr .badge.red{background:#ffe4e6!important;border-color:#fda4af!important}.csr .badge.yellow{background:#fef3c7!important;border-color:#fcd34d!important}
+.csr table{background:#ffffff!important}.csr th{color:#0f172a!important;background:#e2e8f0!important}.csr td{border-bottom-color:#e2e8f0!important}
+.csr .foot{color:#64748b!important;border-top-color:#e2e8f0!important}
+
 </style>
 <div class="csr" dir="rtl" lang="fa">
 <div class="head"><div><h1>◈ CRYPTO SUPER RADAR</h1><div class="sub">داشبورد نظارتی زنده · فقط‌خواندنی · Turso Cloud</div></div><span class="badge __DB_TONE__">__DB_LABEL__</span></div>
@@ -401,8 +415,9 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 def build_app():
     import gradio as gr
     from independent_radar.app import render_independent_radar_tab
+    from crypto_super_radar.dashboard_elliott import render_elliott_tab
 
-    css = "body,.gradio-container{background:#0b1120!important;direction:rtl!important;text-align:right!important}.gradio-container{max-width:1440px!important;margin:auto!important}footer{display:none!important}.gradio-container [role=tablist]{display:flex!important;position:sticky!important;top:0!important;z-index:30!important;background:#0b1120!important;border-bottom:1px solid #334155!important;padding:8px 12px!important;gap:8px!important}.gradio-container [role=tab]{color:#e2e8f0!important;background:#17263f!important;border:1px solid #334155!important;border-radius:10px 10px 0 0!important;font-weight:800!important}.gradio-container [role=tab][aria-selected=true]{color:#f8fafc!important;background:#1e3a8a!important;border-color:#60a5fa!important}"
+    css = "body,.gradio-container{background:#f8fafc!important;color:#0f172a!important;direction:rtl!important;text-align:right!important}.gradio-container{max-width:1440px!important;margin:auto!important}footer{display:none!important}.gradio-container [role=tablist]{display:flex!important;position:sticky!important;top:0!important;z-index:30!important;background:#ffffff!important;border-bottom:1px solid #cbd5e1!important;padding:8px 12px!important;gap:8px!important}.gradio-container [role=tab]{color:#334155!important;background:#f1f5f9!important;border:1px solid #cbd5e1!important;border-radius:10px 10px 0 0!important;font-weight:800!important}.gradio-container [role=tab][aria-selected=true]{color:#0f172a!important;background:#dbeafe!important;border-color:#60a5fa!important}"
     with gr.Blocks(title="CRYPTO SUPER RADAR — داشبورد + Independent Radar", css=css, theme=gr.themes.Base()) as demo:
         with gr.Tabs():
             with gr.Tab("📊 داشبورد نظارتی · Turso"):
@@ -427,6 +442,7 @@ def build_app():
                 refresh_timer = gr.Timer(60)
                 refresh_timer.tick(refresh_view, outputs=[status, dashboard])
             render_independent_radar_tab()
+            render_elliott_tab()
     return demo
 
 
