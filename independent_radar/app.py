@@ -157,7 +157,7 @@ def _background_scan_loop():
                 discovery=ENGINE.scan_latest(send_alerts=False)
                 capture_validation_snapshots(discovery.get("items",[]))
                 news=ENGINE.news.scan_and_notify(send_alerts=False)
-                digest=_deliver_cycle_digest(discovery,news,force=True)
+                digest=_deliver_cycle_digest(discovery,news)
                 _LAST_SCAN_STATUS=("چرخه اسکن · کشف: {} · خبر: {} · تحلیل: {} · تلگرام: {}"
                     .format(discovery.get("found",0),news.get("found",0),len(news.get("analyzed",[])),digest.get("status","UNKNOWN")))
         except Exception as exc:
@@ -396,7 +396,7 @@ def do_alerts():
         discovery=ENGINE.scan_latest(send_alerts=False)
         capture_validation_snapshots(discovery.get("items",[]))
         news=ENGINE.news.scan_and_notify(send_alerts=False)
-        digest=_deliver_cycle_digest(discovery,news)
+        digest=_deliver_cycle_digest(discovery,news,force=True)
         if digest.get("status")=="SENT":
             status=f"گزارش یکپارچه ارسال شد؛ شناسه پیام {digest.get('message_id')} · خبر {digest.get('news_count')} · توکن {digest.get('token_count')}."
         elif digest.get("status")=="NOT_CONFIGURED":
