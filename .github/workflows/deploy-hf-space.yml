@@ -79,19 +79,10 @@ jobs:
       - name: Configure safe Space and upload Gradio app
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
           test -n "$HF_TOKEN" || { echo "HF_TOKEN is missing; no Space changes were made."; exit 1; }
-          for key in TURSO_DATABASE_URL TURSO_AUTH_TOKEN; do
-            if [[ -z "${!key:-}" ]]; then
-              echo "Required Hugging Face Space secret is missing: ${key}. Deployment aborted before modifying the Space."
-              exit 1
-            fi
-          done
-          echo "All required Hugging Face Space secrets are present."
           python - <<'PY'
           import os
           from huggingface_hub import HfApi
@@ -111,13 +102,8 @@ jobs:
               api.add_space_variable(repo_id=repo_id, key=key, value="false")
           api.add_space_variable(repo_id=repo_id, key="BLOFIN_DEMO_AUTOPILOT_ROLE", value="READ_ONLY")
 
-          synced = []
-          for key in ("TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN"):
-              value = os.environ.get(key, "")
-              if value:
-                  api.add_space_secret(repo_id=repo_id, key=key, value=value)
-                  synced.append(key)
-          print("Safety variables enforced; synchronized secret names: " + ", ".join(synced))
+          # Existing Space secrets (including Turso credentials) are intentionally untouched.
+          print("Safety variables enforced; all existing Space secrets preserved unchanged.")
 
           # Remove the obsolete Docker entrypoint from the Space repository.
           try:
