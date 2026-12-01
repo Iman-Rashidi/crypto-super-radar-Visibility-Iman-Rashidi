@@ -98,9 +98,9 @@ jobs:
                       "GROUP BY status, error_type ORDER BY status, error_type"
                   ).fetchall()
                   recent = db.execute(
-                      "SELECT status, error_type, created_at, completed_at "
+                      "SELECT event_key, status, error_type, created_at, completed_at "
                       "FROM telegram_notification_outbox "
-                      "ORDER BY created_at DESC LIMIT 10"
+                      "ORDER BY created_at DESC LIMIT 15"
                   ).fetchall()
                   def value(row, key, index):
                       try:
@@ -113,8 +113,9 @@ jobs:
                       for row in rows
                   ]
                   recent_rows = [
-                      {"status": value(row, "status", 0), "error_type": value(row, "error_type", 1),
-                       "created_at": value(row, "created_at", 2), "completed_at": value(row, "completed_at", 3)}
+                      {"event_key": value(row, "event_key", 0), "status": value(row, "status", 1),
+                       "error_type": value(row, "error_type", 2), "created_at": value(row, "created_at", 3),
+                       "completed_at": value(row, "completed_at", 4)}
                       for row in recent
                   ]
                   print("TURSO_OUTBOX=" + json.dumps({"status": "READ_OK", "summary": summary, "recent": recent_rows},
