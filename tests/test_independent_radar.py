@@ -325,6 +325,7 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn("بدون تغییر خالص در مجموع حساب‌های مالک",message)
         self.assertIn("تغییر خالص مالک: +0",message)
         self.assertIn("تغییر ATA نمونه: +25",message)
+        self.assertIn("ATA تطبیق‌یافته: TokenAccountA",message)
         self.assertNotIn("خروج خالص در مجموع حساب‌های مالک",message)
 
     def test_whale_event_report_exposes_quote_dex_and_timestamp_evidence(self):
