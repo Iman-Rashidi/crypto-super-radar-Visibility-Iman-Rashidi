@@ -85,7 +85,7 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
         self.assertIn('dir="rtl" lang="fa"', rendered)
         self.assertIn("#ffffff", rendered)
         self.assertIn("color-scheme:light", rendered)
-        self.assertIn("grid-template-columns:repeat(4,minmax(0,1fr))", rendered)
+        self.assertIn("grid-template-columns:repeat(5,minmax(0,1fr))", rendered)
         self.assertIn("Win Rate", rendered)
         self.assertIn("Net PnL", rendered)
         self.assertIn("Gem Hunter", rendered)
@@ -98,11 +98,12 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
     def test_mocked_turso_snapshot_is_read_only_and_renders_four_panels(self):
         connection = FakeConnection()
         panels = app.load_panels(lambda: connection)
-        self.assertEqual(len(panels), 4)
+        self.assertEqual(len(panels), 5)
         self.assertIn("آخرین زمان ثبت‌شده", panels[0])
         self.assertIn("معاملات بسته‌شده", panels[1])
         self.assertIn("BTC", panels[2])
         self.assertIn("TOKENX", panels[3])
+        self.assertIn("نامشخص", panels[4])
         self.assertTrue(connection.closed)
         self.assertTrue(all(query.lstrip().lower().startswith("select") for query in connection.calls))
 
@@ -139,6 +140,7 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
         self.assertIn("render_independent_radar_tab()", source)
         self.assertIn("from crypto_super_radar.dashboard_elliott import render_elliott_tab", source)
         self.assertIn("render_elliott_tab()", source)
+        self.assertIn("پوزیشن‌های باز", rendered)
         self.assertIn("refresh_timer = gr.Timer(60)", source)
         self.assertIn("load_panels()", source)
 
