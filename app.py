@@ -140,19 +140,62 @@ def _format_trades(snapshot):
 
     audit_text = " ".join(str(row.get("payload_json", "")) for row in snapshot.get("csr_challenge1_audit_events", []))
     vetoed = audit_text.lower().count("groq_veto")
-    if demo_events:
+    orders = snapshot.get("blofin_demo_orders", [])
+    closed_orders = [
+        row for row in orders
+        if str(_key(row, "status") or "").upper() == "CLOSED"
+        and _key(row, "outcome_recorded_at") is not None
+    ]
+    closed_count = len(closed_orders) if closed_orders else len(demo_events)
+    if demo_events or closed_orders:
         known = [value for value in demo_events if value is not None]
         wins = sum(1 for value in known if value > 0)
         win_rate = f"{wins / len(known) * 100:.1f}%" if known else "ناموجود"
         net = f"{sum(known):+.4f} USDT" if known else "ناموجود"
-        return (f"- معاملات بسته‌شده تأییدشده BloFin Demo: **{len(demo_events)}** از هدف ۵۰\\n"
+        return (f"- معاملات بسته‌شده تأییدشده BloFin Demo: **{closed_count}** از هدف ۵۰\\n"
                 f"- نرخ برد بر اساس realizedPnl: **{win_rate}**\\n"
                 f"- Net PnL (realizedPnl ثبت‌شده صرافی): **{net}**\\n"
                 f"- رخدادهای Groq veto در Audit payload: **{vetoed}**\\n"
-                f"- رکوردهای دارای realizedPnl: {len(known)} از {len(demo_events)}")
-    return ("رکورد POSITION_CLOSED حساب BloFin Demo در outbox پیدا نشد؛ "
+                f"- رکوردهای دارای realizedPnl: {len(known)} از {len(demo_events)}\\n"
+                "- منبع شمارش بسته‌ها: دفتر سفارش‌های BloFin Demo؛ PnL فقط از رخدادهای دارای realizedPnl.")
+    return ("رکورد بسته‌شده BloFin Demo با شواهد کافی پیدا نشد؛ "
             "کارنامه و PnL به‌صورت صفر یا ساختگی نمایش داده نمی‌شوند. "
             f"تعداد رخدادهای Groq veto قابل‌شناسایی در Audit: {vetoed}." )
+
+def _format_open_positions(snapshot):
+    """Show only positions represented by filled Demo ledger rows with an exchange position ID."""
+    orders = snapshot.get("blofin_demo_orders")
+    if orders is None:
+        return "جدول دفتر سفارش‌های BloFin Demo در snapshot موجود نیست؛ وضعیت پوزیشن‌ها **نامشخص** است."
+    active = []
+    for row in orders:
+        status = str(_key(row, "status") or "").upper()
+        position_id = _key(row, "position_id")
+        filled_size = _key(row, "filled_size")
+        if status not in {"FILLED", "PARTIALLY_FILLED"} or not position_id or not filled_size:
+            continue
+        if _key(row, "outcome_recorded_at") is not None:
+            continue
+        try:
+            if float(filled_size) <= 0:
+                continue
+        except (TypeError, ValueError):
+            continue
+        active.append(row)
+    if not active:
+        return "هیچ پوزیشن بازِ دارای Fill و شناسه صرافی در دفتر Demo ثبت نشده است."
+    lines = []
+    for row in sorted(active, key=lambda x: str(_key(x, "updated_at", "created_at") or ""), reverse=True):
+        instrument = _text(_key(row, "instrument_id") or "نامشخص")
+        side = _text(_key(row, "side") or "نامشخص").upper()
+        entry = _text(_key(row, "entry_price"))
+        size = _text(_key(row, "filled_size"))
+        stop = _text(_key(row, "stop_loss"))
+        target = _text(_key(row, "take_profit"))
+        pid = _text(_key(row, "position_id"))
+        lines.append(f"- **{instrument}** · سمت: {side} · ورود: {entry} · حجم Fill: {size} · SL: {stop} · TP: {target} · شناسه: `{pid}`")
+    return "\n".join(lines)
+
 
 def _format_markets(snapshot):
     candidates = _records(snapshot, ("signal", "analysis", "market", "decision", "scan", "audit"))
@@ -234,7 +277,7 @@ def render_panels(snapshot, now=None):
         if age is not None:
             cycle += f"\n\nهشدار تأخیر: **{'بله' if age > 30 else 'خیر'}** · سن چرخه: {age:.0f} دقیقه (آستانه ۳۰ دقیقه)"
             break
-    return cycle, _format_trades(snapshot), _format_markets(snapshot), _format_gems(snapshot)
+    return cycle, _format_trades(snapshot), _format_markets(snapshot), _format_gems(snapshot), _format_open_positions(snapshot)
 
 
 def _latest_cycle(snapshot):
@@ -274,7 +317,7 @@ def load_panels(connection_factory=None):
 
 
 def _render_dashboard(panels, db_status="UNKNOWN"):
-    cycle, trades, markets, gems = panels
+    cycle, trades, markets, gems, open_positions = panels
     def safe(value):
         return html.escape(str(value), quote=True)
     import re
@@ -285,6 +328,7 @@ def _render_dashboard(panels, db_status="UNKNOWN"):
     win = metric(r"نرخ برد بر اساس realizedPnl:\s*\*\*(.*?)\*\*")
     net = metric(r"Net PnL \(realizedPnl ثبت‌شده صرافی\):\s*\*\*(.*?)\*\*")
     veto = metric(r"رخدادهای Groq veto در Audit payload:\s*\*\*(.*?)\*\*")
+    open_count = str(len([line for line in open_positions.splitlines() if line.startswith("- **")]))
     if count == "ناموجود":
         count = "۰ / ۵۰"
     else:
@@ -334,7 +378,7 @@ def _render_dashboard(panels, db_status="UNKNOWN"):
 .csr *{box-sizing:border-box}.head{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px}
 h1{font-size:22px;margin:0}.sub{color:#94a3b8;font-size:12px}.section{font-size:15px;font-weight:700;margin:22px 0 10px;border-right:4px solid #38bdf8;padding-right:10px}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.card{background:linear-gradient(145deg,#142139,#101a2d);border:1px solid #1e293b;border-radius:15px;padding:16px;min-width:0;overflow-wrap:anywhere}
-.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}.stat{background:#111d33;border:1px solid #263449;border-radius:14px;padding:14px;min-width:0}.label{font-size:11px;color:#94a3b8}.value{font-size:17px;font-weight:800;margin-top:6px;overflow-wrap:anywhere}
+.stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}.stat{background:#111d33;border:1px solid #263449;border-radius:14px;padding:14px;min-width:0}.label{font-size:11px;color:#94a3b8}.value{font-size:17px;font-weight:800;margin-top:6px;overflow-wrap:anywhere}
 .progress{height:8px;background:#29384f;border-radius:20px;margin-top:12px;overflow:hidden;direction:ltr}.bar{height:100%;background:linear-gradient(90deg,#06b6d4,#22c55e)}
 .badge{font-size:10px;border-radius:30px;padding:3px 9px;font-weight:700}.green{color:#4ade80}.red{color:#fb7185}.yellow{color:#fbbf24}.muted{color:#94a3b8}.badge.green{background:#052e24;border:1px solid #166534}.badge.red{background:#3b101b;border:1px solid #9f1239}.badge.yellow{background:#3a2a08;border:1px solid #854d0e}.market-head{display:flex;justify-content:space-between;align-items:center;gap:8px}.market p{color:#cbd5e1;font-size:11px;overflow-wrap:anywhere;min-height:42px}
 .markets{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}.market{background:#111d33;border:1px solid #263449;border-radius:13px;padding:12px;font-size:12px;overflow-wrap:anywhere}
@@ -386,7 +430,9 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 <div class="stat"><div class="label">Win Rate</div><div class="value" dir="ltr"><bdi>__WIN__</bdi></div></div>
 <div class="stat"><div class="label">Net PnL</div><div class="value __PNL_TONE__" dir="ltr"><bdi>__NET__</bdi></div></div>
 <div class="stat"><div class="label">Groq Vetoed</div><div class="value" dir="ltr"><bdi>__VETO__</bdi></div></div>
+<div class="stat"><div class="label">پوزیشن‌های باز در دفتر Demo</div><div class="value" dir="ltr"><bdi>__OPEN_COUNT__</bdi></div></div>
 </div>
+<div class="section">پوزیشن‌های باز · دفتر Demo</div><div class="card">__OPEN_POSITIONS__</div>
 <div class="section">تحلیل پنج بازار اصلی</div><div class="markets">__MARKETS__</div>
 <div class="section">Gem Hunter · واچ‌لیست پژوهشی ۱۰۰ یورویی</div><div class="card"><div class="sub">معیار پژوهشی؛ بدون خرید یا تخصیص سرمایه</div>__GEMS__</div>
 <div class="foot">به‌روزرسانی خودکار هر ۶۰ ثانیه · رابط فقط‌خواندنی</div>
@@ -404,6 +450,8 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
         "__NET__": net,
         "__PNL_TONE__": pnl_tone,
         "__VETO__": veto,
+        "__OPEN_COUNT__": open_count,
+        "__OPEN_POSITIONS__": safe(open_positions),
         "__MARKETS__": "".join(market_items),
         "__GEMS__": gem_table,
     }
