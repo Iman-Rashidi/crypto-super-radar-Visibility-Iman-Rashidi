@@ -817,7 +817,6 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
             "hard_safety_gates":["fresh_market_data","funding_freshness","spread_cap",
                 "atr_shock_cap","valid_stop_geometry","technical_reviewer_approval",
                 "isolated_margin","isolated_max_1x","full_size_exchange_sl",
-                "technical_reviewer_approval",
                 "risk_per_trade_max_0_5pct","aggregate_risk_max_0_5pct",
                 "margin_usage_max_10pct","four_position_capacity","same_candle_idempotency"],
         },
