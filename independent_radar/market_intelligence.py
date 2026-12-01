@@ -335,6 +335,21 @@ class MarketIntelligence:
                 account_deltas = {key: post_by_account.get(key, 0.0) - pre_by_account.get(key, 0.0) for key in set(pre_by_account) | set(post_by_account)}
                 target_account_index = next((index for index, address in enumerate(account_keys) if address == token_account), None)
                 target_account_delta = account_deltas.get((target_account_index, mint)) if target_account_index is not None else None
+                # Native SOL is not represented in pre/postTokenBalances. Include the
+                # owner's lamport delta, removing the network fee when it is fee payer.
+                native_sol_delta = None
+                try:
+                    owner_index = account_keys.index(owner)
+                    pre_lamports = (meta.get("preBalances") or [])[owner_index]
+                    post_lamports = (meta.get("postBalances") or [])[owner_index]
+                    lamport_delta = float(post_lamports) - float(pre_lamports)
+                    if owner_index == 0:
+                        lamport_delta += float(meta.get("fee") or 0)
+                    native_sol_delta = lamport_delta / 1_000_000_000
+                    if abs(native_sol_delta) >= 1e-9:
+                        quote_deltas["SOL"] = native_sol_delta
+                except (ValueError, IndexError, TypeError):
+                    native_sol_delta = None
                 if abs(delta) < 1e-15 and (target_account_delta is None or abs(target_account_delta) < 1e-15):
                     continue
                 quote_account_deltas = {}
@@ -343,6 +358,8 @@ class MarketIntelligence:
                         continue
                     if 0 <= index < len(account_keys):
                         quote_account_deltas[account_keys[index]] = (asset, value)
+                if native_sol_delta is not None and abs(native_sol_delta) >= 1e-9:
+                    quote_account_deltas[owner] = ("SOL", native_sol_delta)
                 instruction_groups = [message.get("instructions", []) or []]
                 instruction_groups.extend(
                     group.get("instructions", []) or []
