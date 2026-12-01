@@ -13,6 +13,7 @@ on:
       - scripts/run_independent_radar_wallet_finder.py
       - tests/test_independent_radar_wallet_finder.py
       - independent_radar/market_intelligence.py
+      - independent_radar/whale_behavior.py
       - .github/workflows/independent-radar-wallet-finder.yml
 
 permissions:
