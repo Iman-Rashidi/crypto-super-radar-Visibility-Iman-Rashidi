@@ -831,4 +831,45 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertEqual(intelligence.transaction_fetches, 1)
         self.assertEqual(intelligence._last_wallet_activity_audit["transactions_examined"], 1)
 
+    def test_native_sol_lamport_delta_is_not_treated_as_swap_quote_evidence(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo":
+                    return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress":
+                    return [{"signature":"NativeSolDiagnosticOnly"}]
+                if method == "getTransaction":
+                    return {
+                        "slot": 12349,
+                        "blockTime": 1796100000,
+                        "transaction":{"message":{
+                            "accountKeys":["WalletOwner123","TokenAccountA"],
+                            "instructions":[{
+                                "programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v",
+                                "accounts":["WalletOwner123","TokenAccountA"]
+                            }]
+                        }},
+                        "meta":{
+                            "preBalances":[2_000_000_000, 2_000_000],
+                            "postBalances":[1_800_000_000, 2_000_000],
+                            "fee":5000,
+                            "preTokenBalances":[{
+                                "accountIndex":1,"mint":"Mint123","owner":"WalletOwner123",
+                                "uiTokenAmount":{"uiAmount":10}
+                            }],
+                            "postTokenBalances":[{
+                                "accountIndex":1,"mint":"Mint123","owner":"WalletOwner123",
+                                "uiTokenAmount":{"uiAmount":15}
+                            }]
+                        }
+                    }
+                raise AssertionError(method)
+        wallets = RPCIntelligence()._solana_wallet_activity(
+            "Mint123", [{"address":"TokenAccountA","uiAmount":15}]
+        )
+        event = wallets[0]["recent_events"][0]
+        self.assertEqual(event["interpretation"], "TRANSFER_OR_OTHER")
+        self.assertEqual(event["quote_asset_deltas"], {})
+        self.assertAlmostEqual(event["native_sol_net_delta_diagnostic"], -0.199995)
+
 if __name__=="__main__": unittest.main()
