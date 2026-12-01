@@ -14,6 +14,7 @@ import requests
 
 GECKO = "https://api.geckoterminal.com/api/v2"
 DEXSCREENER = "https://api.dexscreener.com/latest/dex/tokens/"
+BINANCE_TICKER = "https://api.binance.com/api/v3/ticker/price?symbol=SOLUSDT"
 GOOGLE_NEWS = "https://news.google.com/rss/search?q="
 POSITIVE_TERMS = ("partnership", "integration", "launch", "listing", "adoption",
                   "upgrade", "funding", "approval", "collaboration", "launches")
@@ -157,7 +158,16 @@ def fetch_related_news(mint, symbol, name=None, session=None, limit=8):
         return {"status": "UNAVAILABLE", "reason": type(exc).__name__, "items": []}
 
 
-def analyze_wallet_flows(target, market):
+def fetch_sol_price_usd(session=None):
+    session = session or requests
+    try:
+        payload = _get_json(session, BINANCE_TICKER, timeout=8)
+        return _number(payload.get("price"))
+    except Exception:
+        return None
+
+
+def analyze_wallet_flows(target, market, sol_price_usd=None):
     whales = target.get("whale_wallets") or []
     price = _number((market or {}).get("price_usd"))
     wallets = []
@@ -181,8 +191,8 @@ def analyze_wallet_flows(target, market):
                 if asset in ("USDC", "USDT"):
                     usd_known = usd_known + abs(amount)
                     quote_known = True
-                elif asset == "WSOL" and price is not None:
-                    usd_known = usd_known + abs(amount) * price
+                elif asset == "WSOL" and sol_price_usd is not None:
+                    usd_known = usd_known + abs(amount) * sol_price_usd
                     quote_known = True
             normalized = dict(event)
             normalized["quote_value_usd"] = usd_known if quote_known else None
