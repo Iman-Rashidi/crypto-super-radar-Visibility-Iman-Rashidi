@@ -8,6 +8,7 @@ Existing source positions are baselined, not chased on first observation.
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import os
 import sqlite3
@@ -29,7 +30,7 @@ MAX_SOURCE_LEVERAGE = Decimal("25")
 MIN_SCORE = Decimal("60")
 MIN_PROFIT_FACTOR = Decimal("1.2")
 MAX_DRAWDOWN_PCT = Decimal("15")
-MAX_FILL_AGE_SECONDS = 1800
+MAX_FILL_AGE_SECONDS = 24 * 60 * 60
 COPY_MULTIPLIER = Decimal("0.25")
 MAX_POSITION_USD = Decimal("50")
 FIRE_AFTER_LOSSES = 2
@@ -217,36 +218,59 @@ class CopyTopHyperliquidMirror:
                     new_losses += 1
         return {"processed_close_fills": processed, "fired": bool(new_losses)}
 
-    def _eligible(self, row, profile_data):
+    def _eligibility_reason(self, row, profile_data):
         profile = profile_data.get("profile") or {}
         metrics = profile.get("metrics") or {}
         live = profile_data.get("live") or {}
-        if profile.get("isActive") is not True or live.get("degraded") is True:
-            return False
+        if profile.get("isActive") is not True:
+            return "REJECTED_INACTIVE_PROFILE"
+        if live.get("degraded") is True:
+            return "REJECTED_DEGRADED_LIVE_DATA"
         if _decimal(metrics.get("score")) < MIN_SCORE:
-            return False
+            return "REJECTED_SCORE_BELOW_MINIMUM"
         if _decimal(metrics.get("profitFactor")) < MIN_PROFIT_FACTOR:
-            return False
+            return "REJECTED_PROFIT_FACTOR_BELOW_MINIMUM"
         if _decimal(metrics.get("maxDd30dPct")) > MAX_DRAWDOWN_PCT:
-            return False
+            return "REJECTED_DRAWDOWN_ABOVE_LIMIT"
         if _decimal(metrics.get("leverageUsual")) > MAX_SOURCE_LEVERAGE:
-            return False
+            return "REJECTED_USUAL_LEVERAGE_ABOVE_LIMIT"
         last_fill = _timestamp(metrics.get("lastFillAt"))
         if not last_fill:
-            return False
+            return "REJECTED_LAST_FILL_MISSING_OR_INVALID"
         age = (self.now_fn().astimezone(timezone.utc) - last_fill).total_seconds()
         if age < 0 or age > MAX_FILL_AGE_SECONDS:
-            return False
+            return "REJECTED_LAST_FILL_OUTSIDE_24H"
         positions = live.get("positions")
         if not isinstance(positions, list):
-            return False
-        # Reject the entire leader if any live leg is using leverage above the cap.
-        if any(_decimal(p.get("leverage")) > MAX_SOURCE_LEVERAGE for p in positions if isinstance(p, dict)):
-            return False
+            return "REJECTED_POSITIONS_INVALID"
+        supported = []
+        for pos in positions:
+            if not isinstance(pos, dict):
+                continue
+            coin = str(pos.get("coin") or "").upper()
+            dex = str(pos.get("dex") or "")
+            if coin not in SUPPORTED_SYMBOLS or dex or _decimal(pos.get("size")) == 0:
+                continue
+            supported.append(pos)
+            if _decimal(pos.get("leverage")) > MAX_SOURCE_LEVERAGE:
+                return "REJECTED_SUPPORTED_ASSET_LEVERAGE_ABOVE_LIMIT"
+        if not supported:
+            return "REJECTED_NO_SUPPORTED_BTC_ETH_SOL_XRP_POSITION"
         wallet = str(row.get("address") or "").lower()
         if len(wallet) != 42 or not wallet.startswith("0x"):
-            return False
-        return True
+            return "REJECTED_INVALID_WALLET"
+        return "ELIGIBLE"
+
+    def _eligible(self, row, profile_data):
+        return self._eligibility_reason(row, profile_data) == "ELIGIBLE"
+
+    def _save_leader_decisions(self, decisions):
+        with self.db() as c:
+            c.execute(
+                """INSERT INTO hl_mirror_meta(key,value) VALUES('last_leader_decisions',?)
+                   ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                (json.dumps(decisions, ensure_ascii=False, sort_keys=True),),
+            )
 
     def _leader_state(self, wallet):
         with self.db() as c:
@@ -564,19 +588,31 @@ class CopyTopHyperliquidMirror:
         try:
             leaders = self.leaderboard()
             profiles = []
+            leader_decisions = []
             for row in leaders:
                 wallet = str(row.get("address") or "").lower()
+                label = str(row.get("displayName") or row.get("name") or wallet or "نامشخص")
                 if not wallet:
+                    leader_decisions.append({"name": label, "wallet": "", "decision": "REJECTED_WALLET_MISSING"})
                     continue
                 try:
                     data = self.trader_profile(wallet)
-                except Exception:
+                except Exception as exc:
+                    leader_decisions.append({"name": label, "wallet": wallet,
+                                             "decision": "REJECTED_PROFILE_FETCH_ERROR",
+                                             "detail": type(exc).__name__})
                     continue
-                # Record close fills before eligibility checks so FIRE AT 2 L cannot be bypassed.
+                profile = data.get("profile") or {}
+                label = str(profile.get("displayName") or label)
                 self._upsert_leader(wallet, data)
                 fill_result = self._record_fills(wallet, (data.get("live") or {}).get("fills") or [])
-                if self._eligible(row, data) and (self._leader_state(wallet) or {}).get("status") != "FIRED":
+                reason = self._eligibility_reason(row, data)
+                if (self._leader_state(wallet) or {}).get("status") == "FIRED":
+                    reason = "REJECTED_FIRED_AFTER_TWO_CONSECUTIVE_LOSSES"
+                leader_decisions.append({"name": label, "wallet": wallet, "decision": reason})
+                if reason == "ELIGIBLE":
                     profiles.append((row, data, fill_result))
+            self._save_leader_decisions(leader_decisions)
             if not profiles:
                 close_results = self._close_all_mirrored_positions()
                 if all(x.get("status") == "CLOSED" for x in close_results):
@@ -584,6 +620,7 @@ class CopyTopHyperliquidMirror:
                     self._set_mirror_armed_wallet("")
                 return {"status": "NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT",
                         "leaders_seen": len(leaders), "selected_wallet": "",
+                        "leader_decisions": leader_decisions,
                         "close_results": close_results, "orders_submitted": 0}
             profiles.sort(key=lambda x: (
                 -float(_decimal((x[1].get("profile") or {}).get("metrics", {}).get("score"))),
@@ -623,7 +660,8 @@ class CopyTopHyperliquidMirror:
                 self._set_mirror_armed_wallet(selected if self.execute_enabled else "")
                 self._set_active_wallet(selected)
                 return {"status": "BASELINE_RECORDED_NO_CHASE", "leaders_seen": len(leaders),
-                        "selected_wallet": selected, "source_positions": len(source_positions),
+                        "selected_wallet": selected, "selected_name": (profile_data.get("profile") or {}).get("displayName") or selected,
+                        "leader_decisions": leader_decisions, "source_positions": len(source_positions),
                         "fill_result": fill_result, "orders_submitted": 0}
             # Any lock->armed transition (or leader change) creates a fresh snapshot.
             # Positions already open at that instant are baseline, never entry signals.
@@ -636,7 +674,8 @@ class CopyTopHyperliquidMirror:
                 self._set_active_wallet(selected)
                 return {"status": "MIRROR_ARMED_BASELINE_RECORDED_NO_CHASE",
                         "leaders_seen": len(leaders), "selected_wallet": selected,
-                        "source_positions": len(source_positions), "fill_result": fill_result,
+                        "selected_name": (profile_data.get("profile") or {}).get("displayName") or selected,
+                        "leader_decisions": leader_decisions, "source_positions": len(source_positions), "fill_result": fill_result,
                         "orders_submitted": 0, "execution_enabled": True}
             self._set_active_wallet(selected)
             coins = set(source_positions)
@@ -655,7 +694,8 @@ class CopyTopHyperliquidMirror:
             return {
                 "status": "MIRROR_CYCLE_COMPLETE" if self.execute_enabled else "READ_ONLY_CHANGE_DETECTED",
                 "leaders_seen": len(leaders), "eligible_leaders": len(profiles),
-                "selected_wallet": selected, "source_positions": len(source_positions),
+                "selected_wallet": selected, "selected_name": (profile_data.get("profile") or {}).get("displayName") or selected,
+                "leader_decisions": leader_decisions, "source_positions": len(source_positions),
                 "position_changes": results, "fill_result": fill_result,
                 "orders_submitted": sum(bool(x.get("order_submitted")) for x in results),
                 "execution_enabled": self.execute_enabled,
@@ -679,6 +719,13 @@ class CopyTopHyperliquidMirror:
         summary = self.summary()
         leader = next((x for x in summary["leaders"] if x["wallet"] == summary["active_wallet"]), None)
         leader_text = (leader["label"] + " · " + leader["wallet"] + " · Score " + str(leader["score"])) if leader else "تریدر واجد شرایط فعال ثبت نشده است."
+        decisions = "".join(
+            "<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(
+                html.escape(str(item.get("name") or "—")),
+                html.escape(str(item.get("wallet") or "—")),
+                html.escape(str(item.get("decision") or "UNKNOWN")),
+            ) for item in summary.get("leader_decisions", [])
+        ) or "<tr><td colspan='3'>هنوز تصمیمی برای تریدرها ثبت نشده است.</td></tr>"
         positions = "".join(
             "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
                 row["coin"], row["instrument_name"], row["side"], row["target_amount"]
@@ -695,16 +742,22 @@ class CopyTopHyperliquidMirror:
             "<h3>Hyperliquid → Deribit Testnet · Copy Mirror</h3>"
             "<p>Mode: <b>{}</b> · Copy: <b>{}x</b> · سقف هر پوزیشن: <b>USD {}</b> · FIRE AT <b>2 L</b> · Poll: <b>60s</b></p>"
             "<p>تریدر منتخب: <b>{}</b></p>"
+            "<h4>دلایل انتخاب / رد ۱۰ تریدر برتر</h4><table><thead><tr><th>نام</th><th>والت</th><th>نتیجه</th></tr></thead><tbody>{}</tbody></table>"
             "<h4>پوزیشن‌های همگام‌شده</h4><table><thead><tr><th>نماد</th><th>قرارداد Deribit</th><th>جهت</th><th>مقدار قرارداد</th></tr></thead><tbody>{}</tbody></table>"
             "<h4>Fill و سود/زیان تحقق‌یافته از Deribit</h4><table><thead><tr><th>نماد</th><th>جهت</th><th>قیمت</th><th>PnL / ارز</th></tr></thead><tbody>{}</tbody></table>"
             "<p>بدون SL/TP مستقل؛ خروج تابع تغییر پوزیشن تریدر اصلی است. اجرای سفارش فقط با قفل صریح Deribit Testnet فعال می‌شود.</p>"
             "</section>"
         ).format(summary["mode"], summary["copy_multiplier"], summary["max_position_usd"],
-                 leader_text, positions, fills)
+                 leader_text, decisions, positions, fills)
 
     def summary(self):
         with self.db() as c:
             active = c.execute("SELECT value FROM hl_mirror_meta WHERE key='active_wallet'").fetchone()
+            decisions_row = c.execute("SELECT value FROM hl_mirror_meta WHERE key='last_leader_decisions'").fetchone()
+            try:
+                leader_decisions = json.loads(decisions_row["value"]) if decisions_row else []
+            except (TypeError, ValueError):
+                leader_decisions = []
             leaders = [dict(r) for r in c.execute(
                 "SELECT wallet,label,status,loss_streak,score,updated_at FROM hl_mirror_leaders ORDER BY score DESC"
             )]
@@ -719,7 +772,8 @@ class CopyTopHyperliquidMirror:
             "mode": "DERIBIT_TESTNET" if self.execute_enabled else "READ_ONLY",
             "execution_gate_error": self.execution_gate_error,
             "active_wallet": active["value"] if active else "",
-            "leaders": leaders, "mirrored_positions": positions, "events": events, "fills": fills,
+            "leaders": leaders, "leader_decisions": leader_decisions,
+            "mirrored_positions": positions, "events": events, "fills": fills,
             "copy_multiplier": str(self.copy_multiplier), "max_position_usd": str(self.max_position_usd),
             "independent_sl_tp": False,
         }
