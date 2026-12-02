@@ -72,7 +72,7 @@ def main():
 
         spec = executor.instrument_details(INSTRUMENT)
         validated = executor.validate_instrument_spec(spec)
-        if validated.get("status") != "CONTRACT_METADATA_VALIDATED":
+        if validated.get("status") != "CONTRACT_METADATA_VALIDATED_NOT_ORDER_READY":
             raise RuntimeError("INSTRUMENT_METADATA_NOT_VALIDATED")
         if spec.get("state") != "open" or spec.get("is_active") is not True:
             raise RuntimeError("INSTRUMENT_NOT_ACTIVE")
