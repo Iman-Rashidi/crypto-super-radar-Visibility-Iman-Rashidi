@@ -122,6 +122,32 @@ class Tests(unittest.TestCase):
         self.assertEqual(e.amount_for_usd("SOL",50),Decimal("0.5"))
         self.assertEqual(e.amount_for_usd("XRP",50),Decimal("100"))
 
+
+    def test_reduce_only_market_order_is_explicitly_flagged(self):
+        class QueueWS:
+            def __init__(self):
+                self.responses = [
+                    {"jsonrpc":"2.0","id":1,"result":{"access_token":"token","expires_in":900}},
+                    {"jsonrpc":"2.0","id":2,"result":{"order":{"order_id":"reduce-order-1"}}},
+                ]
+                self.sent = []
+            def send(self, value): self.sent.append(json.loads(value))
+            def recv(self): return json.dumps(self.responses.pop(0))
+            def close(self): pass
+
+        ws = QueueWS()
+        e = DeribitTestnetExecutor(
+            ws_connect=lambda url, **kwargs: ws,
+            client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"},
+            orders_enabled=True,
+        )
+        e.submit_order(
+            instrument_name="BTC-PERPETUAL", side="sell",
+            amount="10", label="hl-reduce-test", reduce_only=True,
+        )
+        self.assertTrue(ws.sent[1]["params"]["reduce_only"])
+
     def test_order_submission_locked(self):
         e=DeribitTestnetExecutor(client_id="id",client_secret="secret")
         with self.assertRaisesRegex(RuntimeError,"ORDER_SUBMISSION_LOCKED"):
