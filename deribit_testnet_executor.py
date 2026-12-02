@@ -29,6 +29,7 @@ class DeribitTestnetExecutor:
         self._access_token = ""
         self._token_expires_at = 0.0
         self._rpc_id = 0
+        self._ws = None
 
     @staticmethod
     def _decimal(value, name):
@@ -46,6 +47,20 @@ class DeribitTestnetExecutor:
         from websockets.sync.client import connect
         return connect(TESTNET_WS_URL, open_timeout=10, close_timeout=5)
 
+    def _get_ws(self):
+        if self._ws is None:
+            self._ws = self._connect()
+        return self._ws
+
+    def close(self):
+        if self._ws is not None:
+            try:
+                self._ws.close()
+            finally:
+                self._ws = None
+                self._access_token = ""
+                self._token_expires_at = 0.0
+
     def _rpc(self, method: str, params: dict[str, Any] | None = None, *, authenticated=False):
         if not method or not (method.startswith("public/") or method.startswith("private/")):
             raise ValueError("unsupported Deribit method")
@@ -55,9 +70,9 @@ class DeribitTestnetExecutor:
             payload["access_token"] = self._access_token
         self._rpc_id += 1
         request = {"jsonrpc": "2.0", "id": self._rpc_id, "method": method, "params": payload}
-        with self._connect() as ws:
-            ws.send(json.dumps(request, separators=(",", ":")))
-            raw = ws.recv()
+        ws = self._get_ws()
+        ws.send(json.dumps(request, separators=(",", ":")))
+        raw = ws.recv()
         response = json.loads(raw)
         if response.get("id") != self._rpc_id:
             raise RuntimeError("DERIBIT_RESPONSE_ID_MISMATCH")
