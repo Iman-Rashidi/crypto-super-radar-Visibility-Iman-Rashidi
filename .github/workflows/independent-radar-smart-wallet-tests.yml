@@ -1,0 +1,23 @@
+name: Independent Radar Smart Wallet Mirror Tests
+on:
+  pull_request:
+    branches:
+      - independent-radar/telegram-digest-2026-12-01
+    paths:
+      - "independent_radar/smart_wallet_mirror.py"
+      - "independent_radar/app.py"
+      - "tests/test_smart_wallet_mirror.py"
+      - ".github/workflows/independent-radar-smart-wallet-tests.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smart-wallet-mirror-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run isolated Smart Wallet & Trader Mirror tests
+        run: python -m unittest discover -s tests -p "test_smart_wallet_mirror.py" -v
