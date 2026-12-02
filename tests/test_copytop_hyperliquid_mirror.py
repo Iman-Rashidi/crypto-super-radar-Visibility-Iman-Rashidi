@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import requests
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 
@@ -23,15 +24,38 @@ class FakeSession:
     def __init__(self, profiles):
         self.profiles = profiles
         self.calls = []
+        self.post_calls = []
     def get(self, url, params=None, timeout=None, headers=None):
         self.calls.append(url)
         if url.endswith("/hyperliquid/traders"):
             return FakeResponse({"traders": [
-                {"address": wallet, "pnl": 100000, "score": 90}
+                {"address": wallet, "pnl": 100000, "score": 90, "maxDd30dPct": 8}
                 for wallet in self.profiles
             ]})
         wallet = url.rsplit("/", 1)[-1]
         return FakeResponse(self.profiles[wallet])
+    def post(self, url, json=None, timeout=None, headers=None):
+        self.post_calls.append({"url": url, "json": json})
+        wallet = json["user"]
+        source = self.profiles[wallet]["live"]
+        if json["type"] == "clearinghouseState":
+            positions = []
+            for item in source.get("positions") or []:
+                positions.append({"position": {
+                    "coin": item.get("coin"), "szi": str(item.get("size", "0")),
+                    "positionValue": str(item.get("positionValue", "0")),
+                    "entryPx": str(item.get("entryPx", item.get("markPx", "0"))),
+                    "leverage": {"type": "cross", "value": item.get("leverage", 2)},
+                }, "type": "oneWay"})
+            return FakeResponse({"assetPositions": positions})
+        if json["type"] == "userFills":
+            fills = source.get("fills") or [{
+                "time": int(datetime.now(timezone.utc).timestamp() * 1000),
+                "coin": "BTC", "dir": "Close Long", "closedPnl": "2",
+                "px": "60000", "sz": "0.01", "side": "A",
+            }]
+            return FakeResponse(fills)
+        raise AssertionError("Unexpected Hyperliquid info request type")
 
 
 class FakeExecutor:
@@ -133,12 +157,58 @@ class HyperliquidMirrorTests(unittest.TestCase):
             "entryPx": float(mark), "leverage": leverage,
         }
 
-    def test_reads_hyperliquid_leaderboard_and_profile(self):
-        mirror = self.make_mirror({WALLET_A: profile(WALLET_A)})
+    def test_reads_leaderboard_then_official_hyperliquid_state_and_fills(self):
+        session = FakeSession({WALLET_A: profile(WALLET_A)})
+        mirror = CopyTopHyperliquidMirror(
+            self.db_path, session=session, executor=self.executor,
+            now_fn=lambda: self.now, sleeper=lambda _: None, api_request_interval=0,
+        )
         result = mirror.cycle()
         self.assertEqual(result["status"], "BASELINE_RECORDED_NO_CHASE")
         self.assertEqual(result["selected_wallet"], WALLET_A)
         self.assertEqual(result["orders_submitted"], 0)
+        self.assertEqual([x["json"]["type"] for x in session.post_calls],
+                         ["clearinghouseState", "userFills"])
+        self.assertTrue(all(x["url"] == "https://api.hyperliquid.xyz/info" for x in session.post_calls))
+        self.assertEqual(session.calls, ["https://copy.top/v1/hyperliquid/traders"])
+        self.assertEqual(result["leader_decisions"][0]["source"], "HYPERLIQUID_OFFICIAL_INFO")
+
+    def test_official_position_normalization_preserves_size_entry_leverage_and_mark(self):
+        session = FakeSession({WALLET_A: profile(WALLET_A, [
+            self.source_position(coin="BTC", size="-0.02", value="1200", mark="60000", leverage=3)
+        ])})
+        mirror = CopyTopHyperliquidMirror(
+            self.db_path, session=session, executor=self.executor,
+            now_fn=lambda: self.now, sleeper=lambda _: None, api_request_interval=0,
+        )
+        data = mirror.official_trader_profile(WALLET_A, {"address": WALLET_A, "score": 90, "maxDd30dPct": 8})
+        pos = data["live"]["positions"][0]
+        self.assertEqual(pos["coin"], "BTC")
+        self.assertEqual(Decimal(pos["size"]), Decimal("-0.02"))
+        self.assertEqual(Decimal(pos["markPx"]), Decimal("60000"))
+        self.assertEqual(pos["leverage"], 3)
+        self.assertIn("lastFillAt", data["profile"]["metrics"])
+        self.assertGreater(Decimal(data["profile"]["metrics"]["profitFactor"]), Decimal("0"))
+
+    def test_official_api_failure_uses_copytop_fallback_and_records_exact_error(self):
+        class FailingOfficialSession(FakeSession):
+            def post(self, url, json=None, timeout=None, headers=None):
+                self.post_calls.append({"url": url, "json": json})
+                response = type("Response", (), {"status_code": 429, "text": "rate limited"})()
+                error = requests.HTTPError("429 Client Error")
+                error.response = response
+                raise error
+        session = FailingOfficialSession({WALLET_A: profile(WALLET_A)})
+        mirror = CopyTopHyperliquidMirror(
+            self.db_path, session=session, executor=self.executor,
+            now_fn=lambda: self.now, sleeper=lambda _: None, api_request_interval=0,
+        )
+        result = mirror.cycle()
+        self.assertEqual(result["selected_wallet"], WALLET_A)
+        decision = result["leader_decisions"][0]
+        self.assertEqual(decision["source"], "COPYTOP_FALLBACK")
+        self.assertEqual(decision["official_api_error"]["status_code"], 429)
+        self.assertIn("rate limited", decision["official_api_error"]["body"])
 
     def test_first_snapshot_is_baseline_only_no_chase(self):
         p = profile(WALLET_A, [self.source_position()])
