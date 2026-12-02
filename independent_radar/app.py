@@ -9,6 +9,7 @@ from independent_radar.signal_validation import SignalValidator
 from independent_radar.smart_wallet_mirror import SmartWalletMirror
 from independent_radar.copytop_fifo import CopyTopFIFO
 from paper_mirror_engine import PaperMirrorEngine
+from notion_mirror_reporter import flush_notion_mirror_outbox
 from independent_radar.telegram_digest import send_cycle_digest
 
 ENGINE=RadarEngine()
@@ -107,9 +108,16 @@ def _background_scan_loop():
                 news=ENGINE.news.scan_and_notify(send_alerts=False)
                 digest=_deliver_cycle_digest(discovery,news)
                 paper=PAPER_MIRROR.cycle()
-                _LAST_SCAN_STATUS=("چرخه ۵ دقیقه‌ای · کشف: {} · خبر: {} · PAPER events: {} · قیمت‌های رصدشده: {} · خروج‌ها: {} · تلگرام: {}"
+                try:
+                    notion_report=flush_notion_mirror_outbox(PAPER_MIRROR)
+                except Exception as notion_exc:
+                    notion_report={"status":"ERROR","pending":PAPER_MIRROR.pending_notion_events_count(),
+                                   "error":type(notion_exc).__name__}
+                    _LOGGER.warning("PAPER_MIRROR Notion reporter failed safely: %s", type(notion_exc).__name__)
+                _LAST_SCAN_STATUS=("چرخه ۵ دقیقه‌ای · کشف: {} · خبر: {} · PAPER events: {} · قیمت‌های رصدشده: {} · خروج‌ها: {} · Notion: {} · صف Notion: {} · تلگرام: {}"
                     .format(discovery.get("found",0),news.get("found",0),paper.get("events_processed",0),
-                            paper.get("price_monitor",{}).get("checked",0),paper.get("price_monitor",{}).get("closed",0),digest.get("status","UNKNOWN")))
+                            paper.get("price_monitor",{}).get("checked",0),paper.get("price_monitor",{}).get("closed",0),
+                            notion_report.get("status","UNKNOWN"),notion_report.get("pending",0),digest.get("status","UNKNOWN")))
         except Exception as exc:
             _LAST_SCAN_STATUS="شکست اسکن خودکار: "+type(exc).__name__
             _LOGGER.exception("Independent Radar background scan failed")
