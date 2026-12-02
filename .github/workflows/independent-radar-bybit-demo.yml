@@ -49,5 +49,18 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install requests
+      - name: Restore persistent idempotency and trader ledger
+        uses: actions/cache/restore@v4
+        with:
+          path: independent_radar_data/
+          key: independent-radar-bybit-demo-ledger-${{ github.run_id }}
+          restore-keys: |
+            independent-radar-bybit-demo-ledger-
       - name: Run isolated Bybit Demo worker
         run: python bybit_demo_worker.py
+      - name: Persist idempotency and trader ledger
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: independent_radar_data/
+          key: independent-radar-bybit-demo-ledger-${{ github.run_id }}
