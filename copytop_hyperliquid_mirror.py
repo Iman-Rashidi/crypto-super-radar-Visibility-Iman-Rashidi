@@ -23,6 +23,8 @@ import requests
 from deribit_testnet_executor import DeribitTestnetExecutor
 
 COPYTOP_BASE_URL = "https://copy.top/v1"
+HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
+HYPERLIQUID_REQUEST_INTERVAL_SECONDS = 0.2
 SUPPORTED_SYMBOLS = {"BTC", "ETH", "SOL", "XRP"}
 POLL_SECONDS = 60
 MAX_LEADERS = 10
@@ -67,7 +69,8 @@ class CopyTopHyperliquidMirror:
         self, db_path, session=None, executor=None, base_url=COPYTOP_BASE_URL,
         execute_enabled=None, copy_multiplier=COPY_MULTIPLIER,
         max_position_usd=MAX_POSITION_USD, max_leaders=MAX_LEADERS,
-        now_fn=None, sleeper=None,
+        now_fn=None, sleeper=None, hyperliquid_url=HYPERLIQUID_INFO_URL,
+        api_request_interval=HYPERLIQUID_REQUEST_INTERVAL_SECONDS,
     ):
         self.path = str(db_path)
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
@@ -96,6 +99,9 @@ class CopyTopHyperliquidMirror:
         self.max_leaders = max(1, min(int(max_leaders), 10))
         self.now_fn = now_fn or (lambda: datetime.now(timezone.utc))
         self.sleeper = sleeper or time.sleep
+        self.hyperliquid_url = str(hyperliquid_url).rstrip("/")
+        self.api_request_interval = max(0.0, float(api_request_interval))
+        self._last_hyperliquid_request_at = None
         if self.copy_multiplier <= 0 or self.copy_multiplier > 1 or self.max_position_usd <= 0:
             raise ValueError("invalid copy sizing configuration")
         self.init_db()
@@ -167,6 +173,112 @@ class CopyTopHyperliquidMirror:
         if not isinstance(rows, list):
             raise RuntimeError("COPYTOP_HYPERLIQUID_LEADERBOARD_INVALID")
         return rows
+
+    @staticmethod
+    def _http_error_detail(exc):
+        response = getattr(exc, "response", None)
+        status = getattr(response, "status_code", None)
+        body = getattr(response, "text", "") or ""
+        body = str(body).replace("\\n", " ")[:240]
+        return {
+            "type": type(exc).__name__,
+            "status_code": status,
+            "body": body,
+            "message": str(exc)[:240],
+        }
+
+    def _post_hyperliquid_info(self, payload):
+        now = time.monotonic()
+        if self._last_hyperliquid_request_at is not None:
+            wait = self.api_request_interval - (now - self._last_hyperliquid_request_at)
+            if wait > 0:
+                self.sleeper(wait)
+        self._last_hyperliquid_request_at = time.monotonic()
+        response = self.session.post(
+            self.hyperliquid_url, json=payload, timeout=15,
+            headers={"Content-Type": "application/json", "Accept": "application/json",
+                     "User-Agent": "IndependentRadar-HyperliquidMirror/1.0"},
+        )
+        response.raise_for_status()
+        return response.json()
+
+    @staticmethod
+    def _normalize_hyperliquid_positions(state):
+        positions = []
+        for item in state.get("assetPositions") or []:
+            if not isinstance(item, dict):
+                continue
+            pos = item.get("position") if isinstance(item.get("position"), dict) else item
+            coin = str(pos.get("coin") or "").upper()
+            size = _decimal(pos.get("szi"))
+            if not coin or size == 0:
+                continue
+            value = abs(_decimal(pos.get("positionValue")))
+            mark = value / abs(size) if value > 0 else Decimal("0")
+            leverage = pos.get("leverage") or {}
+            if not isinstance(leverage, dict):
+                leverage = {"value": leverage}
+            positions.append({
+                "coin": coin, "dex": "", "size": str(size),
+                "positionValue": str(value), "markPx": str(mark),
+                "entryPx": pos.get("entryPx"),
+                "leverage": leverage.get("value", 0),
+            })
+        return positions
+
+    @staticmethod
+    def _derive_official_metrics(row, positions, fills):
+        supplied = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
+        score = supplied.get("score", row.get("score"))
+        drawdown = supplied.get("maxDd30dPct", row.get("maxDd30dPct"))
+        closed = [x for x in fills if isinstance(x, dict) and _decimal(x.get("closedPnl")) != 0]
+        wins = sum((_decimal(x.get("closedPnl")) for x in closed if _decimal(x.get("closedPnl")) > 0), Decimal("0"))
+        losses = abs(sum((_decimal(x.get("closedPnl")) for x in closed if _decimal(x.get("closedPnl")) < 0), Decimal("0")))
+        profit_factor = (wins / losses) if losses > 0 else (Decimal("99") if wins > 0 else Decimal("0"))
+        fill_times = [int(x.get("time") or 0) for x in fills if int(x.get("time") or 0) > 0]
+        last_fill = (datetime.fromtimestamp(max(fill_times) / 1000, timezone.utc).isoformat()
+                     if fill_times else None)
+        supplied_leverage = supplied.get("leverageUsual", row.get("leverageUsual"))
+        current_leverage = max((_decimal(x.get("leverage")) for x in positions), default=Decimal("0"))
+        return {
+            "score": score if score is not None else 0,
+            "profitFactor": str(profit_factor),
+            "maxDd30dPct": drawdown if drawdown is not None else 1000,
+            "leverageUsual": supplied_leverage if supplied_leverage is not None else str(current_leverage),
+            "lastFillAt": last_fill,
+            "_derived": {
+                "profitFactor": "official_userFills_closedPnl_30d_sample",
+                "leverageUsual": "leaderboard_value_or_current_open_position_max",
+                "lastFillAt": "official_userFills_latest_timestamp",
+            },
+        }
+
+    def official_trader_profile(self, wallet, row):
+        state = self._post_hyperliquid_info({"type": "clearinghouseState", "user": wallet})
+        if not isinstance(state, dict) or not isinstance(state.get("assetPositions"), list):
+            raise RuntimeError("HYPERLIQUID_CLEARINGHOUSE_STATE_INVALID")
+        raw_fills = self._post_hyperliquid_info({"type": "userFills", "user": wallet})
+        if not isinstance(raw_fills, list):
+            raise RuntimeError("HYPERLIQUID_USER_FILLS_INVALID")
+        positions = self._normalize_hyperliquid_positions(state)
+        fills = []
+        for item in raw_fills:
+            if not isinstance(item, dict):
+                continue
+            fills.append({
+                **item,
+                "size": item.get("sz", item.get("size", "0")),
+            })
+        metrics = self._derive_official_metrics(row, positions, fills)
+        return {
+            "profile": {
+                "displayName": row.get("displayName") or row.get("name") or wallet,
+                "isActive": True,
+                "metrics": metrics,
+            },
+            "live": {"degraded": False, "positions": positions, "fills": fills},
+            "_source": "HYPERLIQUID_OFFICIAL_INFO",
+        }
 
     def trader_profile(self, wallet):
         return self._get(f"hyperliquid/traders/{wallet}")
@@ -595,13 +707,23 @@ class CopyTopHyperliquidMirror:
                 if not wallet:
                     leader_decisions.append({"name": label, "wallet": "", "decision": "REJECTED_WALLET_MISSING"})
                     continue
+                source_error = None
+                data_source = "HYPERLIQUID_OFFICIAL_INFO"
                 try:
-                    data = self.trader_profile(wallet)
-                except Exception as exc:
-                    leader_decisions.append({"name": label, "wallet": wallet,
-                                             "decision": "REJECTED_PROFILE_FETCH_ERROR",
-                                             "detail": type(exc).__name__})
-                    continue
+                    data = self.official_trader_profile(wallet, row)
+                except Exception as official_exc:
+                    source_error = self._http_error_detail(official_exc)
+                    data_source = "COPYTOP_FALLBACK"
+                    try:
+                        data = self.trader_profile(wallet)
+                    except Exception as fallback_exc:
+                        leader_decisions.append({
+                            "name": label, "wallet": wallet,
+                            "decision": "REJECTED_OFFICIAL_AND_COPYTOP_FETCH_ERROR",
+                            "official_error": source_error,
+                            "fallback_error": self._http_error_detail(fallback_exc),
+                        })
+                        continue
                 profile = data.get("profile") or {}
                 label = str(profile.get("displayName") or label)
                 self._upsert_leader(wallet, data)
@@ -609,7 +731,11 @@ class CopyTopHyperliquidMirror:
                 reason = self._eligibility_reason(row, data)
                 if (self._leader_state(wallet) or {}).get("status") == "FIRED":
                     reason = "REJECTED_FIRED_AFTER_TWO_CONSECUTIVE_LOSSES"
-                leader_decisions.append({"name": label, "wallet": wallet, "decision": reason})
+                decision = {"name": label, "wallet": wallet, "decision": reason,
+                            "source": data_source}
+                if source_error:
+                    decision["official_api_error"] = source_error
+                leader_decisions.append(decision)
                 if reason == "ELIGIBLE":
                     profiles.append((row, data, fill_result))
             self._save_leader_decisions(leader_decisions)
