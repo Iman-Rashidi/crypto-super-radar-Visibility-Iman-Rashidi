@@ -162,5 +162,6 @@ jobs:
           PY
 
 # Manual Staging CI retrigger: rebuild the Render source archive for the current Staging tree.
+# 2026-12-02: re-run the full Staging regression suite after correcting the stale risk-budget assertion.
 
 # 2026-11-26: retrigger offline regression after advisory-only supervisor and exit-manager wiring.
