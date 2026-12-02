@@ -147,6 +147,7 @@ class Tests(unittest.TestCase):
             instrument_map={"BTC":"BTC-PERPETUAL"},
             orders_enabled=True,
         )
+        e.order_notional_usd = lambda instrument, amount: Decimal("10")
         e.submit_order(
             instrument_name="BTC-PERPETUAL", side="sell",
             amount="10", label="hl-reduce-test", reduce_only=True,
@@ -187,6 +188,7 @@ class Tests(unittest.TestCase):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
             instrument_map={"BTC":"BTC-PERPETUAL"}, orders_enabled=True)
         e.effective_leverage_snapshot = lambda *args: self.fail("reduce-only exit must bypass entry guard")
+        e.order_notional_usd = lambda instrument, amount: Decimal("10")
         e._rpc = lambda method, params, authenticated=False: {"method": method, "params": params}
         result = e.submit_order(instrument_name="BTC-PERPETUAL", side="sell", amount="10",
                                 label="reduce-only-exit", reduce_only=True)
