@@ -2,7 +2,7 @@ name: Independent Radar Smart Wallet Mirror Tests
 on:
   pull_request:
     branches:
-      - independent-radar/telegram-digest-2026-12-01
+      - independent-radar/stage2-evidence-journal-2026-12-01
     paths:
       - "independent_radar/smart_wallet_mirror.py"
       - "independent_radar/app.py"
