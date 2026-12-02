@@ -20,7 +20,7 @@ class Challenge1V2OneHourEntryRuleTests(unittest.TestCase):
     def test_stop_distance_cap_is_3_5_percent(self):
         self.assertEqual(challenge1_v2.MAX_STOP_DISTANCE_PCT, 0.035)
 
-    def _regime_frames(self, side):
+    def _regime_frames(self, side, adx_value=25.0):
         h1_index = pd.date_range("2026-01-01", periods=210, freq="1h", tz="UTC")
         h4_index = pd.date_range("2025-11-20", periods=210, freq="4h", tz="UTC")
         if side == "LONG":
@@ -38,7 +38,7 @@ class Challenge1V2OneHourEntryRuleTests(unittest.TestCase):
 
         with (
             patch.object(challenge1_v2, "ema", side_effect=fake_ema),
-            patch.object(challenge1_v2, "adx", side_effect=lambda frame, period: pd.Series(25.0, index=frame.index)),
+            patch.object(challenge1_v2, "adx", side_effect=lambda frame, period: pd.Series(adx_value, index=frame.index)),
         ):
             result = challenge1_v2._regime(h1, h4, asof)
         return result
@@ -56,6 +56,14 @@ class Challenge1V2OneHourEntryRuleTests(unittest.TestCase):
         self.assertGreaterEqual(result["adx_1h"], 22)
         self.assertLess(result["close_1h"], result["ema21_1h"])
         self.assertGreater(result["close_1h"], 90.0)
+
+
+    def test_regime_does_not_label_sub_18_adx_as_directional_trend(self):
+        result = self._regime_frames("SHORT", adx_value=15.0)
+        self.assertEqual(result["direction"], "NONE")
+        self.assertEqual(result["status"], "NEUTRAL")
+        self.assertLess(result["adx_1h"], challenge1_v2.MIN_ADX_1H)
+        self.assertIn("below 18", result["reason"])
 
     def test_15m_candle_pattern_rsi_and_volume_are_diagnostic_not_entry_gates(self):
         asof = pd.Timestamp("2026-11-23T12:00:00Z")
@@ -114,6 +122,59 @@ if __name__ == "__main__":
 
 
 class Challenge1V2EasyDemoEntryModeTests(unittest.TestCase):
+
+    def test_alpha_demo_uses_1h_adx_gate_and_does_not_hard_block_on_15m_ema21(self):
+        import os
+        asof = pd.Timestamp("2026-11-23T12:00:00Z")
+        h1_index = pd.date_range(end=asof - pd.Timedelta(hours=1), periods=210, freq="1h")
+        h4_index = pd.date_range(end=asof - pd.Timedelta(hours=4), periods=210, freq="4h")
+        m15_index = pd.date_range(end=asof - pd.Timedelta(minutes=15), periods=70, freq="15min")
+        btc_index = pd.date_range(end=asof - pd.Timedelta(minutes=15), periods=40, freq="15min")
+        h1, h4, btc = candles(h1_index), candles(h4_index), candles(btc_index)
+        m15 = candles(m15_index, close=100.0, high=100.2, low=99.8, opened=100.1, volume=100.0)
+        regime = {
+            "status": "TREND", "direction": "LONG", "adx_1h": 25.0, "ema21_slope_1h": 0.1,
+            "close_1h": 105.0, "ema21_1h": 100.0, "ema55_1h": 110.0,
+            "ema200_1h": 90.0, "aligned_4h": True, "opposed_4h": False,
+            "neutral_4h": False, "structure_aligned_1h": True,
+            "candle_open_utc": h1_index[-1].isoformat(),
+            "candle_open_utc_4h": h4_index[-1].isoformat(),
+        }
+        atr_values = pd.Series(0.5, index=m15.index)
+        wave = {
+            "status": "AMBIGUOUS", "pattern": "AMBIGUOUS",
+            "phase": "INSUFFICIENT_DATA", "timeframe": "1H",
+            "evidence_source": "CONFIRMED_CLOSED_1H_CANDLES",
+            "expected_signal_direction": "LONG",
+            "latest_closed_candle_open_utc": h1_index[-1].isoformat(),
+            "data_asof_utc": asof.isoformat(),
+            "wave_alignment": "UNCONFIRMED",
+        }
+        with patch.dict(os.environ, {
+            "CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE": "true",
+            "BLOFIN_DEMO_TRADING_ENABLED": "true",
+            "BLOFIN_LIVE_ENABLED": "false",
+            "CHALLENGE_1_V2_TRADER_PERSONALITY": "ALPHA",
+        }, clear=False), (
+            patch.object(challenge1_v2, "_regime", return_value=regime),
+            patch.object(challenge1_v2, "atr", return_value=atr_values),
+            patch.object(challenge1_v2, "ema", side_effect=lambda series, period: pd.Series(101.0 if period == 21 else 103.0, index=series.index)),
+            patch.object(challenge1_v2, "rsi", return_value=pd.Series(50.0, index=m15.index)),
+            patch.object(challenge1_v2, "detect_impulse_pattern", return_value={"confidence": 0.0, "pattern": "AMBIGUOUS"}),
+            patch.object(challenge1_v2, "_elliott_wave_1h_evidence", return_value=wave),
+        ):
+            result = challenge1_v2.analyze_signal(
+                instrument_id="BTC-USDT", frame_1h=h1, frame_4h=h4,
+                frame_15m=m15, btc_15m=btc, asof=asof,
+                funding_rate=0.0001, funding_kind="0",
+                funding_event_time_ms=int((asof - pd.Timedelta(hours=1)).timestamp() * 1000),
+                funding_max_age_ms=9 * 60 * 60_000, spread_fraction=0.0002,
+            )
+        self.assertEqual(result["signal"], "LONG", result.get("reason"))
+        self.assertFalse(result["challenge1_v2_evidence"]["trend_15m_passed"])
+        self.assertFalse(result["challenge1_v2_evidence"]["trend_15m_gate_required"])
+        self.assertFalse(result["orders_submitted"])
+
     def test_btc_and_elliott_context_gates_are_advisory_only_when_demo_mode_is_explicit(self):
         import os
         from crypto_super_radar import challenge1_v2 as strategy
