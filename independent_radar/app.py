@@ -9,6 +9,7 @@ from independent_radar.signal_validation import SignalValidator
 from independent_radar.smart_wallet_mirror import SmartWalletMirror
 from independent_radar.copytop_fifo import CopyTopFIFO
 from paper_mirror_engine import PaperMirrorEngine
+from copytop_hyperliquid_mirror import CopyTopHyperliquidMirror
 from independent_radar.telegram_digest import send_cycle_digest
 
 ENGINE=RadarEngine()
@@ -17,8 +18,12 @@ SIGNAL_VALIDATOR=SignalValidator(ENGINE.db_path)
 MIRROR=SmartWalletMirror()
 COPYTOP_FIFO=CopyTopFIFO(MIRROR.path)
 PAPER_MIRROR=PaperMirrorEngine(MIRROR.path,copytop=COPYTOP_FIFO)
+HYPERLIQUID_DERIBIT_MIRROR=CopyTopHyperliquidMirror(MIRROR.path)
 _SCANNER_STARTED=False
 _SCANNER_LOCK=threading.Lock()
+_COPY_MIRROR_STARTED=False
+_COPY_MIRROR_LOCK=threading.Lock()
+_LAST_COPY_MIRROR_STATUS="هنوز چرخه Hyperliquid ثبت نشده است."
 _LAST_SCAN_STATUS="هنوز اسکن خودکار ثبت نشده است."
 _LOGGER=logging.getLogger("independent_radar.background")
 
