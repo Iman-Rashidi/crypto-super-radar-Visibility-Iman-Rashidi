@@ -201,7 +201,7 @@ class HyperliquidMirrorTests(unittest.TestCase):
         self.assertIn("lastFillAt", data["profile"]["metrics"])
         self.assertGreater(Decimal(data["profile"]["metrics"]["profitFactor"]), Decimal("0"))
 
-    def test_official_api_failure_uses_copytop_fallback_and_records_exact_error(self):
+    def test_official_api_failure_safe_holds_without_copytop_fallback(self):
         class FailingOfficialSession(FakeSession):
             def post(self, url, json=None, timeout=None, headers=None):
                 self.post_calls.append({"url": url, "json": json})
@@ -215,11 +215,10 @@ class HyperliquidMirrorTests(unittest.TestCase):
             now_fn=lambda: self.now, sleeper=lambda _: None, api_request_interval=0,
         )
         result = mirror.cycle()
-        self.assertEqual(result["selected_wallet"], WALLET_A)
-        decision = result["leader_decisions"][0]
-        self.assertEqual(decision["source"], "COPYTOP_FALLBACK")
-        self.assertEqual(decision["official_api_error"]["status_code"], 429)
-        self.assertIn("rate limited", decision["official_api_error"]["body"])
+        self.assertEqual(result["status"], "SAFE_HOLD_ON_DATA_ERROR")
+        self.assertEqual(result["orders_submitted"], 0)
+        self.assertEqual(self.executor.orders, [])
+        self.assertEqual(session.calls, ["https://copy.top/v1/hyperliquid/traders"])
 
     def test_first_snapshot_is_baseline_only_no_chase(self):
         p = profile(WALLET_A, [self.source_position()])

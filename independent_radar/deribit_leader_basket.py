@@ -234,6 +234,15 @@ class DeribitLeaderBasket:
                 armed_row = conn.execute("SELECT value FROM hl_mirror_meta WHERE key='stage2_basket_armed'").fetchone()
             basket_armed = bool(armed_row and armed_row["value"] == "1")
 
+            # No eligible candidates and no prior allocations means there is nothing to exit.
+            if not selected and not existing:
+                self.mirror._save_leader_decisions(decisions)
+                return {"status":"NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT","leaders_seen":len(leaders),
+                        "eligible_leaders":0,"selected_wallets":[],"selected_wallet":"",
+                        "leader_decisions":decisions,"orders_submitted":0}
+            if not selected and existing and not basket_armed:
+                return self.safe_hold("BASKET_NOT_ARMED_WITH_EXISTING_ALLOCATIONS")
+
             # On every lock-to-armed transition, snapshot all selected source positions.
             # Existing positions are never chased just because execution was enabled.
             if not self.mirror.execute_enabled:
@@ -248,12 +257,13 @@ class DeribitLeaderBasket:
                     conn.execute("""INSERT INTO hl_mirror_meta(key,value) VALUES('stage2_basket_armed','0')
                         ON CONFLICT(key) DO UPDATE SET value='0'""")
                 self.mirror._save_leader_decisions(decisions)
-                return {"status":"READ_ONLY_CHANGE_DETECTED","leaders_seen":len(leaders),
-                        "eligible_leaders":len(profiles),"selected_wallets":sorted(selected_wallets),
+                return {"status":"BASELINE_RECORDED_NO_CHASE" if baselined else "READ_ONLY_CHANGE_DETECTED",
+                        "leaders_seen":len(leaders),"eligible_leaders":len(profiles),
+                        "selected_wallets":sorted(selected_wallets),
                         "selected_wallet":next(iter(selected_wallets)) if len(selected_wallets)==1 else "",
                         "leader_decisions":decisions,"baselined_wallets":baselined,
                         "source_positions":sum(len(x) for x in live_by_wallet.values()),
-                        "orders_submitted":0,"execution_enabled":False}
+                        "position_changes":[],"orders_submitted":0,"execution_enabled":False}
 
             if not basket_armed:
                 for wallet,positions in live_by_wallet.items():
@@ -319,6 +329,8 @@ class DeribitLeaderBasket:
                          str(now["value_usd"] if now else ZERO),str(now["dex"] if now else ""),
                          int(armed),stamp))
             self.mirror._set_active_wallet(",".join(sorted(selected_wallets)))
+            if not selected:
+                result["status"] = "NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT"
             return {**result,"leaders_seen":len(leaders),"eligible_leaders":len(profiles),
                     "selected_wallets":sorted(selected_wallets),
                     "selected_wallet":next(iter(selected_wallets)) if len(selected_wallets)==1 else "",
@@ -327,4 +339,8 @@ class DeribitLeaderBasket:
         except Exception as exc:
             result = self.safe_hold("CYCLE_DATA_OR_NETWORK_ERROR",error=type(exc).__name__)
             result["status"] = "SAFE_HOLD_ON_DATA_ERROR"
+            try:
+                result["selected_wallet"] = self.mirror._active_wallet()
+            except Exception:
+                result["selected_wallet"] = ""
             return result
