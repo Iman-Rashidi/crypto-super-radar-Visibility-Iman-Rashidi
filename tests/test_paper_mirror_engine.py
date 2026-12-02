@@ -32,7 +32,7 @@ class PaperMirrorTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = os.path.join(self.tmp.name, "paper.sqlite3")
-        self.engine = PaperMirrorEngine(self.path, copytop=FakeCopyTop(), session=FakeSession([100, 145, 85, 100, 100]))
+        self.engine = PaperMirrorEngine(self.path, copytop=FakeCopyTop(), session=FakeSession([100, 100]))
         with self.engine.db() as c:
             c.execute("""CREATE TABLE copytop_events(
                 event_key TEXT PRIMARY KEY, handle TEXT, name TEXT, event_at TEXT, side TEXT,
@@ -55,6 +55,7 @@ class PaperMirrorTests(unittest.TestCase):
         self.assertEqual(row["entry_price"], 100)
 
     def test_take_profit_plus_45_percent_closes(self):
+        self.engine.session = FakeSession([100, 145])
         self.event("buy1")
         self.engine._process_events()
         result = self.engine._monitor_positions()
@@ -64,6 +65,7 @@ class PaperMirrorTests(unittest.TestCase):
         self.assertAlmostEqual(row["return_pct"], TAKE_PROFIT_PCT)
 
     def test_stop_loss_minus_15_percent_closes_and_pnl(self):
+        self.engine.session = FakeSession([100, 85])
         self.event("buy1")
         self.engine._process_events()
         result = self.engine._monitor_positions()
@@ -87,6 +89,7 @@ class PaperMirrorTests(unittest.TestCase):
         self.assertEqual(trader["loss_streak"], 2)
 
     def test_trader_sell_signal_closes_open_position(self):
+        self.engine.session = FakeSession([100, 100])
         self.event("buy1")
         self.engine._process_events()
         self.event("sell1", side="sell")
