@@ -21,6 +21,11 @@ class MirrorTests(unittest.TestCase):
   with self.assertRaises(ValueError): copy_size(1000,10000,1000,1,1,100,100)
  def test_duplicate_close_is_idempotent(self):
   self.assertEqual(self.close("same","WIN",1)["status"],"RECORDED"); self.assertEqual(self.close("same","WIN",1)["status"],"DUPLICATE_IGNORED")
+ def test_dashboard_escapes_wallet_labels(self):
+  self.m.register("wallet-X","<script>alert(1)</script>",10000)
+  html=self.m.dashboard_html()
+  self.assertNotIn("<script>",html)
+  self.assertIn("&lt;script&gt;",html)
  def test_weekly_ranker_limits_six(self):
   for i in range(7):
    w="wallet-"+str(i); self.m.register(w,w,10000); self.m.record_close(w,"t","WIN",1,1000,100,95,1000,1,1,datetime(2026,12,2,10,i,tzinfo=timezone.utc).isoformat())
