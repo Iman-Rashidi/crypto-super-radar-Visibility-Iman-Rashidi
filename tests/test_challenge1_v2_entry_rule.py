@@ -150,12 +150,13 @@ class Challenge1V2EasyDemoEntryModeTests(unittest.TestCase):
             "data_asof_utc": asof.isoformat(),
             "wave_alignment": "UNCONFIRMED",
         }
-        with patch.dict(os.environ, {
-            "CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE": "true",
-            "BLOFIN_DEMO_TRADING_ENABLED": "true",
-            "BLOFIN_LIVE_ENABLED": "false",
-            "CHALLENGE_1_V2_TRADER_PERSONALITY": "ALPHA",
-        }, clear=False), (
+        with (
+            patch.dict(os.environ, {
+                "CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE": "true",
+                "BLOFIN_DEMO_TRADING_ENABLED": "true",
+                "BLOFIN_LIVE_ENABLED": "false",
+                "CHALLENGE_1_V2_TRADER_PERSONALITY": "ALPHA",
+            }, clear=False),
             patch.object(challenge1_v2, "_regime", return_value=regime),
             patch.object(challenge1_v2, "atr", return_value=atr_values),
             patch.object(challenge1_v2, "ema", side_effect=lambda series, period: pd.Series(101.0 if period == 21 else 103.0, index=series.index)),
