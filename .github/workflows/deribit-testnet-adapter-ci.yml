@@ -1,5 +1,6 @@
 name: Independent Radar — Deribit Testnet Adapter CI
 on:
+  workflow_dispatch:
   push:
     branches:
       - independent-radar/deribit-testnet-adapter-2026-12-02
