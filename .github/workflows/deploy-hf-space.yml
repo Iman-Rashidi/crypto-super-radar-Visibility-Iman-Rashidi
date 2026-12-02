@@ -14,6 +14,8 @@ on:
       - crypto_super_radar/**
       - independent_radar/**
       - paper_mirror_engine.py
+      - notion_mirror_reporter.py
+      - tests/test_notion_mirror_reporter.py
       - tests/test_paper_mirror_engine.py
       - tests/test_hf_space_deployment.py
       - tests/test_independent_radar.py
@@ -107,6 +109,7 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN || secrets.NOTION_API_KEY }}
         shell: bash
         run: |
           set -euo pipefail
@@ -143,6 +146,13 @@ jobs:
               if value:
                   api.add_space_secret(repo_id=repo_id, key=key, value=value)
                   synced.append(key)
+          notion_token = os.environ.get("NOTION_TOKEN", "").strip()
+          if notion_token:
+              api.add_space_secret(repo_id=repo_id, key="NOTION_TOKEN", value=notion_token)
+              synced.append("NOTION_TOKEN")
+              print("Optional Notion reporting credential configured in Space (value redacted).")
+          else:
+              print("No GitHub Notion token supplied; any existing Space NOTION_TOKEN is preserved.")
           print("Safety variables enforced; synchronized secret names: " + ", ".join(synced))
 
           # Remove the obsolete Docker entrypoint from the Space repository.
@@ -158,7 +168,7 @@ jobs:
               folder_path=".",
               repo_id=repo_id,
               repo_type="space",
-              allow_patterns=["README.md", "app.py", "paper_mirror_engine.py", "crypto_super_radar/**", "independent_radar/**"],
+              allow_patterns=["README.md", "app.py", "paper_mirror_engine.py", "notion_mirror_reporter.py", "crypto_super_radar/**", "independent_radar/**"],
               ignore_patterns=["**/__pycache__/**", "**/*.pyc"],
               commit_message="Deploy free read-only Gradio dashboard " + os.environ.get("GITHUB_SHA", "unknown"),
           )
