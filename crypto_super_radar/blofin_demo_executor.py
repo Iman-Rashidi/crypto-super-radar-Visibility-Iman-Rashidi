@@ -460,12 +460,12 @@ def _challenge1_experience_id(instrument_id: str, challenge_record: Mapping[str,
 
 @dataclass(frozen=True)
 class BloFinDemoRiskPolicy:
-    risk_per_trade_pct: float = 0.0025
+    risk_per_trade_pct: float = 0.005
     daily_loss_limit_pct: float = 0.01
     max_drawdown_pct: float = 0.05
     max_margin_usage_pct: float = 0.10
     max_aggregate_risk_pct: float = 0.005
-    max_position_notional_usdt: float | None = None
+    max_position_notional_usdt: float | None = 5000.0
     max_leverage: int = 3
     max_concurrent_positions: int = 1
     max_orders_per_utc_day: int | None = None
@@ -691,6 +691,21 @@ def build_demo_order_plan(
     client_order_id = digest[:32]
     reserved_risk = quantity * risk_per_contract
     reserved_margin = quantity * notional_per_contract / Decimal(int(leverage))
+    # Final Order Quality Gate: validate the exact rounded order that will be sent.
+    actual_notional = quantity * notional_per_contract
+    max_notional = Decimal(str(policy.max_position_notional_usdt))
+    lot_multiple = quantity / lot_size
+    quality_checks = {
+        "quantity_positive": quantity > 0,
+        "quantity_respects_min_size": quantity >= min_size * Decimal("2"),
+        "quantity_is_lot_aligned": lot_multiple == lot_multiple.to_integral_value(),
+        "quantity_respects_max_market_size": max_market_size in (None, "") or quantity <= _decimal(max_market_size, "maxMarketSize"),
+        "notional_within_cap": actual_notional <= max_notional,
+        "risk_within_budget": reserved_risk <= risk_budget,
+    }
+    if not all(quality_checks.values()):
+        failed = ",".join(key for key, passed in quality_checks.items() if not passed)
+        raise BloFinDemoExecutionBlocked("Order Quality Gate rejected final order: " + failed)
     aggregate_risk_limit = equity * min(
         Decimal(str(policy.max_aggregate_risk_pct)),
         Decimal(str(policy.daily_loss_limit_pct)) / Decimal("2"),
@@ -711,8 +726,9 @@ def build_demo_order_plan(
         "take_profit": _format_decimal(target),
         "risk_budget_usdt": float(risk_budget),
         "risk_per_contract_usdt": float(risk_per_contract),
-        "notional_usdt": float(quantity * notional_per_contract),
+        "notional_usdt": float(actual_notional),
         "max_position_notional_usdt": policy.max_position_notional_usdt,
+        "order_quality_gate": {"status": "PASS", "checks": quality_checks},
         "estimated_initial_margin_usdt": float(reserved_margin),
         "reserved_risk_usdt": _format_decimal(reserved_risk),
         "reserved_margin_usdt": _format_decimal(reserved_margin),
