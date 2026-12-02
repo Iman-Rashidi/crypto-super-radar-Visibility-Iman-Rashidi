@@ -476,7 +476,7 @@ def render_independent_radar_tab():
         gr.Markdown("### Copy.top · دریافت خودکار و FIFO فقط با Fill تأییدشده")
         with gr.Row():
             copytop_sync_btn=gr.Button("همگام‌سازی Copy.top",variant="primary")
-            gr.Markdown("رویدادهای بدون مقدار واقعی و قیمت اجرا فقط در صف انتظار می‌مانند.")
+            gr.Markdown("رویدادهای USD-only در صف می‌مانند. اطلاعات Fill باید پیش از ثبت، توسط اپراتور با رسید/Explorer تطبیق داده شود؛ کد به‌تنهایی تراکنش زنجیره را راستی‌آزمایی نمی‌کند.")
         with gr.Row():
             fill_wallet=gr.Textbox(label="Handle ثبت‌شده تریدر")
             fill_tx=gr.Textbox(label="Transaction Hash")
