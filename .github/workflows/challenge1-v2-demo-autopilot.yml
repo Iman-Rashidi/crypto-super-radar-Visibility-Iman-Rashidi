@@ -46,9 +46,8 @@ concurrency:
 
 jobs:
   v2-demo-cycle:
-    # One Demo cycle is authorized either by an explicit manual YES or this exact one-time Staging commit message.
-    # The push authorization is deliberately unique and will be removed after the worker starts.
-    if: ${{ ((github.event_name == 'workflow_dispatch' && github.event.inputs.confirm_demo_execution == 'YES') || (github.event_name == 'push' && github.event.head_commit.message == '[CSR-DEMO-ONCE-20261202-ALPHA]')) && vars.CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED != 'false' }}
+    # Demo execution requires an explicit workflow_dispatch input of YES; ordinary pushes cannot execute trades.
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.confirm_demo_execution == 'YES' && vars.CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
