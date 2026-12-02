@@ -5,12 +5,15 @@ on:
     branches:
       - independent-radar/2026-11-30
       - independent-radar/telegram-digest-2026-12-01
+      - independent-radar/stage2-evidence-journal-2026-12-01
     paths:
       - app.py
       - hf-requirements.txt
       - README.md
       - crypto_super_radar/**
       - independent_radar/**
+      - paper_mirror_engine.py
+      - tests/test_paper_mirror_engine.py
       - tests/test_hf_space_deployment.py
       - tests/test_independent_radar.py
       - tests/test_independent_radar_telegram_digest.py
@@ -30,7 +33,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
-      - name: Wait for Offline CI on this exact commit
+      - name: Wait for Engine 1 Offline CI on this exact commit
+        if: github.ref_name != 'independent-radar/stage2-evidence-journal-2026-12-01'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -60,6 +64,28 @@ jobs:
           done
           echo "Timed out waiting for Offline CI on $TARGET_SHA; HF deployment is blocked."
           exit 1
+
+      - name: Checkout Independent Radar source
+        if: github.ref_name == 'independent-radar/stage2-evidence-journal-2026-12-01'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up Python for Independent Radar tests
+        if: github.ref_name == 'independent-radar/stage2-evidence-journal-2026-12-01'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run isolated Independent Radar regression tests
+        if: github.ref_name == 'independent-radar/stage2-evidence-journal-2026-12-01'
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check requests
+          python -m unittest discover -s tests -p "test_smart_wallet_mirror.py" -v
+          python -m unittest discover -s tests -p "test_paper_mirror_engine.py" -v
+          python -m unittest discover -s tests -p "test_copytop_fifo.py" -v
+
 
   deploy:
     needs: wait-for-offline-ci
@@ -116,7 +142,7 @@ jobs:
               folder_path=".",
               repo_id=repo_id,
               repo_type="space",
-              allow_patterns=["README.md", "app.py", "crypto_super_radar/**", "independent_radar/**"],
+              allow_patterns=["README.md", "app.py", "paper_mirror_engine.py", "crypto_super_radar/**", "independent_radar/**"],
               ignore_patterns=["**/__pycache__/**", "**/*.pyc"],
               commit_message="Deploy free read-only Gradio dashboard " + os.environ.get("GITHUB_SHA", "unknown"),
           )

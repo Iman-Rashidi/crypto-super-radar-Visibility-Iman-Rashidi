@@ -6,11 +6,18 @@ import gradio as gr
 from independent_radar.engine import MARKET_IDS, RadarEngine
 from independent_radar.market_intelligence import MarketIntelligence
 from independent_radar.signal_validation import SignalValidator
+from independent_radar.smart_wallet_mirror import SmartWalletMirror
+from independent_radar.copytop_fifo import CopyTopFIFO
+from paper_mirror_engine import PaperMirrorEngine
+from notion_mirror_reporter import flush_notion_mirror_outbox
 from independent_radar.telegram_digest import send_cycle_digest
 
 ENGINE=RadarEngine()
 INTELLIGENCE=MarketIntelligence(session=ENGINE.session)
 SIGNAL_VALIDATOR=SignalValidator(ENGINE.db_path)
+MIRROR=SmartWalletMirror()
+COPYTOP_FIFO=CopyTopFIFO(MIRROR.path)
+PAPER_MIRROR=PaperMirrorEngine(MIRROR.path,copytop=COPYTOP_FIFO)
 _SCANNER_STARTED=False
 _SCANNER_LOCK=threading.Lock()
 _LAST_SCAN_STATUS="هنوز اسکن خودکار ثبت نشده است."
@@ -151,6 +158,7 @@ def _deliver_cycle_digest(discovery, news_result, force=False):
 
 def _background_scan_loop():
     global _LAST_SCAN_STATUS
+    next_run = time.monotonic()
     while True:
         try:
             with _SCANNER_LOCK:
@@ -158,12 +166,27 @@ def _background_scan_loop():
                 capture_validation_snapshots(discovery.get("items",[]))
                 news=ENGINE.news.scan_and_notify(send_alerts=False)
                 digest=_deliver_cycle_digest(discovery,news)
-                _LAST_SCAN_STATUS=("چرخه اسکن · کشف: {} · خبر: {} · تحلیل: {} · تلگرام: {}"
-                    .format(discovery.get("found",0),news.get("found",0),len(news.get("analyzed",[])),digest.get("status","UNKNOWN")))
+                paper=PAPER_MIRROR.cycle()
+                try:
+                    notion_report=flush_notion_mirror_outbox(PAPER_MIRROR)
+                except Exception as notion_exc:
+                    notion_report={"status":"ERROR","pending":PAPER_MIRROR.pending_notion_events_count(),
+                                   "error":type(notion_exc).__name__}
+                    _LOGGER.warning("PAPER_MIRROR Notion reporter failed safely: %s", type(notion_exc).__name__)
+                _LAST_SCAN_STATUS=("چرخه ۵ دقیقه‌ای · کشف: {} · خبر: {} · PAPER events: {} · قیمت‌های رصدشده: {} · خروج‌ها: {} · Notion: {} · صف Notion: {} · تلگرام: {}"
+                    .format(discovery.get("found",0),news.get("found",0),paper.get("events_processed",0),
+                            paper.get("price_monitor",{}).get("checked",0),paper.get("price_monitor",{}).get("closed",0),
+                            notion_report.get("status","UNKNOWN"),notion_report.get("pending",0),digest.get("status","UNKNOWN")))
         except Exception as exc:
             _LAST_SCAN_STATUS="شکست اسکن خودکار: "+type(exc).__name__
             _LOGGER.exception("Independent Radar background scan failed")
-        time.sleep(600)
+        next_run += 300
+        delay = next_run - time.monotonic()
+        if delay < 0:
+            # A slow provider cycle must never cause overlapping workers.
+            next_run = time.monotonic()
+            delay = 0
+        time.sleep(delay)
 
 def start_background_scanner():
     global _SCANNER_STARTED
@@ -365,10 +388,31 @@ def dashboard_html(engine=ENGINE):
  <div class="table-wrap"><table><thead><tr><th>رویداد و منبع</th><th>اولویت</th><th>جهت و امتیازها</th><th>دارایی‌های مرتبط</th><th>تحلیلگر</th><th>لینک</th></tr></thead><tbody>{news_rows_html}</tbody></table></div>
  <div class="section-title">واچ‌لیست شخصی</div><div class="table-wrap"><table><thead><tr><th>نام</th><th>نماد / قرارداد</th><th>شبکه</th><th>قیمت USD</th><th>وضعیت</th></tr></thead><tbody>{watch_html}</tbody></table></div>
  {SIGNAL_VALIDATOR.dashboard_html()}
+ {PAPER_MIRROR.dashboard_html()}
  <div class="notice" style="margin-top:18px">این موتور فقط داده عمومی را غربال می‌کند. امتیاز، ممیزی امنیت قرارداد نیست و هیچ تضمینی برای رشد یا امکان فروش نمی‌دهد. هیچ کیف پول، API صرافی یا مسیر سفارش‌گذاری در این نسخه وجود ندارد.</div>
  <div class="muted" style="margin-top:10px">آخرین رندر داشبورد: {stamp} · منبع داده: DexScreener و CoinGecko · {esc(market_error)}</div>
  <div id="ir-status" style="margin-top:8px">وضعیت اسکن خودکار: {esc(_LAST_SCAN_STATUS)}</div>
 </div>"""
+
+def sync_copytop_view():
+    try:
+        with _SCANNER_LOCK:
+            result=PAPER_MIRROR.cycle()
+        monitor=result.get("price_monitor",{})
+        status=("چرخه PAPER_MIRROR اجرا شد · تریدرهای رتبه‌بندی‌شده: {} · رویدادهای پردازش‌شده: {} · پوزیشن‌های قیمت‌سنجی‌شده: {} · خروج خودکار: {}.").format(
+            result.get("copytop",{}).get("leaders_seen",0),result.get("events_processed",0),
+            monitor.get("checked",0),monitor.get("closed",0))
+        return status,dashboard_html()
+    except Exception as exc:
+        _LOGGER.warning("PAPER_MIRROR cycle failed: %s",type(exc).__name__)
+        return "چرخه PAPER_MIRROR ناموفق بود: "+type(exc).__name__,dashboard_html()
+
+def record_verified_fill_view(wallet,tx_hash,log_index,chain,token,side,quantity,price,at,fee):
+    try:
+        result=COPYTOP_FIFO.record_verified_fill(wallet,tx_hash,log_index,chain,token,side,quantity,price,at,fee)
+        return "ثبت Fill: "+json.dumps(result,ensure_ascii=False),dashboard_html()
+    except Exception as exc:
+        return "Fill ثبت نشد: "+str(exc),dashboard_html()
 
 def refresh_view():
     return "داشبورد به‌روزرسانی شد.",dashboard_html()
@@ -488,6 +532,7 @@ def render_independent_radar_tab():
             "#ir-shell{background:#f8fafc!important;color:#0f172a!important;font-family:Vazirmatn,Tahoma,Arial,sans-serif!important}"
         ).replace(".gradio-container{max-width:1480px!important;margin:auto!important}footer{display:none!important}", "")
         scoped_css = scoped_css.replace(".gradio-container *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}", "#ir-shell *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}")
+        scoped_css += "\n#paper-mirror-controls,#paper-mirror-controls *{color:#f8fafc!important}#paper-mirror-controls button{color:#f8fafc!important}\n#ir-shell #paper-mirror-ledger,#ir-shell #paper-mirror-ledger *{color:#f8fafc!important}#ir-shell #paper-mirror-ledger th,#ir-shell #paper-mirror-ledger td,#ir-shell #paper-mirror-ledger p,#ir-shell #paper-mirror-ledger h3,#ir-shell #paper-mirror-ledger h4,#ir-shell #paper-mirror-ledger b{color:#f8fafc!important}#ir-shell #paper-mirror-ledger table{width:100%;border-collapse:collapse}#ir-shell #paper-mirror-ledger th,#ir-shell #paper-mirror-ledger td{border:1px solid #334155;padding:8px;text-align:right}#ir-shell #paper-mirror-ledger{background:#0b1728;border:1px solid #334155;border-radius:14px;padding:14px}\n"
         gr.HTML("<style>" + scoped_css + "</style>")
         status=gr.Markdown("آماده؛ موتور مستقل و بدون اتصال معاملاتی.",elem_id="ir-status")
         with gr.Row(elem_id="ir-controls"):
@@ -510,7 +555,12 @@ def render_independent_radar_tab():
             chain=gr.Dropdown(choices=sorted(["solana","ethereum","base","bsc","arbitrum","polygon","optimism","avalanche","sui","ton"]),value="solana",label="شبکه واچ‌لیست")
             address=gr.Textbox(label="آدرس قرارداد",placeholder="Token contract address")
             add_btn=gr.Button("افزودن به واچ‌لیست")
+        with gr.Group(elem_id="paper-mirror-controls"):
+            gr.Markdown("### Smart Wallet & Trader Mirror · PAPER_MIRROR خودکار")
+            gr.Markdown("سرمایه پایه: **1,000 USDT** · Copy Multiplier: **0.25x** · سقف هر پوزیشن: **50 USDT** · ریسک مجاز: **حداکثر 1%** · SL: **-15%** · TP: **+45%** · FIRE AT **2 L** · اسکن و مدیریت موقعیت‌ها هر **۵ دقیقه**. ورود/خروج فقط شبیه‌سازی‌شده بر مبنای رویداد Copy.top و قیمت DexScreener است؛ هیچ سفارش واقعی یا تراکنش زنجیره‌ای ارسال نمی‌شود.")
+            copytop_sync_btn=gr.Button("اجرای چرخه PAPER_MIRROR اکنون",variant="primary")
         dashboard=gr.HTML(dashboard_html(),elem_id="ir-dashboard")
+        copytop_sync_btn.click(sync_copytop_view,outputs=[status,dashboard])
         search_btn.click(do_search,inputs=query,outputs=[status,dashboard])
         scan_btn.click(do_scan,outputs=[status,dashboard])
         alert_btn.click(do_alerts,outputs=[status,dashboard])
@@ -520,7 +570,7 @@ def render_independent_radar_tab():
         sample_news_btn.click(do_sample_news,outputs=[status,dashboard])
         refresh_btn.click(refresh_view,outputs=[status,dashboard])
         add_btn.click(add_watch,inputs=[chain,address],outputs=[status,dashboard])
-        timer=gr.Timer(600)
+        timer=gr.Timer(300)
         timer.tick(refresh_view,outputs=[status,dashboard])
 
 

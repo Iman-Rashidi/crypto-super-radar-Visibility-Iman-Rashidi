@@ -1,0 +1,29 @@
+name: Independent Radar Stage 2 Journal Tests
+
+on:
+  pull_request:
+    branches:
+      - independent-radar/telegram-digest-2026-12-01
+    paths:
+      - "independent_radar/signal_validation.py"
+      - "tests/test_signal_validation.py"
+      - ".github/workflows/independent-radar-stage2-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  journal-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install minimal runtime dependency
+        run: python -m pip install requests
+      - name: Run isolated journal tests
+        run: python -m unittest discover -s tests -p "test_signal_validation.py" -v
