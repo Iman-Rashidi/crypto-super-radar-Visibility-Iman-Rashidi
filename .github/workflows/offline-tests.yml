@@ -165,3 +165,5 @@ jobs:
 # 2026-12-02: re-run the full Staging regression suite after correcting the stale risk-budget assertion.
 
 # 2026-11-26: retrigger offline regression after advisory-only supervisor and exit-manager wiring.
+
+# PR-triggered validation branch; no production or trading behavior changes.
