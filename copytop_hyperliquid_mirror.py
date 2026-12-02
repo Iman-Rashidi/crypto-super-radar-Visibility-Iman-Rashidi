@@ -722,13 +722,17 @@ class CopyTopHyperliquidMirror:
                     try:
                         data = self.trader_profile(wallet)
                     except Exception as fallback_exc:
-                        leader_decisions.append({
-                            "name": label, "wallet": wallet,
-                            "decision": "REJECTED_OFFICIAL_AND_COPYTOP_FETCH_ERROR",
+                        # A missing profile is not evidence that the leader exited.
+                        # Hold the last known mirror state and do not process any exits.
+                        return {
+                            "status": "SAFE_HOLD_ON_DATA_ERROR",
+                            "error": "LEADER_PROFILE_UNAVAILABLE",
+                            "wallet": wallet,
                             "official_error": source_error,
                             "fallback_error": self._http_error_detail(fallback_exc),
-                        })
-                        continue
+                            "selected_wallet": self._active_wallet(),
+                            "orders_submitted": 0,
+                        }
                 profile = data.get("profile") or {}
                 label = str(profile.get("displayName") or label)
                 self._upsert_leader(wallet, data)
@@ -833,18 +837,14 @@ class CopyTopHyperliquidMirror:
                 "execution_gate_error": self.execution_gate_error,
             }
         except Exception as exc:
-            # Source uncertainty is treated as unsafe: attempt to flatten all registered copies.
-            try:
-                close_results = self._close_all_mirrored_positions()
-                if all(x.get("status") == "CLOSED" for x in close_results):
-                    self._set_active_wallet("")
-                    self._set_mirror_armed_wallet("")
-                return {"status": "SOURCE_UNAVAILABLE_EXIT", "error": type(exc).__name__,
-                        "close_results": close_results, "orders_submitted": 0}
-            except Exception as close_exc:
-                return {"status": "SOURCE_UNAVAILABLE_EXIT_PENDING",
-                        "error": type(exc).__name__, "close_error": type(close_exc).__name__,
-                        "selected_wallet": self._active_wallet(), "orders_submitted": 0}
+            # Network/API uncertainty must never be interpreted as a source exit.
+            # Preserve the last confirmed mirror state and submit no orders.
+            return {
+                "status": "SAFE_HOLD_ON_DATA_ERROR",
+                "error": type(exc).__name__,
+                "selected_wallet": self._active_wallet(),
+                "orders_submitted": 0,
+            }
 
     def dashboard_html(self):
         summary = self.summary()

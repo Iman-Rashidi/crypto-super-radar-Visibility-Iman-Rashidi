@@ -417,6 +417,73 @@ class HyperliquidMirrorTests(unittest.TestCase):
         self.assertEqual(self.executor.positions["BTC-PERPETUAL"], Decimal("0"))
         self.assertTrue(self.executor.orders[-1]["reduce_only"])
 
+    def test_data_fetch_failure_holds_existing_position_without_orders_or_ledger_changes(self):
+        p = profile(WALLET_A)
+        session = FakeSession({WALLET_A: p})
+        mirror = CopyTopHyperliquidMirror(
+            self.db_path, session=session, executor=self.executor,
+            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None,
+            api_request_interval=0,
+        )
+        mirror.cycle()  # initial baseline
+        p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
+        opened = mirror.cycle()
+        self.assertEqual(opened["status"], "MIRROR_CYCLE_COMPLETE")
+        self.assertEqual(self.executor.positions["BTC-PERPETUAL"], Decimal("25"))
+
+        before_orders = list(self.executor.orders)
+        with mirror.db() as c:
+            before_source = [tuple(r) for r in c.execute(
+                "SELECT wallet,coin,source_size,source_value_usd,mirror_armed FROM hl_source_positions ORDER BY wallet,coin"
+            )]
+            before_mirrored = [tuple(r) for r in c.execute(
+                "SELECT wallet,coin,instrument_name,side,target_amount FROM hl_deribit_positions ORDER BY wallet,coin"
+            )]
+
+        class BrokenLeaderSession(FakeSession):
+            def get(self, url, params=None, timeout=None, headers=None):
+                if url.endswith("/hyperliquid/traders/" + WALLET_A):
+                    raise requests.ConnectionError("simulated Copy.top profile outage")
+                return super().get(url, params=params, timeout=timeout, headers=headers)
+            def post(self, url, json=None, timeout=None, headers=None):
+                raise requests.ConnectionError("simulated Hyperliquid API outage")
+
+        mirror.session = BrokenLeaderSession({WALLET_A: p})
+        result = mirror.cycle()
+
+        self.assertEqual(result["status"], "SAFE_HOLD_ON_DATA_ERROR")
+        self.assertEqual(result["orders_submitted"], 0)
+        self.assertEqual(self.executor.orders, before_orders)
+        self.assertEqual(self.executor.positions["BTC-PERPETUAL"], Decimal("25"))
+        with mirror.db() as c:
+            after_source = [tuple(r) for r in c.execute(
+                "SELECT wallet,coin,source_size,source_value_usd,mirror_armed FROM hl_source_positions ORDER BY wallet,coin"
+            )]
+            after_mirrored = [tuple(r) for r in c.execute(
+                "SELECT wallet,coin,instrument_name,side,target_amount FROM hl_deribit_positions ORDER BY wallet,coin"
+            )]
+        self.assertEqual(after_source, before_source)
+        self.assertEqual(after_mirrored, before_mirrored)
+
+    def test_leaderboard_network_failure_returns_safe_hold_without_closing_position(self):
+        p = profile(WALLET_A)
+        mirror = self.make_mirror({WALLET_A: p}, execute=True)
+        mirror.cycle()
+        p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
+        mirror.cycle()
+        before_orders = list(self.executor.orders)
+
+        class BrokenLeaderboardSession(FakeSession):
+            def get(self, url, params=None, timeout=None, headers=None):
+                raise requests.ConnectionError("simulated leaderboard outage")
+
+        mirror.session = BrokenLeaderboardSession({WALLET_A: p})
+        result = mirror.cycle()
+        self.assertEqual(result["status"], "SAFE_HOLD_ON_DATA_ERROR")
+        self.assertEqual(result["orders_submitted"], 0)
+        self.assertEqual(self.executor.orders, before_orders)
+        self.assertEqual(self.executor.positions["BTC-PERPETUAL"], Decimal("25"))
+
     def test_no_independent_stop_or_take_profit_is_configured(self):
         mirror = self.make_mirror({WALLET_A: profile(WALLET_A)})
         self.assertFalse(mirror.summary()["independent_sl_tp"])
