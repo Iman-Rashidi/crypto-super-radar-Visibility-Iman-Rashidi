@@ -254,8 +254,8 @@ class CopyTopHyperliquidMirror:
             supported.append(pos)
             if _decimal(pos.get("leverage")) > MAX_SOURCE_LEVERAGE:
                 return "REJECTED_SUPPORTED_ASSET_LEVERAGE_ABOVE_LIMIT"
-        if not supported:
-            return "REJECTED_NO_SUPPORTED_BTC_ETH_SOL_XRP_POSITION"
+        # A trader may be selected with no currently copyable legs; all
+        # non-shared assets are ignored, and only supported assets are mirrored.
         wallet = str(row.get("address") or "").lower()
         if len(wallet) != 42 or not wallet.startswith("0x"):
             return "REJECTED_INVALID_WALLET"
