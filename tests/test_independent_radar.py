@@ -39,7 +39,8 @@ class IndependentRadarTests(unittest.TestCase):
         dashboard=engine.format_token_report_html(row)
         for label in ("شناسنامه و اعداد کلیدی","جریان نهنگ‌ها","پامپ/دامپ","روایت و احساسات بازار (داده مستقل موجود نیست)","راهنمای امن استفاده از کیف پول","NO_TRADE"):
             self.assertIn(label,telegram)
-        self.assertIn("داده معتبر معاملات نهنگ در دسترس نیست",telegram)
+        self.assertIn("NOT VERIFIED",telegram)
+        self.assertIn("آدرس معامله‌گر",telegram)
         self.assertIn("امنیت قرارداد ممیزی نشده",telegram)
         self.assertIn("token-report",dashboard)
         self.assertIn(row["token_address"],telegram)
@@ -134,15 +135,236 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertLessEqual(len(session.messages[0].encode("utf-16-le"))//2,4096)
         self.assertEqual(result["status"],"SENT")
 
-    def test_scoring_detects_early_momentum_from_h1_volume_and_buy_ratio(self):
+    def test_scoring_detects_early_momentum_without_wallet_size_inference(self):
         pair=self.pair(liquidity=80000,volume=120000,change=20)
         pair["volume"]["h1"]=25000
         pair["priceChange"]["h1"]=5
         pair["txns"]={"h1":{"buys":90,"sells":35}}
         result=score_pair(pair)
         self.assertIn(result["status"],{"EARLY_SIGNAL","STRONG_SETUP"})
-        self.assertGreaterEqual(result["buy_ratio_1h"],0.58)
+        self.assertEqual(result["score_components"]["transaction_count_bias"],0)
+        self.assertIn("TRANSACTION_COUNTS_NOT_WHALE_EVIDENCE",result["risk_flags"])
 
+    def test_solana_whale_samples_deduplicate_owners_and_transaction_signatures(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo":
+                    return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress":
+                    return [{"signature":"SameSignature123"}]
+                if method == "getTransaction":
+                    return {"slot":12345,"blockTime":1796100000,"meta":{
+                        "preTokenBalances":[{"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}}],
+                        "postTokenBalances":[{"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}}],
+                        "logMessages":["Program log: Instruction: Swap"]
+                    }}
+                raise AssertionError(method)
+        intel=RPCIntelligence()
+        wallets=intel._solana_wallet_activity("Mint123",[
+            {"address":"TokenAccountA","uiAmount":60},
+            {"address":"TokenAccountB","uiAmount":40},
+        ])
+        self.assertEqual(len(wallets),1)
+        self.assertEqual(wallets[0]["wallet"],"WalletOwner123")
+        self.assertEqual(wallets[0]["token_accounts_sampled"],2)
+        self.assertEqual(wallets[0]["token_balance"],100)
+        self.assertEqual(len(wallets[0]["recent_events"]),1)
+        self.assertEqual(wallets[0]["net_sampled_token_delta"],25)
+        self.assertEqual(wallets[0]["inflow_events"],1)
+        self.assertEqual(wallets[0]["recent_events"][0]["interpretation"],"TRANSFER_OR_OTHER")
+        self.assertEqual(wallets[0]["recent_events"][0]["quote_asset_deltas"],{})
+        self.assertTrue(wallets[0]["recent_events"][0]["swap_log_hint_unverified"])
+        self.assertEqual(wallets[0]["recent_events"][0]["block_time"],1796100000)
+        self.assertEqual(intel._last_wallet_activity_audit["accounts_requested"],2)
+        self.assertEqual(intel._last_wallet_activity_audit["owner_resolved_accounts"],2)
+        self.assertEqual(intel._last_wallet_activity_audit["transactions_examined"],1)
+
+    def test_solana_swap_candidate_requires_dex_program_and_opposing_stablecoin_delta(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo":
+                    return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress":
+                    return [{"signature":"SwapSignature123"}]
+                if method == "getTransaction":
+                    return {"slot":12346,"blockTime":1796100100,"transaction":{"message":{"accountKeys":["TokenAccountA","USDCAccountA"],"instructions":[{"programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v","accounts":["TokenAccountA","USDCAccountA"]}]}},"meta":{
+                        "preTokenBalances":[
+                            {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},
+                            {"accountIndex":1,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}
+                        ],
+                        "postTokenBalances":[
+                            {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}},
+                            {"accountIndex":1,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":40}}
+                        ],"logMessages":[]}}
+                raise AssertionError(method)
+        wallets=RPCIntelligence()._solana_wallet_activity("Mint123",[{"address":"TokenAccountA","uiAmount":125}])
+        event=wallets[0]["recent_events"][0]
+        self.assertEqual(event["interpretation"],"BUY_CANDIDATE_UNVERIFIED")
+        self.assertEqual(event["quote_asset_deltas"],{"USDC":-10})
+        self.assertEqual(event["dex_programs_seen"],["RAYDIUM_AMM_V4"])
+
+
+
+    def test_solana_owner_aggregate_delta_cannot_override_target_account_delta(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo": return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress": return [{"signature":"SeparateOwnerAccountSignature"}]
+                if method == "getTransaction":
+                    return {"transaction":{"message":{"accountKeys":["TokenAccountA","TokenAccountB","USDCAccountA"],
+                        "instructions":[{"programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v","accounts":["TokenAccountA","USDCAccountA"]}]}},
+                        "meta":{"preTokenBalances":[
+                            {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},
+                            {"accountIndex":1,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":0}},
+                            {"accountIndex":2,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}],
+                            "postTokenBalances":[
+                            {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},
+                            {"accountIndex":1,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":25}},
+                            {"accountIndex":2,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":40}}]}}
+                raise AssertionError(method)
+        wallets=RPCIntelligence()._solana_wallet_activity("Mint123",[{"address":"TokenAccountA","uiAmount":100}])
+        self.assertEqual(wallets[0]["recent_events"][0]["interpretation"],"TRANSFER_OR_OTHER")
+
+    def test_solana_candidate_requires_quote_account_in_same_dex_instruction(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo": return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress": return [{"signature":"SplitInstructionSignature"}]
+                if method == "getTransaction":
+                    return {"transaction":{"message":{"accountKeys":["TokenAccountA","USDCAccountA"],
+                        "instructions":[{"programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v","accounts":["TokenAccountA"]}]}},
+                        "meta":{"preTokenBalances":[
+                            {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},
+                            {"accountIndex":1,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}],
+                            "postTokenBalances":[
+                            {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}},
+                            {"accountIndex":1,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":40}}]}}
+                raise AssertionError(method)
+        wallets=RPCIntelligence()._solana_wallet_activity("Mint123",[{"address":"TokenAccountA","uiAmount":125}])
+        self.assertEqual(wallets[0]["recent_events"][0]["interpretation"],"TRANSFER_OR_OTHER")
+
+    def test_solana_inner_dex_instruction_can_match_target_and_quote_accounts(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo": return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress": return [{"signature":"InnerSwapSignature"}]
+                if method == "getTransaction":
+                    return {"slot":12347,"transaction":{"message":{"accountKeys":["TokenAccountA","USDCAccountA"],"instructions":[]}},
+                        "meta":{"preTokenBalances":[
+                            {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmountString":"100"}},
+                            {"accountIndex":1,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"amount":"50000000","decimals":6}}],
+                            "postTokenBalances":[
+                            {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmountString":"125"}},
+                            {"accountIndex":1,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"amount":"40000000","decimals":6}}],
+                            "innerInstructions":[{"index":0,"instructions":[{"programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v","accounts":[0,1]}]}]}}
+                raise AssertionError(method)
+        wallets=RPCIntelligence()._solana_wallet_activity("Mint123",[{"address":"TokenAccountA","uiAmount":125}])
+        self.assertEqual(wallets[0]["recent_events"][0]["interpretation"],"BUY_CANDIDATE_UNVERIFIED")
+        self.assertEqual(wallets[0]["recent_events"][0]["quote_asset_deltas"],{"USDC":-10})
+
+    def test_solana_dex_instruction_unrelated_to_target_account_is_not_swap_candidate(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo": return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress": return [{"signature":"UnrelatedDexSignature123"}]
+                if method == "getTransaction":
+                    return {"transaction":{"message":{"instructions":[{
+                        "programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v",
+                        "accounts":["UnrelatedPoolAccount"]}]}},"meta":{
+                        "preTokenBalances":[{"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},
+                            {"accountIndex":1,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}],
+                        "postTokenBalances":[{"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}},
+                            {"accountIndex":1,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":40}}]}}
+                raise AssertionError(method)
+        wallets=RPCIntelligence()._solana_wallet_activity("Mint123",[{"address":"TokenAccountA","uiAmount":125}])
+        self.assertEqual(wallets[0]["recent_events"][0]["interpretation"],"TRANSFER_OR_OTHER")
+    def test_solana_transfer_with_stablecoin_delta_without_known_dex_program_is_not_swap_candidate(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo": return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress": return [{"signature":"TransferSignature123"}]
+                if method == "getTransaction": return {"meta":{"preTokenBalances":[{"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},{"accountIndex":1,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}],"postTokenBalances":[{"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}},{"accountIndex":1,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":40}}]},"transaction":{"message":{"instructions":[]}}}
+                raise AssertionError(method)
+        wallets=RPCIntelligence()._solana_wallet_activity("Mint123",[{"address":"TokenAccountA","uiAmount":125}])
+        self.assertEqual(wallets[0]["recent_events"][0]["interpretation"],"TRANSFER_OR_OTHER")
+    def test_whale_report_shows_sample_counts_but_keeps_not_verified_status(self):
+        report={
+            "asset":"TEST","chain":"solana","snapshot_at":"2026-12-01T04:00:00+00:00",
+            "multi_timeframe_bias":"UNKNOWN","timeframe_coverage_pct":0,
+            "technical":{},"derivatives":{"status":"UNAVAILABLE"},
+            "holders":{"holder_count":None,"top10_account_concentration_pct":75.0,
+                "sampled_unique_wallet_owners":2,"sampled_wallets_with_inflow":1,
+                "sampled_wallets_with_outflow":1,"sampled_inflow_events":3,
+                "sampled_outflow_events":2,"wallet_activity":[]},
+            "whale":{"status":"UNKNOWN","note":"نمونه محدود است و خرید/فروش را اثبات نمی‌کند."},
+            "market_psychology":{"status":"UNAVAILABLE"},"related_news":[],
+        }
+        message=MarketIntelligence.format_persian(report)
+        self.assertIn("NOT VERIFIED",message)
+        self.assertIn("نمونه مالکان یکتا: 2",message)
+        self.assertIn("رویدادهای ورود/خروج: 3/2",message)
+        self.assertIn("خرید/فروش را اثبات نمی‌کند",message)
+
+    def test_whale_report_does_not_render_zero_owner_delta_as_outflow(self):
+        report={
+            "asset":"TEST","chain":"solana","snapshot_at":"2026-12-01T04:00:00+00:00",
+            "multi_timeframe_bias":"UNKNOWN","timeframe_coverage_pct":0,
+            "technical":{},"derivatives":{"status":"UNAVAILABLE"},
+            "holders":{"holder_count":None,"top10_account_concentration_pct":75.0,
+                "wallet_activity":[{"wallet":"WalletOwner123","token_balance":125,
+                    "recent_events":[{"direction":"NO_NET_OWNER_DELTA","token_delta":0,
+                        "sampled_account_token_delta":25,"matched_token_account":"TokenAccountA",
+                        "interpretation":"BUY_CANDIDATE_UNVERIFIED",
+                        "quote_asset_deltas":{"USDC":-10},
+                        "dex_programs_seen":["RAYDIUM_AMM_V4"],
+                        "block_time":1796100100,"signature":"SwapSignature123"}]}]},
+            "whale":{"status":"UNKNOWN","note":"نامزد خرید اثبات نشده است."},
+            "market_psychology":{"status":"UNAVAILABLE"},"related_news":[],
+        }
+        message=MarketIntelligence.format_persian(report)
+        self.assertIn("بدون تغییر خالص در مجموع حساب‌های مالک",message)
+        self.assertIn("تغییر خالص مالک: +0",message)
+        self.assertIn("تغییر ATA نمونه: +25",message)
+        self.assertIn("ATA تطبیق‌یافته: TokenAccountA",message)
+        self.assertNotIn("خروج خالص در مجموع حساب‌های مالک",message)
+
+    def test_whale_event_report_exposes_quote_dex_and_timestamp_evidence(self):
+        report={
+            "asset":"TEST","chain":"solana","snapshot_at":"2026-12-01T04:00:00+00:00",
+            "multi_timeframe_bias":"UNKNOWN","timeframe_coverage_pct":0,
+            "technical":{},"derivatives":{"status":"UNAVAILABLE"},
+            "holders":{"holder_count":None,"top10_account_concentration_pct":75.0,
+                "sampled_unique_wallet_owners":1,"sampled_wallets_with_inflow":1,
+                "sampled_wallets_with_outflow":0,"sampled_inflow_events":1,
+                "sampled_outflow_events":0,"wallet_activity":[{
+                    "wallet":"WalletOwner123","token_balance":125,
+                    "recent_events":[{"direction":"INFLOW","token_delta":25,
+                        "sampled_account_token_delta":25,
+                        "interpretation":"BUY_CANDIDATE_UNVERIFIED",
+                        "quote_asset_deltas":{"USDC":-10},
+                        "dex_programs_seen":["RAYDIUM_AMM_V4"],
+                        "block_time":1796100100,"signature":"SwapSignature123"}]}]},
+            "whale":{"status":"UNKNOWN","note":"نامزد خرید اثبات نشده است."},
+            "market_psychology":{"status":"UNAVAILABLE"},"related_news":[],
+        }
+        message=MarketIntelligence.format_persian(report)
+        self.assertIn("BUY_CANDIDATE_UNVERIFIED",message)
+        self.assertIn("USDC: -10",message)
+        self.assertIn("RAYDIUM_AMM_V4",message)
+        self.assertIn("2026-",message)
+        self.assertIn("NOT VERIFIED",message)
+    def test_missing_whale_sample_counts_are_not_rendered_as_zero(self):
+        report={
+            "asset":"TEST","chain":"solana","snapshot_at":"2026-12-01T04:00:00+00:00",
+            "multi_timeframe_bias":"UNKNOWN","timeframe_coverage_pct":0,
+            "technical":{},"derivatives":{"status":"UNAVAILABLE"},
+            "holders":{"holder_count":None,"top10_account_concentration_pct":None},
+            "whale":{"status":"UNKNOWN","note":"اطلاعات نمونه‌برداری موجود نیست."},
+            "market_psychology":{"status":"UNAVAILABLE"},"related_news":[],
+        }
+        message=MarketIntelligence.format_persian(report)
+        self.assertIn("نمونه مالکان یکتا: ناموجود",message)
+        self.assertNotIn("نمونه مالکان یکتا: 0",message)
     def test_scoring_flags_possible_dump_on_sharp_hourly_reversal(self):
         pair=self.pair(liquidity=100000,volume=200000,change=120)
         pair["priceChange"]["h1"]=-18
@@ -489,10 +711,10 @@ class IndependentRadarTests(unittest.TestCase):
             "token_symbol":"TEST","pair_address":""})
         self.assertEqual(report["trade_authorization"],"NO_TRADE")
         self.assertIsNone(report["holders"]["holder_count"])
-        self.assertEqual(report["whale"]["status"],"UNAVAILABLE")
+        self.assertEqual(report["whale"]["status"],"UNKNOWN")
         message=intelligence.format_persian(report)
         self.assertIn("تعداد هولدرها: در منبع فعلی موجود نیست",message)
-        self.assertIn("خرید/فروش کیف پول",message)
+        self.assertIn("ردیابی نهنگ‌ها تأیید نشده است",message)
         self.assertIn("NO_TRADE",message)
 
     def test_multi_factor_dashboard_has_on_demand_analysis_controls(self):
@@ -529,5 +751,127 @@ class IndependentRadarTests(unittest.TestCase):
         self.assertIn("اخبار مرتبط با دارایی",message)
         self.assertIn("ورود سرمایه به ETF بیت‌کوین",message)
         self.assertIn("Fear",message)
+
+
+    def test_solana_account_swap_is_not_dropped_when_owner_net_delta_is_zero(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo":
+                    return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress":
+                    return [{"signature":"OffsettingAtaSwapSignature"}]
+                if method == "getTransaction":
+                    return {"transaction":{"message":{"accountKeys":["TokenAccountA","TokenAccountB","USDCAccountA"],
+                        "instructions":[{"programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v",
+                            "accounts":["TokenAccountA","USDCAccountA"]}]}},
+                        "meta":{"preTokenBalances":[
+                            {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":100}},
+                            {"accountIndex":1,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":25}},
+                            {"accountIndex":2,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}],
+                            "postTokenBalances":[
+                            {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":125}},
+                            {"accountIndex":1,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":0}},
+                            {"accountIndex":2,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":40}}]}}
+                raise AssertionError(method)
+        wallets=RPCIntelligence()._solana_wallet_activity("Mint123",[{"address":"TokenAccountA","uiAmount":125}])
+        self.assertEqual(len(wallets[0]["recent_events"]),1)
+        event=wallets[0]["recent_events"][0]
+        self.assertEqual(event["token_delta"],0)
+        self.assertEqual(event["sampled_account_token_delta"],25)
+        self.assertEqual(event["direction"],"NO_NET_OWNER_DELTA")
+        self.assertEqual(event["interpretation"],"BUY_CANDIDATE_UNVERIFIED")
+
+
+    def test_shared_signature_is_evaluated_for_every_sampled_owner_ata(self):
+        class RPCIntelligence(MarketIntelligence):
+            def __init__(self):
+                super().__init__()
+                self.transaction_fetches = 0
+
+            def _rpc(self, method, params):
+                if method == "getAccountInfo":
+                    return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress":
+                    return [{"signature":"SharedAtaSignature123"}]
+                if method == "getTransaction":
+                    self.transaction_fetches += 1
+                    return {
+                        "slot": 12348,
+                        "transaction":{"message":{
+                            "accountKeys":["TokenAccountA","TokenAccountB","USDCAccountA"],
+                            "instructions":[{
+                                "programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v",
+                                "accounts":["TokenAccountB","USDCAccountA"]
+                            }]
+                        }},
+                        "meta":{
+                            "preTokenBalances":[
+                                {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":10}},
+                                {"accountIndex":1,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":0}},
+                                {"accountIndex":2,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":50}}
+                            ],
+                            "postTokenBalances":[
+                                {"accountIndex":0,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":10}},
+                                {"accountIndex":1,"mint":"Mint123","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":5}},
+                                {"accountIndex":2,"mint":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v","owner":"WalletOwner123","uiTokenAmount":{"uiAmount":49}}
+                            ]
+                        }
+                    }
+                raise AssertionError(method)
+
+        intelligence = RPCIntelligence()
+        wallets = intelligence._solana_wallet_activity("Mint123", [
+            {"address":"TokenAccountA","uiAmount":10},
+            {"address":"TokenAccountB","uiAmount":5},
+        ])
+        self.assertEqual(len(wallets), 1)
+        self.assertEqual(len(wallets[0]["recent_events"]), 1)
+        event = wallets[0]["recent_events"][0]
+        self.assertEqual(event["interpretation"], "BUY_CANDIDATE_UNVERIFIED")
+        self.assertEqual(event["matched_token_account"], "TokenAccountB")
+        self.assertEqual(len(event["sampled_account_deltas"]), 2)
+        self.assertEqual(intelligence.transaction_fetches, 1)
+        self.assertEqual(intelligence._last_wallet_activity_audit["transactions_examined"], 1)
+
+    def test_native_sol_lamport_delta_is_not_treated_as_swap_quote_evidence(self):
+        class RPCIntelligence(MarketIntelligence):
+            def _rpc(self, method, params):
+                if method == "getAccountInfo":
+                    return {"value":{"data":{"parsed":{"info":{"owner":"WalletOwner123"}}}}}
+                if method == "getSignaturesForAddress":
+                    return [{"signature":"NativeSolDiagnosticOnly"}]
+                if method == "getTransaction":
+                    return {
+                        "slot": 12349,
+                        "blockTime": 1796100000,
+                        "transaction":{"message":{
+                            "accountKeys":["WalletOwner123","TokenAccountA"],
+                            "instructions":[{
+                                "programId":"675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v",
+                                "accounts":["WalletOwner123","TokenAccountA"]
+                            }]
+                        }},
+                        "meta":{
+                            "preBalances":[2_000_000_000, 2_000_000],
+                            "postBalances":[1_800_000_000, 2_000_000],
+                            "fee":5000,
+                            "preTokenBalances":[{
+                                "accountIndex":1,"mint":"Mint123","owner":"WalletOwner123",
+                                "uiTokenAmount":{"uiAmount":10}
+                            }],
+                            "postTokenBalances":[{
+                                "accountIndex":1,"mint":"Mint123","owner":"WalletOwner123",
+                                "uiTokenAmount":{"uiAmount":15}
+                            }]
+                        }
+                    }
+                raise AssertionError(method)
+        wallets = RPCIntelligence()._solana_wallet_activity(
+            "Mint123", [{"address":"TokenAccountA","uiAmount":15}]
+        )
+        event = wallets[0]["recent_events"][0]
+        self.assertEqual(event["interpretation"], "TRANSFER_OR_OTHER")
+        self.assertEqual(event["quote_asset_deltas"], {})
+        self.assertAlmostEqual(event["native_sol_net_delta_diagnostic"], -0.199995)
 
 if __name__=="__main__": unittest.main()

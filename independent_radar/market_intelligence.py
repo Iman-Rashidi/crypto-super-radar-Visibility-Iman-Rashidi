@@ -21,6 +21,20 @@ GECKO_NETWORKS = {
 SYMBOLS = {"BTC": "BTCUSDT", "ETH": "ETHUSDT", "SOL": "SOLUSDT",
            "XRP": "XRPUSDT", "LINK": "LINKUSDT", "DOGE": "DOGEUSDT",
            "BNB": "BNBUSDT"}
+SOLANA_STABLE_MINTS = {
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": "USDC",
+    "Es9vMFrzaCERmJfrF4H2FYD4kCoNkY11McCe8BenwNYB": "USDT",
+}
+SOLANA_QUOTE_MINTS = {
+    **SOLANA_STABLE_MINTS,
+    "So11111111111111111111111111111111111111112": "WSOL",
+}
+SOLANA_DEX_PROGRAMS = {
+    "675kPX9MHTjS2zt1qfr1NYHuzejVb8F6QZ2Y7f3v": "RAYDIUM_AMM_V4",
+    "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc": "ORCA_WHIRLPOOL",
+    "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4": "JUPITER_V6",
+}
+
 
 
 def _num(value):
@@ -29,6 +43,20 @@ def _num(value):
         return number if math.isfinite(number) else None
     except (TypeError, ValueError):
         return None
+
+
+def _token_amount(ui_token_amount):
+    """Read Solana token amounts across parsed and raw JSON amount formats."""
+    data = ui_token_amount or {}
+    for key in ("uiAmount", "uiAmountString"):
+        value = _num(data.get(key))
+        if value is not None:
+            return value
+    raw = _num(data.get("amount"))
+    decimals = _num(data.get("decimals"))
+    if raw is None or decimals is None or decimals < 0 or decimals > 30:
+        return None
+    return raw / (10 ** int(decimals))
 
 
 def _ema(values, period):
@@ -201,48 +229,218 @@ class MarketIntelligence:
         result["errors"] = errors
         return result
 
-    def _solana_wallet_activity(self, mint, accounts):
-        """Sample recent token-account activity for up to five largest accounts.
-        Balance changes are not labelled as buys/sells unless transaction evidence supports a swap.
-        """
-        wallets = []
-        for account in accounts[:5]:
+    def _solana_wallet_activity(self, mint, accounts, signature_limit=3, max_accounts=10):
+        """Aggregate sampled token-account evidence by owner; never assert whale trades."""
+        audit = {
+            "accounts_requested": min(len(accounts), max_accounts),
+            "signature_limit_per_account": signature_limit,
+            "owner_resolved_accounts": 0,
+            "account_info_failures": 0,
+            "signature_fetch_failures": 0,
+            "transaction_fetch_failures": 0,
+            "transactions_examined": 0,
+            "transactions_unavailable": 0,
+        }
+        owners = {}
+        for account in accounts[:max_accounts]:
             token_account = account.get("address")
             if not token_account:
                 continue
-            try:
-                info = self._rpc("getAccountInfo", [token_account, {"encoding": "jsonParsed", "commitment": "confirmed"}])
-                parsed = (((info or {}).get("value") or {}).get("data") or {}).get("parsed") or {}
-                owner = ((parsed.get("info") or {}).get("owner"))
-                if not owner:
+            owner = account.get("owner")
+            if not owner:
+                try:
+                    info = self._rpc("getAccountInfo", [token_account, {"encoding": "jsonParsed", "commitment": "confirmed"}])
+                    parsed = (((info or {}).get("value") or {}).get("data") or {}).get("parsed") or {}
+                    owner = ((parsed.get("info") or {}).get("owner"))
+                    if not owner:
+                        audit["account_info_failures"] += 1
+                        continue
+                except Exception:
+                    audit["account_info_failures"] += 1
                     continue
-                signatures = self._rpc("getSignaturesForAddress", [token_account, {"limit": 3, "commitment": "confirmed"}]) or []
-                events = []
-                for signature in signatures[:3]:
-                    sig = signature.get("signature")
-                    if not sig:
-                        continue
-                    tx = self._rpc("getTransaction", [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}])
-                    if not tx:
-                        continue
-                    meta = tx.get("meta") or {}
-                    pre = sum(_num(x.get("uiTokenAmount", {}).get("uiAmount")) or 0
-                              for x in meta.get("preTokenBalances", []) if x.get("mint") == mint and x.get("owner") == owner)
-                    post = sum(_num(x.get("uiTokenAmount", {}).get("uiAmount")) or 0
-                               for x in meta.get("postTokenBalances", []) if x.get("mint") == mint and x.get("owner") == owner)
-                    delta = post - pre
-                    if abs(delta) < 1e-15:
-                        continue
-                    logs = " ".join(meta.get("logMessages") or [])
-                    swap_hint = "SWAP_INSTRUCTION_OBSERVED" if "Instruction: Swap" in logs or "swap" in logs.lower() else "TRANSFER_OR_OTHER"
-                    events.append({"signature": sig, "token_delta": delta,
-                        "direction": "INFLOW" if delta > 0 else "OUTFLOW",
-                        "interpretation": swap_hint})
-                wallets.append({"wallet": owner, "token_account": token_account,
-                    "token_balance": _num(account.get("uiAmount")), "recent_events": events})
+            audit["owner_resolved_accounts"] += 1
+            entry = owners.setdefault(owner, {
+                "wallet": owner, "token_accounts": [], "token_balance": 0.0,
+                "recent_events": [], "_transaction_cache": {},
+            })
+            balance = _num(account.get("uiAmount"))
+            if balance is not None:
+                entry["token_balance"] += balance
+            entry["token_accounts"].append(token_account)
+            try:
+                signatures = self._rpc("getSignaturesForAddress", [token_account, {"limit": signature_limit, "commitment": "confirmed"}]) or []
             except Exception:
+                audit["signature_fetch_failures"] += 1
                 continue
-        return wallets
+            for signature in signatures[:signature_limit]:
+                sig = signature.get("signature")
+                if not sig:
+                    continue
+                # A signature can be returned for several sampled ATAs of one owner.
+                # Fetch it once, but evaluate it separately against every sampled ATA.
+                if sig not in entry["_transaction_cache"]:
+                    try:
+                        tx = self._rpc("getTransaction", [sig, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0}])
+                    except Exception:
+                        audit["transaction_fetch_failures"] += 1
+                        entry["_transaction_cache"][sig] = None
+                        continue
+                    entry["_transaction_cache"][sig] = tx
+                    if tx:
+                        audit["transactions_examined"] += 1
+                    else:
+                        audit["transactions_unavailable"] += 1
+                tx = entry["_transaction_cache"][sig]
+                if not tx:
+                    continue
+                meta = tx.get("meta") or {}
+                pre_rows = [x for x in meta.get("preTokenBalances", []) if x.get("owner") == owner]
+                post_rows = [x for x in meta.get("postTokenBalances", []) if x.get("owner") == owner]
+                pre_by_mint, post_by_mint = {}, {}
+                pre_by_account, post_by_account = {}, {}
+                for row in pre_rows:
+                    value = _token_amount(row.get("uiTokenAmount"))
+                    if value is not None:
+                        asset = row.get("mint")
+                        pre_by_mint[asset] = pre_by_mint.get(asset, 0.0) + value
+                        index = row.get("accountIndex")
+                        if isinstance(index, int):
+                            key = (index, asset)
+                            pre_by_account[key] = pre_by_account.get(key, 0.0) + value
+                for row in post_rows:
+                    value = _token_amount(row.get("uiTokenAmount"))
+                    if value is not None:
+                        asset = row.get("mint")
+                        post_by_mint[asset] = post_by_mint.get(asset, 0.0) + value
+                        index = row.get("accountIndex")
+                        if isinstance(index, int):
+                            key = (index, asset)
+                            post_by_account[key] = post_by_account.get(key, 0.0) + value
+                all_mints = set(pre_by_mint) | set(post_by_mint)
+                deltas = {asset: post_by_mint.get(asset, 0.0) - pre_by_mint.get(asset, 0.0) for asset in all_mints}
+                delta = deltas.get(mint, 0.0)
+                quote_deltas = {SOLANA_QUOTE_MINTS[asset]: value for asset, value in deltas.items() if asset in SOLANA_QUOTE_MINTS and abs(value) >= 1e-12}
+                message = (tx.get("transaction") or {}).get("message") or {}
+                program_ids = set()
+                for instruction in message.get("instructions", []) or []:
+                    if instruction.get("programId"): program_ids.add(instruction["programId"])
+                for group in meta.get("innerInstructions", []) or []:
+                    for instruction in group.get("instructions", []) or []:
+                        if instruction.get("programId"): program_ids.add(instruction["programId"])
+                dex_programs = sorted(SOLANA_DEX_PROGRAMS[p] for p in program_ids if p in SOLANA_DEX_PROGRAMS)
+                account_keys = []
+                for key in message.get("accountKeys", []) or []:
+                    account_keys.append(key.get("pubkey") if isinstance(key, dict) else key)
+                loaded = meta.get("loadedAddresses") or {}
+                account_keys.extend(loaded.get("writable", []) or [])
+                account_keys.extend(loaded.get("readonly", []) or [])
+                account_deltas = {key: post_by_account.get(key, 0.0) - pre_by_account.get(key, 0.0) for key in set(pre_by_account) | set(post_by_account)}
+                target_account_index = next((index for index, address in enumerate(account_keys) if address == token_account), None)
+                target_account_delta = account_deltas.get((target_account_index, mint)) if target_account_index is not None else None
+                # Native SOL balance changes are diagnostic only: they can include
+                # rent, tips, transfers and priority fees, so they are not accepted as
+                # standalone swap quote evidence. Wrapped SOL token deltas remain usable.
+                native_sol_delta = None
+                try:
+                    owner_index = account_keys.index(owner)
+                    pre_lamports = (meta.get("preBalances") or [])[owner_index]
+                    post_lamports = (meta.get("postBalances") or [])[owner_index]
+                    lamport_delta = float(post_lamports) - float(pre_lamports)
+                    if owner_index == 0:
+                        lamport_delta += float(meta.get("fee") or 0)
+                    native_sol_delta = lamport_delta / 1_000_000_000
+                except (ValueError, IndexError, TypeError):
+                    native_sol_delta = None
+                if abs(delta) < 1e-15 and (target_account_delta is None or abs(target_account_delta) < 1e-15):
+                    continue
+                quote_account_deltas = {}
+                for (index, asset), value in account_deltas.items():
+                    if asset not in SOLANA_QUOTE_MINTS or abs(value) < 1e-12:
+                        continue
+                    if 0 <= index < len(account_keys):
+                        quote_account_deltas[account_keys[index]] = (asset, value)
+                instruction_groups = [message.get("instructions", []) or []]
+                instruction_groups.extend(
+                    group.get("instructions", []) or []
+                    for group in meta.get("innerInstructions", []) or []
+                )
+                matched_dex_programs = set()
+                for instructions in instruction_groups:
+                    for instruction in instructions:
+                        program_id = instruction.get("programId")
+                        if program_id not in SOLANA_DEX_PROGRAMS:
+                            continue
+                        refs = instruction.get("accounts", []) or []
+                        resolved_refs = {
+                            ref if isinstance(ref, str) else account_keys[ref]
+                            for ref in refs
+                            if isinstance(ref, str) or (isinstance(ref, int) and 0 <= ref < len(account_keys))
+                        }
+                        has_target = token_account in resolved_refs and target_account_delta is not None
+                        has_opposing_quote = any(
+                            account in resolved_refs and (
+                                (target_account_delta > 0 and quote_delta[1] < 0) or
+                                (target_account_delta < 0 and quote_delta[1] > 0)
+                            )
+                            for account, quote_delta in quote_account_deltas.items()
+                        )
+                        if has_target and has_opposing_quote:
+                            matched_dex_programs.add(SOLANA_DEX_PROGRAMS[program_id])
+                dex_instruction_match = bool(matched_dex_programs)
+                quote_out = any(value < 0 for value in quote_deltas.values())
+                quote_in = any(value > 0 for value in quote_deltas.values())
+                swap_candidate = bool(dex_instruction_match and target_account_delta is not None and abs(target_account_delta) >= 1e-15)
+                if dex_instruction_match:
+                    dex_programs = sorted(matched_dex_programs)
+                interpretation = ("BUY_CANDIDATE_UNVERIFIED" if swap_candidate and target_account_delta > 0 else "SELL_CANDIDATE_UNVERIFIED" if swap_candidate and target_account_delta < 0 else "TRANSFER_OR_OTHER")
+                logs = meta.get("logMessages") or []
+                swap_hint = any("Instruction: Swap" in str(line) for line in logs)
+                entry["recent_events"].append({
+                    "signature": sig, "token_account": token_account,
+                    "token_delta": delta,
+                    "sampled_account_token_delta": target_account_delta,
+                    "direction": "INFLOW" if delta > 0 else "OUTFLOW" if delta < 0 else "NO_NET_OWNER_DELTA",
+                    "quote_asset_deltas": quote_deltas,
+                    "native_sol_net_delta_diagnostic": native_sol_delta,
+                    "dex_programs_seen": dex_programs,
+                    "interpretation": interpretation, "swap_log_hint_unverified": swap_hint,
+                    "slot": tx.get("slot"), "block_time": tx.get("blockTime"),
+                })
+        self._last_wallet_activity_audit = audit
+        result = []
+        for owner in owners.values():
+            owner["token_accounts_sampled"] = len(owner["token_accounts"])
+            # Collapse repeated owner/signature rows only after every sampled ATA has
+            # been evaluated. Keep per-ATA deltas and let any corroborated ATA match
+            # preserve the unverified candidate classification.
+            events_by_signature = {}
+            for event in owner["recent_events"]:
+                sig = event.get("signature")
+                current = events_by_signature.get(sig)
+                account_evidence = {
+                    "token_account": event.get("token_account"),
+                    "delta": event.get("sampled_account_token_delta"),
+                }
+                if current is None:
+                    current = dict(event)
+                    current["sampled_account_deltas"] = [account_evidence]
+                    events_by_signature[sig] = current
+                    continue
+                current["sampled_account_deltas"].append(account_evidence)
+                if event.get("interpretation") in ("BUY_CANDIDATE_UNVERIFIED", "SELL_CANDIDATE_UNVERIFIED"):
+                    current["interpretation"] = event["interpretation"]
+                    current["sampled_account_token_delta"] = event.get("sampled_account_token_delta")
+                    current["matched_token_account"] = event.get("token_account")
+                    current["dex_programs_seen"] = sorted(set(current.get("dex_programs_seen", [])) | set(event.get("dex_programs_seen", [])))
+                current["swap_log_hint_unverified"] = current.get("swap_log_hint_unverified") or event.get("swap_log_hint_unverified")
+            owner["recent_events"] = sorted(
+                events_by_signature.values(), key=lambda event: event.get("slot") or 0, reverse=True)
+            owner["net_sampled_token_delta"] = sum(
+                event["token_delta"] for event in owner["recent_events"])
+            owner["inflow_events"] = sum(event["direction"] == "INFLOW" for event in owner["recent_events"])
+            owner["outflow_events"] = sum(event["direction"] == "OUTFLOW" for event in owner["recent_events"])
+            result.append(owner)
+        return sorted(result, key=lambda item: item["token_balance"], reverse=True)
 
     def _solana_holders(self, mint):
         if not mint:
@@ -254,12 +452,16 @@ class MarketIntelligence:
             accounts = ((largest or {}).get("value") or [])
             top_amount = sum(_num(x.get("uiAmount")) or 0 for x in accounts[:10])
             wallets = self._solana_wallet_activity(mint, accounts)
-            unique_wallets = len({item["wallet"] for item in wallets})
+            sampled_events = [event for wallet in wallets for event in wallet["recent_events"]]
             return {"status": "PARTIAL", "top_token_accounts_sampled": len(accounts[:10]),
                     "top10_account_concentration_pct": (top_amount / amount * 100) if amount else None,
-                    "sampled_unique_wallet_owners": unique_wallets,
-                    "wallet_activity": wallets, "holder_count": None,
-                    "note": "تعداد کل هولدرها از RPC عمومی قابل تأیید نیست؛ فقط مالکان نمونه ۵ حساب بزرگ و حداکثر ۳ تراکنش اخیر هر حساب بررسی شده‌اند. ورود/خروج توکن به‌تنهایی خرید/فروش قطعی نیست."}
+                    "sampled_unique_wallet_owners": len(wallets),
+                    "sampled_wallets_with_inflow": sum(wallet["inflow_events"] > 0 for wallet in wallets),
+                    "sampled_wallets_with_outflow": sum(wallet["outflow_events"] > 0 for wallet in wallets),
+                    "sampled_inflow_events": sum(event["direction"] == "INFLOW" for event in sampled_events),
+                    "sampled_outflow_events": sum(event["direction"] == "OUTFLOW" for event in sampled_events),
+                    "wallet_activity": wallets, "wallet_sampling_audit": getattr(self, "_last_wallet_activity_audit", {}), "holder_count": None,
+                    "note": "تمرکز مربوط به ۱۰ حساب توکن بزرگ است، نه ۱۰ مالک مستقل. مالکان حساب‌ها تجمیع شده‌اند؛ حداکثر ۳ امضای اخیر برای هر حساب نمونه‌برداری شده و رویدادهای تکراری حذف شده‌اند. تغییر موجودی فقط ورود/خروج توکن است، نه خرید/فروش قطعی یا اثبات نهنگ."}
         except Exception as exc:
             return {"status": "UNAVAILABLE", "reason": type(exc).__name__,
                     "note": "داده هولدر/تمرکز از RPC عمومی دریافت نشد."}
@@ -296,10 +498,10 @@ class MarketIntelligence:
         else:
             divergence = "MIXED"
         wallet_samples = holders.get("wallet_activity") or []
-        whale = {"status": "PARTIAL" if wallet_samples else "UNAVAILABLE", "note":
-            ("نمونه فعالیت مالکان ۵ حساب بزرگ توکن بررسی شده؛ تغییر موجودی به‌تنهایی خرید یا فروش قطعی نیست."
+        whale = {"status": "UNKNOWN", "note":
+            ("نمونه فعالیت مالکان حساب‌های بزرگ توکن بررسی شده است؛ این نمونه محدود، مالکیت ذی‌نفع، نهنگ بودن، خرید/فروش یا جریان صرافی را اثبات نمی‌کند."
              if wallet_samples else
-             "خرید/فروش کیف پول‌های نهنگ از داده فعلی قابل تأیید نیست؛ حجم خرید/فروش DEX معادل ردیابی آدرس کیف پول نیست.")}
+             "ردیابی نهنگ‌ها تأیید نشده است؛ داده معاملات DEX آدرس معامله‌گر، ارزش دلاری و جریان کیف‌پول را ارائه نمی‌کند.")}
         return {
             "asset": ticker or row.get("token_symbol") or "UNKNOWN",
             "chain": row.get("chain_id") or "CEX",
@@ -327,13 +529,14 @@ class MarketIntelligence:
                 continue
             rsi_value = data.get("rsi14")
             atr_value = data.get("atr_pct")
+            fmt = lambda value: f"{value:.8g}" if isinstance(value, (int, float)) else "ناموجود"
             lines.append(
                 f"{timeframe}: روند {data.get('trend')} · RSI14 {f'{rsi_value:.1f}' if rsi_value is not None else 'ناموجود'} · "
-                f"EMA20 {data.get('ema20', 0):.8g} · EMA50 {data.get('ema50', 0):.8g} · "
-                f"MACD {data.get('macd', 0):.8g} · ATR% {f'{atr_value:.2f}' if atr_value is not None else 'ناموجود'} · "
-                f"الگوی کندل {data.get('candlestick_pattern')} · "
+                f"EMA20 {fmt(data.get('ema20'))} · EMA50 {fmt(data.get('ema50'))} · "
+                f"MACD {fmt(data.get('macd'))} · ATR% {f'{atr_value:.2f}' if atr_value is not None else 'ناموجود'} · "
+                f"الگوی کندل {data.get('candlestick_pattern') or 'ناموجود'} · "
                 f"حجم نسبی {data.get('volume_ratio') if data.get('volume_ratio') is not None else 'ناموجود'} · "
-                f"سقف/کف ۲۰ کندل {data.get('recent_high_20', 0):.8g}/{data.get('recent_low_20', 0):.8g}"
+                f"سقف/کف ۲۰ کندل {fmt(data.get('recent_high_20'))}/{fmt(data.get('recent_low_20'))}"
             )
         deriv = report.get("derivatives") or {}
         lines += ["", "⚖️ <b>مشتقات و لیکوییدیشن</b>"]
@@ -353,17 +556,69 @@ class MarketIntelligence:
                   f"تعداد هولدرها: {holders.get('holder_count') if holders.get('holder_count') is not None else 'در منبع فعلی موجود نیست'}",
                   f"تمرکز ۱۰ حساب بزرگ: {holders.get('top10_account_concentration_pct') if holders.get('top10_account_concentration_pct') is not None else 'نامشخص'}"]
         whale = report.get("whale") or {}
-        lines += ["", "🐋 <b>رفتار نهنگ‌ها</b>", html.escape(whale.get("note", "داده موجود نیست"))]
+        lines += ["", "🐋 <b>ردیابی نهنگ‌ها · وضعیت: NOT VERIFIED</b>", html.escape(whale.get("note", "داده موجود نیست"))]
+        def display_count(key):
+            return str(holders[key]) if holders.get(key) is not None else "ناموجود"
+        lines.append(
+            f"نمونه مالکان یکتا: {display_count('sampled_unique_wallet_owners')} · "
+            f"مالکان دارای ورود/خروج: {display_count('sampled_wallets_with_inflow')}/"
+            f"{display_count('sampled_wallets_with_outflow')} · "
+            f"رویدادهای ورود/خروج: {display_count('sampled_inflow_events')}/"
+            f"{display_count('sampled_outflow_events')}"
+        )
+        audit = holders.get("wallet_sampling_audit") or {}
+        if audit:
+            lines.append(
+                "ممیزی RPC: حساب‌های درخواستی/مالک‌یابی‌شده "
+                f"{audit.get('accounts_requested', 'ناموجود')}/{audit.get('owner_resolved_accounts', 'ناموجود')} · "
+                f"تراکنش‌های خوانده‌شده: {audit.get('transactions_examined', 'ناموجود')} · "
+                f"خطاهای مالک‌یابی/امضا/تراکنش: {audit.get('account_info_failures', 'ناموجود')}/"
+                f"{audit.get('signature_fetch_failures', 'ناموجود')}/{audit.get('transaction_fetch_failures', 'ناموجود')}"
+            )
+        lines += ["", "👛 <b>نمونه حساب‌های بزرگ (نه تأیید نهنگ)</b>"]
         for wallet in holders.get("wallet_activity", [])[:5]:
-            lines.append("کیف پول نمونه: <code>" + html.escape(str(wallet.get("wallet"))) + "</code> · موجودی توکن: " +
-                html.escape(str(wallet.get("token_balance"))) )
+            lines.append("مالک نمونه: <code>" + html.escape(str(wallet.get("wallet"))) + "</code> · موجودی توکن: " +
+                html.escape(str(wallet.get("token_balance"))) + " · مالکیت ذی‌نفع/هویت مستقل تأیید نشده")
             for event in wallet.get("recent_events", [])[:3]:
-                direction = "ورود" if event.get("direction") == "INFLOW" else "خروج"
-                lines.append(f"  • {direction} {event.get('token_delta'):.8g} توکن · {event.get('interpretation')} · " +
-                    "<a href='https://solscan.io/tx/" + html.escape(str(event.get("signature"))) + "'>تراکنش</a>")
+                direction_labels = {
+                    "INFLOW": "ورود خالص در مجموع حساب‌های مالک",
+                    "OUTFLOW": "خروج خالص در مجموع حساب‌های مالک",
+                    "NO_NET_OWNER_DELTA": "بدون تغییر خالص در مجموع حساب‌های مالک",
+                }
+                direction = direction_labels.get(event.get("direction"), "جهت خالص مالک نامشخص")
+                owner_delta = event.get("token_delta")
+                account_delta = event.get("sampled_account_token_delta")
+                delta_text = ("تغییر خالص مالک: " + (f"{owner_delta:+.8g}" if isinstance(owner_delta, (int, float)) else "ناموجود"))
+                if account_delta is not None:
+                    delta_text += " · تغییر ATA نمونه: " + (f"{account_delta:+.8g}" if isinstance(account_delta, (int, float)) else "ناموجود")
+                matched_account = event.get("matched_token_account") or event.get("token_account")
+                if matched_account:
+                    delta_text += " · ATA تطبیق‌یافته: " + html.escape(str(matched_account))
+                account_rows = event.get("sampled_account_deltas") or []
+                if len(account_rows) > 1:
+                    account_details = []
+                    for row in account_rows:
+                        address = html.escape(str(row.get("token_account") or "ATA نامشخص"))
+                        value = row.get("delta")
+                        rendered = f"{value:+.8g}" if isinstance(value, (int, float)) else "ناموجود"
+                        account_details.append(f"{address}: {rendered}")
+                    delta_text += " · شواهد ATAها: " + "؛ ".join(account_details)
+                quote_deltas = event.get("quote_asset_deltas") or {}
+                quote_text = "، ".join(f"{asset}: {amount:+.8g}" for asset, amount in quote_deltas.items()) or "تغییر خالص دارایی مظنه ثبت نشده"
+                programs = ", ".join(event.get("dex_programs_seen") or []) or "برنامه DEX شناسایی نشد"
+                block_time = event.get("block_time")
+                try:
+                    event_time = datetime.fromtimestamp(float(block_time), timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if block_time is not None else "زمان ناموجود"
+                except (TypeError, ValueError, OverflowError, OSError):
+                    event_time = "زمان نامعتبر"
+                lines.append(
+                    f"  • {direction} · {delta_text} توکن · {event.get('interpretation')} · "
+                    f"مظنه: {html.escape(quote_text)} · DEX: {html.escape(programs)} · {html.escape(event_time)} · "
+                    "<a href='https://solscan.io/tx/" + html.escape(str(event.get("signature"))) + "'>تراکنش</a>"
+                )
         mood = report.get("market_psychology") or {}
         lines += ["", "🧠 <b>روان‌شناسی بازار</b>"]
-        lines.append(f"Fear & Greed: {mood.get('value', 'ناموجود')} · {mood.get('classification', mood.get('status'))}")
+        lines.append(f"شاخص کلی بازار Fear & Greed (نه احساسات اختصاصی این توکن): {mood.get('value', 'ناموجود')} · {mood.get('classification', mood.get('status'))}")
         news = report.get("related_news") or []
         lines += ["", "📰 <b>اخبار مرتبط با دارایی</b>"]
         if news:

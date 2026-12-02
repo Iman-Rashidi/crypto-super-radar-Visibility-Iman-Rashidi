@@ -32,66 +32,85 @@ def _age_hours(created_ms, now=None):
     if value is None or value <= 0: return None
     now=now or datetime.now(timezone.utc)
     created=datetime.fromtimestamp(value/1000,tz=timezone.utc)
+    if (created-now).total_seconds() > 60:
+        return None
     return max(0.0,(now-created).total_seconds()/3600)
 
 def score_pair(pair):
-    """Explainable multi-window momentum screen; not a buy signal or contract audit."""
-    liquidity=_number((pair.get("liquidity") or {}).get("usd")) or 0.0
+    """Explainable discovery screen. Missing evidence is never treated as positive."""
+    liquidity=_number((pair.get("liquidity") or {}).get("usd"))
     volumes=pair.get("volume") or {}
     changes=pair.get("priceChange") or {}
     txns=pair.get("txns") or {}
-    volume24=_number(volumes.get("h24")) or 0.0
-    volume1h=_number(volumes.get("h1")) or 0.0
+    volume24=_number(volumes.get("h24"))
+    volume1h=_number(volumes.get("h1"))
     change24=_number(changes.get("h24"))
     change1h=_number(changes.get("h1"))
     h1=txns.get("h1") or {}
-    buys=_number(h1.get("buys")) or 0.0
-    sells=_number(h1.get("sells")) or 0.0
-    total=buys+sells
-    buy_ratio=buys/total if total else None
-    hourly_baseline=volume24/24 if volume24 else 0.0
-    volume_acceleration=volume1h/hourly_baseline if hourly_baseline else 0.0
+    buys=_number(h1.get("buys"))
+    sells=_number(h1.get("sells"))
+    total=(buys or 0)+(sells or 0)
+    buy_ratio=buys/total if buys is not None and sells is not None and total>0 else None
+    hourly_baseline=volume24/24 if volume24 is not None and volume24>0 else None
+    volume_acceleration=(volume1h/hourly_baseline if volume1h is not None and hourly_baseline else None)
     age=_age_hours(pair.get("pairCreatedAt"))
-    score=min(25,int(liquidity/6000))+min(20,int(volume24/5000))
-    if age is not None: score += 15 if 2 <= age <= 2160 else (5 if age < 2 else 3)
-    if change24 is not None:
-        score += 10 if 0 <= change24 <= 60 else (5 if -15 <= change24 < 0 else 1)
-    if liquidity > 0:
-        ratio=volume24/liquidity
-        score += 5 if 0.15 <= ratio <= 5 else 1
-    if volume_acceleration >= 2: score += 10
-    if buy_ratio is not None and buy_ratio >= .58: score += 10
-    score=max(0,min(100,score))
+    components={
+        "liquidity": min(25,int(liquidity/6000)) if liquidity is not None else 0,
+        "volume_24h": min(20,int(volume24/5000)) if volume24 is not None else 0,
+        "pool_age": (15 if 2 <= age <= 2160 else (5 if age < 2 else 3)) if age is not None else 0,
+        "price_change_24h": (10 if 0 <= change24 <= 60 else (5 if -15 <= change24 < 0 else 1)) if change24 is not None else 0,
+        "turnover_quality": 0,
+        "volume_acceleration": 10 if volume_acceleration is not None and volume_acceleration >= 2 else 0,
+        "transaction_count_bias": 0,
+        "data_completeness": 0,
+    }
+    primary_evidence=(liquidity,volume24,volume1h,change1h,change24,age)
+    components["data_completeness"]=round(15*sum(value is not None for value in primary_evidence)/len(primary_evidence))
+    turnover_ratio=(volume24/liquidity if volume24 is not None and liquidity is not None and liquidity>0 else None)
+    if turnover_ratio is not None and 0.15 <= turnover_ratio <= 5:
+        components["turnover_quality"]=5
+    score=max(0,min(100,sum(components.values())))
     dump=(change1h is not None and change1h <= -15) or (
         change24 is not None and change24 > 80 and change1h is not None and change1h < -5
-    ) or (liquidity < 5000 and sells > buys*2 and total >= 10)
-    strong=(liquidity >= 50000 and volume1h >= 15000 and volume_acceleration >= 2.5
-        and buy_ratio is not None and buy_ratio >= .62 and change1h is not None
-        and 2 <= change1h <= 20 and (change24 is None or change24 <= 80) and (age or 0) >= 1)
-    early=(liquidity >= 20000 and volume24 >= 15000 and volume1h >= 5000
-        and volume_acceleration >= 2 and buy_ratio is not None and buy_ratio >= .58
-        and change1h is not None and 1 <= change1h <= 25
-        and (change24 is None or -10 <= change24 <= 80) and (age or 0) >= .5)
+    )
+    strong=(liquidity is not None and volume24 is not None and volume1h is not None
+        and liquidity >= 50000 and volume1h >= 15000 and volume_acceleration is not None
+        and volume_acceleration >= 2.5
+        and change1h is not None and 2 <= change1h <= 20
+        and (change24 is None or change24 <= 80) and age is not None and age >= 1)
+    early=(liquidity is not None and volume24 is not None and volume1h is not None
+        and liquidity >= 20000 and volume24 >= 15000 and volume1h >= 5000
+        and volume_acceleration is not None and volume_acceleration >= 2
+        and change1h is not None
+        and 1 <= change1h <= 25 and (change24 is None or -10 <= change24 <= 80)
+        and age is not None and age >= .5)
     if dump: status="POSSIBLE_DUMP"
-    elif strong: status="STRONG_SETUP"
-    elif early: status="EARLY_SIGNAL"
+    elif liquidity is None or volume24 is None: status="DATA_INSUFFICIENT"
     elif liquidity < 10000 or volume24 < 5000 or (change24 is not None and change24 > 150):
         status="HIGH_RISK"
+    elif strong: status="STRONG_SETUP"
+    elif early: status="EARLY_SIGNAL"
     elif age is None or age < .5: status="NEW_UNVERIFIED"
     elif liquidity >= 50000 and volume24 >= 25000 and score >= 55 and (change24 is None or change24 <= 100):
         status="QUALIFIED_RESEARCH"
     else: status="WATCH"
+    evidence_fields=(liquidity,volume24,volume1h,change1h,change24,age,buys,sells)
+    evidence_coverage=sum(value is not None for value in evidence_fields)/len(evidence_fields)*100
     flags=[name for name,cond in (
-        ("LOW_LIQUIDITY",liquidity<10000),("LOW_VOLUME",volume24<5000),
+        ("LIQUIDITY_UNKNOWN",liquidity is None),
+        ("LOW_LIQUIDITY",liquidity is not None and liquidity<10000),
+        ("VOLUME_24H_UNKNOWN",volume24 is None),
+        ("LOW_VOLUME",volume24 is not None and volume24<5000),
+        ("EXTREME_VOLUME_LIQUIDITY_RATIO",turnover_ratio is not None and turnover_ratio>5),
         ("EXTREME_24H_MOVE",change24 is not None and abs(change24)>100),
         ("NEGATIVE_1H_REVERSAL",change1h is not None and change1h<=-10),
-        ("LOW_BUY_PRESSURE",buy_ratio is not None and buy_ratio<.45),
+        ("TRANSACTION_COUNTS_NOT_WHALE_EVIDENCE",buys is not None or sells is not None),
         ("VERY_NEW_OR_UNKNOWN_AGE",age is None or age<.5)) if cond]
-    return {"score":score,"status":status,"risk_flags":flags,
-        "age_hours":round(age,2) if age is not None else None,
-        "volume_1h_usd":volume1h,"buy_ratio_1h":round(buy_ratio,3) if buy_ratio is not None else None,
-        "volume_acceleration_1h":round(volume_acceleration,2)}
-
+    return {"score":score,"score_components":components,"evidence_coverage_pct":round(evidence_coverage,1),
+        "status":status,"risk_flags":flags,"turnover_ratio":round(turnover_ratio,3) if turnover_ratio is not None else None,
+        "age_hours":round(age,2) if age is not None else None,"volume_1h_usd":volume1h,
+        "buy_ratio_1h":round(buy_ratio,3) if buy_ratio is not None else None,
+        "volume_acceleration_1h":round(volume_acceleration,2) if volume_acceleration is not None else None}
 
 class RadarEngine:
     def __init__(self,db_path=None,session=None):
@@ -298,38 +317,44 @@ class RadarEngine:
         price_text=format_token_price(price)
         volume_text=usd(volume24)
         liquidity_text=usd(liquidity)
+        whale_text="وضعیت نهنگ‌ها: NOT VERIFIED؛ منبع بازار آدرس معامله‌گر، اندازه کیف‌پول یا جریان ورودی/خروجی را ارائه نمی‌کند."
         if buys is None or sells is None or total==0:
-            whale_text="داده معتبر معاملات نهنگ در دسترس نیست؛ DexScreener اندازه کیف پول معامله‌گر را مشخص نمی‌کند."
-            flow_text="خرید/فروش یک‌ساعته: داده کافی موجود نیست · نسبت خرید به فروش: نامشخص"
+            flow_text="تعداد معاملات خرید/فروش یک‌ساعته: ناموجود؛ هیچ نتیجه‌ای درباره نهنگ‌ها قابل استنتاج نیست."
         else:
-            whale_text="داده نهنگ در دسترس نیست؛ تعداد معاملات خرید/فروش معادل شناسایی نهنگ نیست."
-            flow_text=f"تعداد معاملات خرید/فروش یک‌ساعته: {int(buys)}/{int(sells)} · سهم خرید: {buy_ratio:.1f}%"
+            flow_text=(f"تعداد معاملات خرید/فروش یک‌ساعته: {int(buys)}/{int(sells)} · "
+                f"سهم تعداد معاملات خرید: {buy_ratio:.1f}%؛ این نسبت، حجم دلاری یا جریان کیف‌پول نیست.")
         if age is None:
             age_text="سن استخر از داده موجود قابل تعیین نیست."
         else:
             age_text=f"از ایجاد استخر تا بررسی: حدود {age:.2f} ساعت."
         phase="فاز موج نامشخص؛ داده کندلی، ساختار سقف/کف و Swing معتبر برای طبقه‌بندی در دسترس نیست."
         invalidation_text="سطح ابطال معتبر موجود نیست؛ Swing Low یا حمایت ساختاری قابل‌تأیید در داده فعلی وجود ندارد."
-        score=int(row.get("score") or 0)
-        status=str(row.get("status") or "UNKNOWN")
+        metrics=score_pair(raw) if raw else {}
+        score=int(metrics.get("score",row.get("score") or 0))
+        status=str(metrics.get("status",row.get("status") or "UNKNOWN"))
+        evidence_coverage=metrics.get("evidence_coverage_pct",0)
+        components=metrics.get("score_components",{})
         category="دسته‌بندی روایی از نام/نماد/DEX به‌تنهایی قابل تأیید نیست."
         volume_liquidity_ratio=(volume24/liquidity if volume24 is not None and liquidity is not None and liquidity>0 else None)
         pool_depth_text=(usd(liquidity)+" (نقدینگی کل استخر؛ عمق قابل معامله از این داده به‌تنهایی معلوم نیست)")
         ratio_text=(f"{volume_liquidity_ratio:.2f}x" if volume_liquidity_ratio is not None else "قابل محاسبه نیست")
         strengths=[]
-        if liquidity is not None and liquidity>=25000: strengths.append("نقدینگی گزارش‌شده حداقل ۲۵٬۰۰۰ دلار است.")
-        if volume_liquidity_ratio is not None: strengths.append(f"نسبت حجم ۲۴ساعته به نقدینگی: {ratio_text}.")
-        if liquidity is not None: strengths.append(f"عمق/نقدینگی کل استخر: {pool_depth_text}.")
-        if volume24 is not None and volume24>=100000: strengths.append("حجم ۲۴ساعته گزارش‌شده بیش از ۱۰۰٬۰۰۰ دلار است.")
-        if not strengths: strengths.append("مزیت کمی با آستانه‌های پایه فعلی تأیید نشد.")
+        if liquidity is not None and liquidity>=25000: strengths.append("نقدینگی گزارش‌شده حداقل ۲۵٬۰۰۰ دلار است؛ این عدد عمق قابل معامله را اثبات نمی‌کند.")
+        if volume_liquidity_ratio is not None and 0.15 <= volume_liquidity_ratio <= 5:
+            strengths.append(f"نسبت حجم ۲۴ساعته به نقدینگی در محدوده غربال پایه است: {ratio_text}.")
+        if liquidity is not None: strengths.append(f"نقدینگی کل استخر: {pool_depth_text}.")
+        if not strengths: strengths.append("مزیت کمی با شواهد موجود تأیید نشد.")
         risks=[]
-        if liquidity is None or liquidity<10000: risks.append("نقدینگی پایین یا ناموجود است؛ ریسک لغزش و خروج بالا است.")
+        if liquidity is None: risks.append("نقدینگی ناموجود است؛ لغزش، عمق خروج و ظرفیت معامله قابل ارزیابی نیست.")
+        elif liquidity<10000: risks.append("نقدینگی گزارش‌شده کمتر از ۱۰٬۰۰۰ دلار است؛ ریسک لغزش و محدودیت خروج بالاست.")
+        if volume_liquidity_ratio is not None and volume_liquidity_ratio>5:
+            risks.append(f"نسبت گردش حجم به نقدینگی غیرعادی و بالا است ({ratio_text})؛ احتمال گردش مصنوعی/واش‌ترید باید بررسی شود و این نسبت مزیت مثبت نیست.")
         if volume24 is None or volume24<5000: risks.append("حجم ۲۴ساعته پایین یا ناموجود است.")
         if change1 is not None and change1<=-10: risks.append("بازگشت منفی یک‌ساعته مشاهده شده است.")
-        risks.extend(["وضعیت Honeypot، امکان فروش و مالیات فروش با داده فعلی تأیید نشده است.",
-                      "امنیت قرارداد ممیزی نشده؛ وضعیت UNKNOWN را سالم تلقی نکن.",
-                      "جریان نهنگ‌ها و مالکیت کیف پول‌های بزرگ مستقلاً قابل راستی‌آزمایی نیست."])
-        if fdv and price:
+        risks.extend(["امکان فروش، Honeypot و مالیات فروش: NOT VERIFIED؛ هیچ تست فروش واقعی/شبیه‌سازی مستقل ثبت نشده است.",
+                      "امنیت قرارداد ممیزی نشده؛ UNKNOWN به معنی سالم یا امن نیست.",
+                      "جریان نهنگ‌ها: NOT VERIFIED؛ آدرس کیف‌پول، ارزش دلاری و جهت جریان تأییدشده در این گزارش وجود ندارد."])
+        if fdv is not None and fdv > 0 and price is not None and price > 0:
             growth=f"FDV گزارش‌شده {usd(fdv)} است؛ سناریوهای صرفاً حسابی ۲x و ۵x به‌ترتیب قیمت تقریبی ${price*2:.10g} و ${price*5:.10g} هستند؛ پیش‌بینی یا احتمال تحقق نیست."
         else:
             growth="FDV/ارزش بازار معتبر در Snapshot موجود نیست؛ سناریوی ۲x تا ۵x محاسبه نمی‌شود و عددی حدس زده نخواهد شد."
@@ -339,9 +364,14 @@ class RadarEngine:
             try:
                 snapshot_dt=datetime.fromisoformat(str(snapshot).replace("Z","+00:00"))
                 if snapshot_dt.tzinfo is None: snapshot_dt=snapshot_dt.replace(tzinfo=timezone.utc)
-                age_minutes=max(0.0,(datetime.now(timezone.utc)-snapshot_dt.astimezone(timezone.utc)).total_seconds()/60)
-                freshness=("تازه (کمتر از ۱۵ دقیقه)" if age_minutes<15 else
-                    "با تأخیر (۱۵ تا ۶۰ دقیقه)" if age_minutes<60 else "قدیمی (بیش از ۶۰ دقیقه)")
+                now_utc=datetime.now(timezone.utc)
+                snapshot_utc=snapshot_dt.astimezone(timezone.utc)
+                if (snapshot_utc-now_utc).total_seconds() > 60:
+                    freshness="زمان Snapshot در آینده است؛ تازگی داده قابل تأیید نیست."
+                else:
+                    age_minutes=max(0.0,(now_utc-snapshot_utc).total_seconds()/60)
+                    freshness=("تازه (کمتر از ۱۵ دقیقه)" if age_minutes<15 else
+                        "با تأخیر (۱۵ تا ۶۰ دقیقه)" if age_minutes<60 else "قدیمی (بیش از ۶۰ دقیقه)")
             except (TypeError,ValueError):
                 freshness="زمان Snapshot نامعتبر است."
         dex=str(row.get("pair_url") or raw.get("url") or "")
@@ -358,6 +388,8 @@ class RadarEngine:
             "volume24":volume_text,"flow":flow_text,"whale":whale_text,
             "phase":phase,"age":age_text,"invalidation":invalidation_text,
             "category":category,"strengths":strengths,"risks":risks,
+            "evidence_coverage_pct":evidence_coverage,"score_components":components,
+            "risk_flags":metrics.get("risk_flags",[]),
             "snapshot_at":snapshot or "ناموجود","freshness":freshness,
             "volume_liquidity_ratio":ratio_text,"pool_depth":pool_depth_text,
             "growth":growth,"wallet":wallet,"swap":swap,"dex":dex,
@@ -365,7 +397,8 @@ class RadarEngine:
             "change24":("—" if change24 is None else f"{change24:+.2f}%"),
             "status_fa":{"STRONG_SETUP":"شتاب قوی؛ نیازمند بررسی","EARLY_SIGNAL":"فرصت زودهنگام نیازمند بررسی",
                 "QUALIFIED_RESEARCH":"واجد شرایط پژوهشی","POSSIBLE_DUMP":"هشدار احتمال تخلیه",
-                "HIGH_RISK":"ریسک بالا","NEW_UNVERIFIED":"جدید و تأییدنشده","WATCH":"فقط پایش"}.get(status,status),
+                "HIGH_RISK":"ریسک بالا","DATA_INSUFFICIENT":"داده ناکافی؛ ارزیابی متوقف",
+                "NEW_UNVERIFIED":"جدید و تأییدنشده","WATCH":"فقط پایش"}.get(status,status),
             "source":"DexScreener"
         }
 
@@ -387,11 +420,14 @@ class RadarEngine:
             f"Snapshot: {e(r['snapshot_at'])} · تازگی داده: {e(r['freshness'])}\n"
             f"نسبت حجم ۲۴ساعته/نقدینگی: {e(r['volume_liquidity_ratio'])} · عمق استخر: {e(r['pool_depth'])}\n"
             f"آدرس قرارداد: <code>{e(r['address'])}</code>\n\n"
-            f"🐋 <b>جریان نهنگ‌ها در یک ساعت اخیر</b>\n{e(r['whale'])}\n{e(r['flow'])}\n\n"
+            f"🐋 <b>جریان نهنگ‌ها در یک ساعت اخیر · وضعیت: NOT VERIFIED</b>\n{e(r['whale'])}\n{e(r['flow'])}\n\n"
             f"🚀 <b>بخش پامپ/دامپ و خط قرمز ریسک</b>\n"
             f"دسته‌بندی: {e(r['category'])}\nفاز موج: {e(r['phase'])}\n{e(r['age'])}\n"
             f"سطح ابطال: {e(r['invalidation'])}\n"
-            f"امتیاز غربال پژوهشی: {r['score']}/100 · وضعیت: {e(r['status_fa'])}\n\n"
+            f"امتیاز غربال پژوهشی: {r['score']}/100 · پوشش داده: {r['evidence_coverage_pct']:.1f}% · وضعیت: {e(r['status_fa'])}\n"
+            f"اجزای امتیاز: {e(json.dumps(r['score_components'],ensure_ascii=False))}\n"
+            f"پرچم‌های داده/ریسک: {e(', '.join(r['risk_flags']) or 'هیچ پرچمی ثبت نشد')}\n"
+            f"تذکر: این امتیاز رتبه‌بندی غربال است، نه احتمال موفقیت؛ UNKNOWN امتیاز مثبت نمی‌گیرد.\n\n"
             f"🧠 <b>روایت و احساسات بازار (داده مستقل موجود نیست)</b>\n"
             f"روایت اجتماعی مستقلاً راستی‌آزمایی نشده است؛ نسبت معاملات به‌تنهایی احساسات بازار یا فعالیت نهنگ‌ها را ثابت نمی‌کند.\n"
             f"نقاط قوت:\n{strengths}\nنقاط ضعف و هشدارها:\n{risks}\n"
@@ -411,7 +447,9 @@ class RadarEngine:
         e=lambda x: html.escape(str(x if x is not None else "—"),quote=True)
         list_html=lambda values: "".join("<li>"+e(v)+"</li>" for v in values)
         return (f"<article class='token-report' dir='rtl'><h3>{e(r['title'])}</h3>"
-            f"<p><b>🟠 {e(r['status_fa'])}</b> · امتیاز پژوهشی {r['score']}/100</p>"
+            f"<p><b>🟠 {e(r['status_fa'])}</b> · امتیاز غربال {r['score']}/100 · پوشش داده {r['evidence_coverage_pct']:.1f}%</p>"
+            f"<p class='muted'>اجزای امتیاز: {e(json.dumps(r['score_components'],ensure_ascii=False))} · امتیاز، احتمال موفقیت نیست.</p>"
+            f"<p class='muted'>پرچم‌های ریسک/داده: {e(', '.join(r['risk_flags']) or 'هیچ پرچمی ثبت نشد')}</p>"
             f"<h4>🧾 بخش ۱ | شناسنامه و اعداد کلیدی</h4>"
             f"<p>شبکه: {e(r['chain'])} · قیمت: {e(r['price'])}<br>مقدار تقریبی با ۱۰۰ دلار: {e(r['buy_amount'])}<br>"
             f"نقدینگی: {e(r['liquidity'])} · حجم ۲۴ساعته: {e(r['volume24'])}<br>"
