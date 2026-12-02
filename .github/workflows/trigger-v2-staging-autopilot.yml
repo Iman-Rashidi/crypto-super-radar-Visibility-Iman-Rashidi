@@ -17,8 +17,8 @@ concurrency:
 
 jobs:
   dispatch-staging-v2:
-    # Fail closed unless the repository owner enables the explicit Demo execution variable.
-    if: ${{ vars.CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED == 'true' }}
+    # Enabled by default; setting the repository variable to the literal string false is the kill switch.
+    if: ${{ vars.CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
