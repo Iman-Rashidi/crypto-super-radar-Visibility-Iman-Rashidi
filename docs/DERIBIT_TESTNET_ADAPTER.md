@@ -6,7 +6,7 @@ Status: isolated implementation branch; authenticated read-only market and contr
 - Credentials read only from `DERIBIT_TESTNET_CLIENT_ID` and `DERIBIT_TESTNET_CLIENT_SECRET`.
 - Authentication, account summary, instrument listing, instrument detail, ticker, and shallow order-book reads are supported.
 - Market methods require explicit instrument allowlisting.
-- Instrument validation requires `state=open`, `is_active=true`, supported kind and type, and positive `contract_size`, `min_trade_amount`, and `tick_size`.
+- Instrument validation accepts futures only and requires `state=open`, `is_active=true`, supported inverse/linear type, and positive `contract_size`, `min_trade_amount`, and `tick_size`. `tradable_instruments()` filters the raw catalogue through these gates.
 - Inverse futures use USD amount units; linear futures and spot use base-currency amount units. The adapter reports the unit but does not calculate an order amount yet.
 - Unverified chain events and unmapped assets remain pending.
 - Copy sizing preview remains capped at 0.25x and 50 USD per event, but it is not an executable order quantity.
