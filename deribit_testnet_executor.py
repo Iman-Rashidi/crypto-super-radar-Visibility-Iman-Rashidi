@@ -186,12 +186,14 @@ class DeribitTestnetExecutor:
                     raise RuntimeError("DERIBIT_POSITION_MARK_UNAVAILABLE")
                 contract_type = str(spec.get("instrument_type") or "").lower()
                 if contract_type == "reversed":
-                    notional = size
+                    # Inverse futures position size is already denominated in USD contracts.
+                    notional_usd = size
                 elif contract_type == "linear":
-                    notional = size * mark
+                    settlement = str(position.get("settlement_currency") or spec.get("settlement_currency") or currency)
+                    notional_usd = size * mark * self._currency_usd_rate(settlement)
                 else:
                     raise RuntimeError("DERIBIT_POSITION_CONTRACT_TYPE_UNSUPPORTED")
-                open_notional_usd += notional * rate
+                open_notional_usd += notional_usd
 
         spec = self._rpc("public/get_instrument", {"instrument_name": instrument_name})
         quote = self._rpc("public/ticker", {"instrument_name": instrument_name})
