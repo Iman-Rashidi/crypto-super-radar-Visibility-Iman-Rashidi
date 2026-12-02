@@ -165,6 +165,11 @@ class DeribitTestnetExecutor:
 
         open_notional_usd = Decimal("0")
         for currency in currencies:
+            # Options are not safely comparable with linear/inverse futures notional here.
+            # Any open option exposure therefore blocks new entries until explicitly handled.
+            for option_position in self.get_positions(currency, "option"):
+                if isinstance(option_position, dict) and abs(self._decimal(option_position.get("size"), "option_position_size")) > 0:
+                    raise RuntimeError("DERIBIT_UNSUPPORTED_OPTION_EXPOSURE")
             rate = self._currency_usd_rate(currency)
             for position in self.get_positions(currency, "future"):
                 if not isinstance(position, dict):
@@ -211,6 +216,8 @@ class DeribitTestnetExecutor:
 
     def _enforce_effective_leverage_cap(self, instrument_name, amount):
         snapshot = self.effective_leverage_snapshot(instrument_name, amount)
+        if snapshot["proposed_order_notional_usd"] > self.max_order_usd:
+            raise RuntimeError("DERIBIT_ORDER_USD_CAP_EXCEEDED")
         if snapshot["effective_leverage"] > Decimal("3"):
             raise RuntimeError("DERIBIT_EFFECTIVE_LEVERAGE_LIMIT_EXCEEDED")
         required_margin = snapshot["proposed_order_notional_usd"] / Decimal("3")

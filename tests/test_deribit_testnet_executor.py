@@ -164,6 +164,17 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "EFFECTIVE_LEVERAGE_LIMIT_EXCEEDED"):
             e.submit_order(instrument_name="BTC-PERPETUAL", side="buy", amount="100", label="cap-test")
 
+    def test_order_notional_above_fifty_usd_is_rejected(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"}, orders_enabled=True, max_order_usd="50")
+        e.effective_leverage_snapshot = lambda *args: {
+            "equity_usd": Decimal("1000"), "available_funds_usd": Decimal("1000"),
+            "open_notional_usd": Decimal("0"), "proposed_order_notional_usd": Decimal("50.01"),
+            "effective_leverage": Decimal("0.051")}
+        e._rpc = lambda *args, **kwargs: self.fail("over-cap entry RPC must not be called")
+        with self.assertRaisesRegex(RuntimeError, "ORDER_USD_CAP_EXCEEDED"):
+            e.submit_order(instrument_name="BTC-PERPETUAL", side="buy", amount="50.01", label="notional-cap-test")
+
     def test_missing_margin_data_blocks_entry(self):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
             instrument_map={"BTC":"BTC-PERPETUAL"}, orders_enabled=True)
