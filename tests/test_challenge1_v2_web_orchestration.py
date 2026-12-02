@@ -739,3 +739,5 @@ class Challenge1EarlyWave3Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+# Authorized single guarded BloFin Demo cycle trigger: 2026-12-02.
