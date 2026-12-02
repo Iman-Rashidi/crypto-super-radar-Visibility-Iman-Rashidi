@@ -105,10 +105,9 @@ def _background_scan_loop():
                 capture_validation_snapshots(discovery.get("items",[]))
                 news=ENGINE.news.scan_and_notify(send_alerts=False)
                 digest=_deliver_cycle_digest(discovery,news)
-                paper=PAPER_MIRROR.cycle()
-                _LAST_SCAN_STATUS=("چرخه ۵ دقیقه‌ای · کشف: {} · خبر: {} · PAPER events: {} · قیمت‌های رصدشده: {} · خروج‌ها: {} · تلگرام: {}"
-                    .format(discovery.get("found",0),news.get("found",0),paper.get("events_processed",0),
-                            paper.get("price_monitor",{}).get("checked",0),paper.get("price_monitor",{}).get("closed",0),digest.get("status","UNKNOWN")))
+                # FOMO PAPER_MIRROR is no longer an active copy source.
+                _LAST_SCAN_STATUS=("چرخه ۵ دقیقه‌ای رادار · کشف: {} · خبر: {} · تلگرام: {}"
+                    .format(discovery.get("found",0),news.get("found",0),digest.get("status","UNKNOWN")))
         except Exception as exc:
             _LAST_SCAN_STATUS="شکست اسکن خودکار: "+type(exc).__name__
             _LOGGER.exception("Independent Radar background scan failed")
