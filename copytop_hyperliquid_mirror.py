@@ -138,6 +138,11 @@ class CopyTopHyperliquidMirror:
                 event_key TEXT PRIMARY KEY, wallet TEXT NOT NULL, coin TEXT NOT NULL,
                 action TEXT NOT NULL, status TEXT NOT NULL, payload_json TEXT NOT NULL,
                 created_at TEXT NOT NULL)""")
+            c.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_fills(
+                trade_id TEXT PRIMARY KEY, wallet TEXT NOT NULL, coin TEXT NOT NULL,
+                instrument_name TEXT NOT NULL, order_id TEXT NOT NULL, direction TEXT,
+                amount TEXT, price TEXT, realized_pnl TEXT, pnl_currency TEXT,
+                fee TEXT, fee_currency TEXT, traded_at TEXT NOT NULL)""")
 
     def _get(self, path, params=None):
         response = self.session.get(
@@ -353,12 +358,62 @@ class CopyTopHyperliquidMirror:
         position = self.executor.get_position(instrument)
         return _decimal(position.get("size"))
 
-    def _place(self, instrument, side, amount, *, reduce_only=False, label):
+    def _record_order_fills(self, order_id, wallet, coin, instrument):
+        try:
+            fills = self.executor.get_user_trades_by_order(order_id)
+        except Exception as exc:
+            self._record_event(
+                hashlib.sha256((str(order_id) + "|PNL_PENDING").encode()).hexdigest(),
+                wallet, coin, "PNL", "PNL_UNAVAILABLE",
+                {"order_id": str(order_id), "reason": type(exc).__name__},
+            )
+            return {"status": "PNL_UNAVAILABLE", "reason": type(exc).__name__}
+        total = Decimal("0")
+        currencies = set()
+        with self.db() as c:
+            for fill in fills:
+                trade_id = str(fill.get("trade_id") or fill.get("id") or "")
+                if not trade_id:
+                    continue
+                pnl = _decimal(fill.get("profit_loss"))
+                currency = str(fill.get("profit_loss_currency") or fill.get("fee_currency") or "")
+                currencies.add(currency)
+                total += pnl
+                c.execute("""INSERT OR IGNORE INTO hl_deribit_fills
+                    (trade_id,wallet,coin,instrument_name,order_id,direction,amount,price,
+                     realized_pnl,pnl_currency,fee,fee_currency,traded_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (trade_id, wallet, coin, instrument, str(order_id),
+                     str(fill.get("direction") or ""), str(fill.get("amount") or ""),
+                     str(fill.get("price") or ""), str(pnl), currency,
+                     str(fill.get("fee") or ""), str(fill.get("fee_currency") or ""),
+                     str(fill.get("timestamp") or _now())))
+        return {"status": "RECORDED", "trade_count": len(fills),
+                "realized_pnl": str(total), "pnl_currencies": sorted(currencies)}
+
+    def _place(self, instrument, side, amount, *, reduce_only=False, label, wallet, coin):
         result = self.executor.submit_order(
             instrument_name=instrument, side=side, amount=amount,
             label=label, reduce_only=reduce_only,
         )
-        return self._wait_order(result, amount)
+        outcome = self._wait_order(result, amount)
+        if outcome.get("status") == "FILLED":
+            outcome["pnl"] = self._record_order_fills(outcome["order_id"], wallet, coin, instrument)
+        return outcome
+
+    def _close_full(self, wallet, coin, instrument):
+        current = self._get_target_size(instrument)
+        if current == 0:
+            return {"status": "ALREADY_FLAT"}
+        result = self.executor.close_position(instrument)
+        outcome = self._wait_order(result, abs(current))
+        if outcome.get("status") != "FILLED":
+            return outcome
+        actual = self._get_target_size(instrument)
+        if actual != 0:
+            return {"status": "CLOSE_NOT_CONFIRMED", "actual_size": str(actual)}
+        outcome["pnl"] = self._record_order_fills(outcome["order_id"], wallet, coin, instrument)
+        return outcome
 
     def _sync_deribit_position(self, wallet, coin, source_position):
         instrument = self._instrument(coin)
@@ -381,9 +436,9 @@ class CopyTopHyperliquidMirror:
         current_sign = Decimal("1") if current_size > 0 else (Decimal("-1") if current_size < 0 else Decimal("0"))
         desired_signed = desired_sign * desired_amount
         if current_sign and desired_sign and current_sign != desired_sign:
-            self.executor.close_position(instrument)
-            if self._get_target_size(instrument) != 0:
-                return {"status": "CLOSE_NOT_CONFIRMED", "coin": coin}
+            close_result = self._close_full(wallet, coin, instrument)
+            if close_result.get("status") not in {"FILLED", "ALREADY_FLAT"}:
+                return {"status": "CLOSE_NOT_CONFIRMED", "coin": coin, "close_result": close_result}
             current_size = Decimal("0")
             current_sign = Decimal("0")
         if desired_signed == current_size:
@@ -395,17 +450,18 @@ class CopyTopHyperliquidMirror:
         label = "hl-" + event_key[:28]
         if desired_signed == 0 or (current_sign and abs(desired_signed) < abs(current_size)):
             if abs(current_size) <= delta:
-                self.executor.close_position(instrument)
-                if self._get_target_size(instrument) != 0:
-                    return {"status": "CLOSE_NOT_CONFIRMED", "coin": coin}
+                close_result = self._close_full(wallet, coin, instrument)
+                if close_result.get("status") not in {"FILLED", "ALREADY_FLAT"}:
+                    return {"status": "CLOSE_NOT_CONFIRMED", "coin": coin, "close_result": close_result}
             else:
                 close_side = "sell" if current_size > 0 else "buy"
-                result = self._place(instrument, close_side, delta, reduce_only=True, label=label)
+                result = self._place(instrument, close_side, delta, reduce_only=True, label=label,
+                                     wallet=wallet, coin=coin)
                 if result["status"] != "FILLED":
                     return {"status": result["status"], "coin": coin}
         else:
             open_side = "buy" if desired_signed > 0 else "sell"
-            result = self._place(instrument, open_side, delta, label=label)
+            result = self._place(instrument, open_side, delta, label=label, wallet=wallet, coin=coin)
             if result["status"] != "FILLED":
                 return {"status": result["status"], "coin": coin}
         actual = self._get_target_size(instrument)
@@ -456,11 +512,14 @@ class CopyTopHyperliquidMirror:
         for row in rows:
             current = self._get_target_size(row["instrument_name"])
             if current:
-                self.executor.close_position(row["instrument_name"])
+                close_result = self._close_full(wallet, row["coin"], row["instrument_name"])
+            else:
+                close_result = {"status": "ALREADY_FLAT"}
             flat = self._get_target_size(row["instrument_name"]) == 0
             if flat:
                 self._save_mirror_position(wallet, row["coin"], row["instrument_name"], Decimal("0"), Decimal("0"))
-                outcomes.append({"coin": row["coin"], "status": "CLOSED"})
+                outcomes.append({"coin": row["coin"], "status": "CLOSED",
+                                 "pnl": close_result.get("pnl", {"status": "NOT_APPLICABLE"})})
             else:
                 outcomes.append({"coin": row["coin"], "status": "CLOSE_NOT_CONFIRMED"})
         return outcomes
@@ -562,6 +621,33 @@ class CopyTopHyperliquidMirror:
             return {"status": "SOURCE_OR_MIRROR_ERROR", "error": type(exc).__name__,
                     "selected_wallet": self._active_wallet(), "orders_submitted": 0}
 
+    def dashboard_html(self):
+        summary = self.summary()
+        leader = next((x for x in summary["leaders"] if x["wallet"] == summary["active_wallet"]), None)
+        leader_text = (leader["label"] + " · " + leader["wallet"] + " · Score " + str(leader["score"])) if leader else "تریدر واجد شرایط فعال ثبت نشده است."
+        positions = "".join(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
+                row["coin"], row["instrument_name"], row["side"], row["target_amount"]
+            ) for row in summary["mirrored_positions"]
+        ) or "<tr><td colspan='4'>پوزیشن کپی‌شده‌ای ثبت نشده است.</td></tr>"
+        fills = "".join(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{} {}</td></tr>".format(
+                row["coin"], row["direction"], row["price"],
+                row["realized_pnl"], row["pnl_currency"]
+            ) for row in summary["fills"]
+        ) or "<tr><td colspan='4'>Fill ثبت‌شده‌ای موجود نیست.</td></tr>"
+        return (
+            "<section id='hyperliquid-deribit-mirror' dir='rtl'>"
+            "<h3>Hyperliquid → Deribit Testnet · Copy Mirror</h3>"
+            "<p>Mode: <b>{}</b> · Copy: <b>{}x</b> · سقف هر پوزیشن: <b>USD {}</b> · FIRE AT <b>2 L</b> · Poll: <b>60s</b></p>"
+            "<p>تریدر منتخب: <b>{}</b></p>"
+            "<h4>پوزیشن‌های همگام‌شده</h4><table><thead><tr><th>نماد</th><th>قرارداد Deribit</th><th>جهت</th><th>مقدار قرارداد</th></tr></thead><tbody>{}</tbody></table>"
+            "<h4>Fill و سود/زیان تحقق‌یافته از Deribit</h4><table><thead><tr><th>نماد</th><th>جهت</th><th>قیمت</th><th>PnL / ارز</th></tr></thead><tbody>{}</tbody></table>"
+            "<p>بدون SL/TP مستقل؛ خروج تابع تغییر پوزیشن تریدر اصلی است. اجرای سفارش فقط با قفل صریح Deribit Testnet فعال می‌شود.</p>"
+            "</section>"
+        ).format(summary["mode"], summary["copy_multiplier"], summary["max_position_usd"],
+                 leader_text, positions, fills)
+
     def summary(self):
         with self.db() as c:
             active = c.execute("SELECT value FROM hl_mirror_meta WHERE key='active_wallet'").fetchone()
@@ -572,10 +658,13 @@ class CopyTopHyperliquidMirror:
             events = [dict(r) for r in c.execute(
                 "SELECT event_key,wallet,coin,action,status,created_at FROM hl_mirror_events ORDER BY created_at DESC LIMIT 50"
             )]
+            fills = [dict(r) for r in c.execute(
+                "SELECT trade_id,wallet,coin,instrument_name,order_id,direction,amount,price,realized_pnl,pnl_currency,fee,fee_currency,traded_at FROM hl_deribit_fills ORDER BY traded_at DESC LIMIT 50"
+            )]
         return {
             "mode": "DERIBIT_TESTNET" if self.execute_enabled else "READ_ONLY",
             "active_wallet": active["value"] if active else "",
-            "leaders": leaders, "mirrored_positions": positions, "events": events,
+            "leaders": leaders, "mirrored_positions": positions, "events": events, "fills": fills,
             "copy_multiplier": str(self.copy_multiplier), "max_position_usd": str(self.max_position_usd),
             "independent_sl_tp": False,
         }
