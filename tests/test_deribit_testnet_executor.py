@@ -157,8 +157,8 @@ class Tests(unittest.TestCase):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
             instrument_map={"BTC":"BTC-PERPETUAL"}, orders_enabled=True)
         e.effective_leverage_snapshot = lambda *args: {
-            "equity_usd": Decimal("100"), "available_funds_usd": Decimal("100"),
-            "open_notional_usd": Decimal("250"), "proposed_order_notional_usd": Decimal("100"),
+            "equity_usd": Decimal("20"), "available_funds_usd": Decimal("100"),
+            "open_notional_usd": Decimal("30"), "proposed_order_notional_usd": Decimal("40"),
             "effective_leverage": Decimal("3.5")}
         e._rpc = lambda *args, **kwargs: self.fail("entry RPC must not be called")
         with self.assertRaisesRegex(RuntimeError, "EFFECTIVE_LEVERAGE_LIMIT_EXCEEDED"):
