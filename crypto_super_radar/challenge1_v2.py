@@ -340,7 +340,12 @@ def _regime(
     # not entry gates; 15m is reserved for entry price and protective-stop sizing.
     long_ok = float(row["close"]) > float(e21.iloc[-1])
     short_ok = float(row["close"]) < float(e21.iloc[-1])
-    direction = "LONG" if long_ok else "SHORT" if short_ok else "NONE"
+    adx_trend_ok = adx_meets_entry_threshold(strength)
+    direction = (
+        "LONG" if adx_trend_ok and long_ok
+        else "SHORT" if adx_trend_ok and short_ok
+        else "NONE"
+    )
     structure_aligned = bool(swing_long if direction == "LONG" else swing_short if direction == "SHORT" else False)
     aligned_4h = False
     opposed_4h = False
@@ -372,7 +377,11 @@ def _regime(
         "structure_aligned_1h": structure_aligned,
         "candle_open_utc": h1.index[-1].isoformat(),
         "candle_open_utc_4h": h4.index[-1].isoformat() if not h4.empty else None,
-        "reason": "ADX(14)>=18 and completed 1H close above/below EMA21; EMA55 and swing structure are informational",
+        "reason": (
+            "ADX below 18; directional trend is not confirmed"
+            if not adx_trend_ok else
+            "ADX(14)>=18 and completed 1H close above/below EMA21; EMA55 and swing structure are informational"
+        ),
     }
 
 def _elliott_wave_1h_evidence(
@@ -1495,7 +1504,8 @@ def analyze_signal(
         if direction == "LONG" else
         float(last["close"]) < float(e21.iloc[-1]) and ema15_slope < 0
     )
-    if not trend15_ok:
+    easy_demo_mode = _easy_demo_entry_enabled()
+    if not trend15_ok and not easy_demo_mode:
         return {"signal": "NO_TRADE", "reason": "mandatory closed 15m EMA21 trend/slope filter failed", "regime": regime}
     confirmation = _easy_demo_entry_confirmation(direction, last, rsi_value)
     wave_score = detect_impulse_pattern(m15)["confidence"]
@@ -1566,17 +1576,18 @@ def analyze_signal(
         "wave_alignment": wave_evidence["wave_alignment"],
         "easy_demo_entry_mode": _easy_demo_entry_enabled(),
         "entry_gate_policy": (
-            "RISK_TAKER_DEMO_SCORE_40_PLUS_15M_TREND_AND_TWO_RISK_GATES"
-            if active_entry_score_threshold() == 40.0
-            else "WEIGHTED_SCORE_55_PLUS_15M_TREND_AND_TWO_RISK_GATES"
+            "ALPHA_EASY_DEMO_SCORE_38_PLUS_1H_ADX18"
+            if easy_demo_mode else
+            "WEIGHTED_SCORE_55_PLUS_15M_TREND_AND_TWO_RISK_GATES"
         ),
         "advisory_entry_gates": (
             ["opposed_4h", "btc_master_guard", "elliott_wave",
-             "m15_candle_momentum", "m15_rsi_alignment"]
-            if _easy_demo_entry_enabled() else []
+             "m15_candle_momentum", "m15_rsi_alignment", "m15_ema21_trend"]
+            if easy_demo_mode else []
         ),
         "elliott_is_advisory": True,
-        "trend_15m_passed": True,
+        "trend_15m_passed": bool(trend15_ok),
+        "trend_15m_gate_required": not easy_demo_mode,
         "weighted_score_threshold": active_entry_score_threshold(),
     }
     return {
