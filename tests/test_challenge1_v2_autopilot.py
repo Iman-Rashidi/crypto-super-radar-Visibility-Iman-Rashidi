@@ -685,6 +685,40 @@ class Challenge1V2EasyDemoAutopilotPolicyTests(unittest.TestCase):
         db.close()
 
 
+    def test_no_trade_keeps_market_reason_and_reports_active_demo_mode(self):
+        db = sqlite3.connect(":memory:")
+        store = FakeStore({})
+        executor = FakeEntryExecutor(store)
+        reason = "mandatory closed 15m EMA21 trend/slope filter failed"
+        signal = {
+            "execution_profile": "CHALLENGE_1_V2",
+            "instrument_id": "BTC-USDT",
+            "signal": "NO_TRADE",
+            "status": "NO_TRADE",
+            "reason": reason,
+        }
+        env = {
+            "CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED": "true",
+            "BLOFIN_DEMO_TRADING_ENABLED": "true",
+            "CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE": "true",
+            "CHALLENGE_1_V2_TRADER_PERSONALITY": "RISK_TAKER_V1",
+            "BLOFIN_LIVE_ENABLED": "false",
+        }
+        try:
+            out = run_cycle(
+                object(), db, analyzer=lambda *_: signal,
+                symbols=("BTC-USDT",), executor=executor, environ=env,
+            )
+            row = out["symbols"][0]
+            self.assertEqual(row["mode"], "DEMO_AUTOPILOT")
+            self.assertEqual(row["reason"], reason)
+            self.assertNotEqual(row.get("entry_skipped_reason"), "GROQ_APPROVAL_NOT_PRESENT")
+            self.assertFalse(row["orders_submitted"])
+            self.assertFalse(out["trade_executed"])
+        finally:
+            db.close()
+
+
 class Challenge1V2AuditEvidencePersistenceTests(unittest.TestCase):
     def test_safe_record_and_turso_payload_preserve_symbol_scoped_evidence(self):
         import json
