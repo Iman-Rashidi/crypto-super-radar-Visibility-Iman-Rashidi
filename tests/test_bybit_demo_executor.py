@@ -23,8 +23,11 @@ class T(unittest.TestCase):
   self.f["status"]="PENDING"; self.assertEqual(self.e.execute_verified_fill(self.f)["status"],"PENDING_UNVERIFIED_RECEIPT"); self.assertFalse(self.s.gets)
  def test_demo_order_caps_and_tpsl(self):
   r=self.e.execute_verified_fill(self.f); self.assertEqual(r["status"],"SUBMITTED_DEMO"); self.assertTrue(all(x.startswith(DEMO_BASE_URL) for x in self.s.gets)); self.assertEqual(r["stop_loss"],"85.0"); self.assertEqual(r["take_profit"],"145.0"); self.assertLessEqual(float(r["allocation_usdt"]),50)
- def test_duplicate_order_blocked(self):
-  self.e.execute_verified_fill(self.f); self.assertEqual(self.e.execute_verified_fill(self.f)["status"],"DUPLICATE_IGNORED"); self.assertEqual(len(self.s.posts),1)
+ def test_duplicate_order_blocked_after_executor_restart(self):
+  self.e.execute_verified_fill(self.f)
+  restarted=BybitDemoExecutor(session=self.s,db_path=os.path.join(self.tmp.name,"x.db"),api_key="k",api_secret="s",symbol_map={"ethereum:0xtoken":"BTCUSDT"})
+  self.assertEqual(restarted.execute_verified_fill(self.f)["status"],"DUPLICATE_IGNORED")
+  self.assertEqual(len(self.s.posts),1)
  def test_missing_mapping_skipped(self):
   self.f["token_address"]="0x"+"b"*40; self.assertEqual(self.e.execute_verified_fill(self.f)["status"],"SKIPPED_NOT_LISTED"); self.assertFalse(self.s.gets)
  def test_fired_wallet_blocked(self):
