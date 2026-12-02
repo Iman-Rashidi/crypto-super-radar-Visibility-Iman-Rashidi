@@ -1,15 +1,21 @@
-# Deribit Testnet adapter — Phase 1
+# Deribit Testnet adapter — Phase 2
 
-Status: isolated implementation branch; read/auth + sizing preview only.
+Status: isolated implementation branch; authenticated read-only market and contract metadata validation. Order submission remains locked.
 
-- WebSocket endpoint is pinned to `wss://test.deribit.com/ws/api/v2`.
-- Credentials are read only from `DERIBIT_TESTNET_CLIENT_ID` and `DERIBIT_TESTNET_CLIENT_SECRET`.
-- The adapter authenticates with `public/auth`, calls `private/get_account_summary`, `public/get_instruments`, and `public/ticker`.
-- Copy sizing preview uses an explicit token-to-instrument allowlist, a 0.25 multiplier, and a 50 USD notional ceiling.
-- Unverified chain events and unmapped tokens remain pending.
-- **Order submission is deliberately locked.** Deribit inverse and linear contracts have different amount conventions; instrument contract-size/amount-step and margin semantics must be validated before any order endpoint is added.
-- No scheduled worker, GitHub secrets, automatic deployment, Bybit adapter change, Hugging Face change, Render change, or Production change is included.
+- WebSocket endpoint pinned to `wss://test.deribit.com/ws/api/v2`.
+- Credentials read only from `DERIBIT_TESTNET_CLIENT_ID` and `DERIBIT_TESTNET_CLIENT_SECRET`.
+- Authentication, account summary, instrument listing, instrument detail, ticker, and shallow order-book reads are supported.
+- Market methods require explicit instrument allowlisting.
+- Instrument validation requires `state=open`, `is_active=true`, supported kind and type, and positive `contract_size`, `min_trade_amount`, and `tick_size`.
+- Inverse futures use USD amount units; linear futures and spot use base-currency amount units. The adapter reports the unit but does not calculate an order amount yet.
+- Unverified chain events and unmapped assets remain pending.
+- Copy sizing preview remains capped at 0.25x and 50 USD per event, but it is not an executable order quantity.
+- **Order submission remains deliberately locked.** Exact amount increments, contract sizing, fees, margin, position mode, reduce-only close behavior, attached stop/TP, and reconciliation require a separate validation phase.
+- No scheduled worker, exchange secret values, production endpoint, Bybit adapter change, Hugging Face change, Render change, or Production change is included.
 
-Local mocked tests: 5 tests cover Testnet endpoint pinning, authentication response handling, unverified receipt rejection, explicit mapping, sizing cap, and locked order submission.
+Tests cover Testnet endpoint pinning, authentication response handling, unverified receipt rejection, explicit mapping, sizing cap, locked submission, inverse-vs-linear amount units, halted contract rejection, incomplete metadata, and depth validation.
 
-Official API overview: https://docs.deribit.com/
+Official sources:
+- https://docs.deribit.com/
+- https://support.deribit.com/hc/en-us/articles/38507223482781-API-guidance
+- https://support.deribit.com/hc/en-us/articles/31424938981533-Inverse-Futures
