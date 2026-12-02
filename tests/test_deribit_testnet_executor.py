@@ -116,11 +116,11 @@ class Tests(unittest.TestCase):
             "XRP_USDC-PERPETUAL":{"instrument_type":"linear","contract_size":1,"min_trade_amount":1,"state":"open","is_active":True},
         }
         e.instrument_details = lambda instrument: specs[instrument]
-        e.ticker = lambda instrument: {"mark_price":100}
+        e.ticker = lambda instrument: {"mark_price":0.5 if instrument.startswith("XRP") else 100}
         self.assertEqual(e.amount_for_usd("BTC",50),Decimal("50"))
         self.assertEqual(e.amount_for_usd("ETH",50),Decimal("50"))
         self.assertEqual(e.amount_for_usd("SOL",50),Decimal("0.5"))
-        self.assertEqual(e.amount_for_usd("XRP",50),Decimal("0"))
+        self.assertEqual(e.amount_for_usd("XRP",50),Decimal("100"))
 
     def test_order_submission_locked(self):
         e=DeribitTestnetExecutor(client_id="id",client_secret="secret")
