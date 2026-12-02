@@ -355,3 +355,41 @@ class Challenge1V2SupervisorEchoNormalizationTests(unittest.TestCase):
         self.assertEqual(result["ai_review"]["elliott_wave_phase"], "WAVE_3_CONFIRMED")
         self.assertEqual(result["ai_review"]["elliott_wave_direction"], "BULLISH")
 
+class GroqResponseParsingRegressionTests(unittest.TestCase):
+    def _review(self, message):
+        from crypto_super_radar.ai_supervisor import _groq_json_review
+        body = {"model": "openai/gpt-oss-20b", "choices": [{"message": message}]}
+        response = SimpleNamespace(status_code=200, json=lambda: body)
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test-key"}), patch(
+            "crypto_super_radar.ai_supervisor._ai._post_groq_with_rate_limit",
+            return_value=response,
+        ):
+            return _groq_json_review("system", {"symbol": "BTC-USDT"})
+
+    def test_reasoning_content_json_is_parsed_when_content_is_empty(self):
+        document = {"decision": "APPROVE", "expected_side": "LONG"}
+        result = self._review({
+            "content": None,
+            "reasoning_content": "Analysis complete. " + __import__("json").dumps(document),
+        })
+        self.assertEqual(result["status"], "RESPONSE_RECEIVED")
+        self.assertEqual(result["document"], document)
+        self.assertTrue(result["model_verified"])
+        self.assertTrue(result["response_validated"])
+
+    def test_structured_content_parts_are_parsed(self):
+        document = {"decision": "VETO", "reason": "risk"}
+        result = self._review({
+            "content": [{"type": "text", "text": __import__("json").dumps(document)}],
+        })
+        self.assertEqual(result["status"], "RESPONSE_RECEIVED")
+        self.assertEqual(result["document"], document)
+
+    def test_missing_and_invalid_json_return_specific_safe_error_codes(self):
+        missing = self._review({"content": None})
+        invalid = self._review({"content": "not a JSON response"})
+        self.assertEqual(missing["error_type"], "GROQ_RESPONSE_CONTENT_MISSING")
+        self.assertEqual(invalid["error_type"], "GROQ_RESPONSE_JSON_MISSING")
+        self.assertFalse(missing["response_validated"])
+        self.assertFalse(invalid["response_validated"])
+
