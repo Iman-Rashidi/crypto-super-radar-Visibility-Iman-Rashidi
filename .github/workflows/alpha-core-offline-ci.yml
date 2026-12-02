@@ -1,4 +1,5 @@
 name: ALPHA core offline CI
+# Revalidate the latest Staging V2 diagnostics and ALPHA regression suite.
 
 on:
   push:
