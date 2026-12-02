@@ -1,0 +1,70 @@
+name: Deribit Testnet Order Round-Trip Smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_testnet_order:
+        description: "Authorize exactly one minimum-size BTC-PERPETUAL market buy and immediate close on Deribit TESTNET only"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deribit-testnet-roundtrip-smoke
+  cancel-in-progress: false
+
+jobs:
+  testnet-smoke:
+    name: Read-only checks and explicitly authorized one-off round trip
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Independent Radar source branch
+        uses: actions/checkout@v4
+        with:
+          ref: independent-radar/stage2-evidence-journal-2026-12-01
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install runtime dependencies
+        run: python -m pip install "websockets>=12.0" "requests>=2.31"
+
+      - name: Compile Testnet adapter and smoke scripts
+        run: >-
+          python -m py_compile
+          deribit_testnet_executor.py
+          copytop_hyperliquid_mirror.py
+          independent_radar/app.py
+          scripts/deribit_testnet_readonly_smoke.py
+          scripts/deribit_testnet_roundtrip.py
+
+      - name: Run Deribit adapter unit tests
+        run: python -m unittest discover -s tests -p "test_deribit_testnet_executor.py" -v
+
+      - name: Run Hyperliquid mirror unit tests
+        run: python -m unittest discover -s tests -p "test_copytop_hyperliquid_mirror.py" -v
+
+      - name: Authenticated Deribit Testnet read-only account smoke test
+        env:
+          DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
+          DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
+          DERIBIT_TESTNET_ORDERS_ENABLED: "false"
+          PYTHONPATH: .
+        run: python scripts/deribit_testnet_readonly_smoke.py
+
+      - name: One-off minimum-size Testnet order and immediate close
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm_testnet_order == true }}
+        env:
+          DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
+          DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
+          DERIBIT_TESTNET_ORDERS_ENABLED: "true"
+          CONFIRM_TESTNET_ORDER: "I_CONFIRM_TESTNET_ORDER"
+          PYTHONPATH: .
+        run: python scripts/deribit_testnet_roundtrip.py
