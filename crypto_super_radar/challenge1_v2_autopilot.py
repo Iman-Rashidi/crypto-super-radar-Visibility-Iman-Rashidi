@@ -805,7 +805,7 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
             _save_api_error_streak(connection, 0, None)
             safe=_safe_record(result)
             safe.update(execution_profile="CHALLENGE_1_V2",orders_submitted=False,
-                mode="MANAGEMENT_ONLY" if manage_only else "DRY_RUN",
+                mode="MANAGEMENT_ONLY" if manage_only else ("DEMO_AUTOPILOT" if trading_active else "DRY_RUN"),
                 exit_manager_summary=exit_summary.get("results", []),
                 trader_personality_profile=requested_personality,
                 trader_personality_active=bool(alpha_profile_active),
@@ -881,7 +881,8 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
                 safe["entry_skipped_reason"]="ALPHA_LEARNING_MEMORY_UNAVAILABLE"
             elif trading_active and alpha_profile_active and not alpha_candidate:
                 safe["entry_skipped_reason"]="ALPHA_OPPORTUNITY_SCORE_OR_MARKET_PROOF_BELOW_THRESHOLD"
-            elif trading_active and not manage_only:
+            elif (trading_active and not manage_only
+                    and str(safe.get("signal") or "").upper() in {"LONG", "SHORT"} and not approved):
                 safe["entry_skipped_reason"]="GROQ_APPROVAL_NOT_PRESENT"
         except Exception as exc:
             # Only transient exchange/network failures count. NO_TRADE and data errors do not.
