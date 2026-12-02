@@ -489,7 +489,7 @@ class BloFinDemoOrderPlanTests(unittest.TestCase):
         self.assertEqual(policy.max_position_notional_usdt, 5000.0)
 
     def test_final_order_quality_gate_rejects_notional_above_cap(self):
-        policy = BloFinDemoRiskPolicy(max_position_notional_usdt=1)
+        policy = BloFinDemoRiskPolicy(max_position_notional_usdt=0.05)
         with self.assertRaises(BloFinDemoExecutionBlocked):
             build_demo_order_plan(
                 signal_record(), instrument_record(), inst_id="BTC-USDT",
