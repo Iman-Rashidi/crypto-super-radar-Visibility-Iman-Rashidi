@@ -125,7 +125,11 @@ class CopyTopHyperliquidMirror:
             c.execute("""CREATE TABLE IF NOT EXISTS hl_source_positions(
                 wallet TEXT NOT NULL, coin TEXT NOT NULL, source_size TEXT NOT NULL,
                 source_value_usd TEXT NOT NULL, dex TEXT NOT NULL DEFAULT '',
+                mirror_armed INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL, PRIMARY KEY(wallet,coin))""")
+            columns = {row[1] for row in c.execute("PRAGMA table_info(hl_source_positions)")}
+            if "mirror_armed" not in columns:
+                c.execute("ALTER TABLE hl_source_positions ADD COLUMN mirror_armed INTEGER NOT NULL DEFAULT 0")
             c.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_positions(
                 wallet TEXT NOT NULL, coin TEXT NOT NULL, instrument_name TEXT NOT NULL,
                 side TEXT NOT NULL, target_amount TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -294,26 +298,31 @@ class CopyTopHyperliquidMirror:
         stamp = _now()
         with self.db() as c:
             for coin, pos in source_positions.items():
-                c.execute("""INSERT INTO hl_source_positions(wallet,coin,source_size,source_value_usd,dex,updated_at)
-                    VALUES(?,?,?,?,?,?) ON CONFLICT(wallet,coin) DO UPDATE SET
+                c.execute("""INSERT INTO hl_source_positions(wallet,coin,source_size,source_value_usd,dex,mirror_armed,updated_at)
+                    VALUES(?,?,?,?,?,0,?) ON CONFLICT(wallet,coin) DO UPDATE SET
                     source_size=excluded.source_size,source_value_usd=excluded.source_value_usd,
                     dex=excluded.dex,updated_at=excluded.updated_at""",
                     (wallet, coin, str(pos["size"]), str(pos["value_usd"]), pos["dex"], stamp))
+            c.execute("""INSERT INTO hl_mirror_meta(key,value) VALUES(?, '1')
+                ON CONFLICT(key) DO UPDATE SET value='1'""", (f"baseline:{wallet}",))
 
     def _source_delta(self, wallet, coin, current):
         with self.db() as c:
-            row = c.execute("SELECT source_size FROM hl_source_positions WHERE wallet=? AND coin=?",
+            row = c.execute("SELECT source_size,mirror_armed FROM hl_source_positions WHERE wallet=? AND coin=?",
                             (wallet, coin)).fetchone()
         previous = _decimal(row["source_size"]) if row else Decimal("0")
         current_size = current["size"] if current else Decimal("0")
+        armed = bool(row["mirror_armed"]) if row else False
+        if current_size != previous:
+            armed = True
         with self.db() as c:
-            c.execute("""INSERT INTO hl_source_positions(wallet,coin,source_size,source_value_usd,dex,updated_at)
-                VALUES(?,?,?,?,?,?) ON CONFLICT(wallet,coin) DO UPDATE SET
+            c.execute("""INSERT INTO hl_source_positions(wallet,coin,source_size,source_value_usd,dex,mirror_armed,updated_at)
+                VALUES(?,?,?,?,?,?,?) ON CONFLICT(wallet,coin) DO UPDATE SET
                 source_size=excluded.source_size,source_value_usd=excluded.source_value_usd,
-                dex=excluded.dex,updated_at=excluded.updated_at""",
+                dex=excluded.dex,mirror_armed=excluded.mirror_armed,updated_at=excluded.updated_at""",
                 (wallet, coin, str(current_size), str(current["value_usd"] if current else 0),
-                 str(current["dex"] if current else ""), _now()))
-        return previous, current_size
+                 str(current["dex"] if current else ""), int(armed), _now()))
+        return previous, current_size, armed
 
     def _target_amount(self, coin, source_position):
         if not source_position:
@@ -477,36 +486,50 @@ class CopyTopHyperliquidMirror:
                     fill_result = self._record_fills(wallet, (data.get("live") or {}).get("fills") or [])
                     profiles.append((row, data, fill_result))
             if not profiles:
+                old_wallet = self._active_wallet()
+                old_state = self._leader_state(old_wallet) if old_wallet else None
+                if old_wallet and old_state and old_state.get("status") == "FIRED":
+                    close_results = self._close_wallet_positions(old_wallet)
+                    if all(x.get("status") == "CLOSED" for x in close_results):
+                        self._set_active_wallet("")
+                    return {"status": "FIRED_LEADER_CLOSE", "leaders_seen": len(leaders),
+                            "selected_wallet": "", "previous_wallet": old_wallet,
+                            "close_results": close_results, "orders_submitted": 0}
                 return {"status": "NO_ELIGIBLE_HYPERLIQUID_TRADER", "leaders_seen": len(leaders),
-                        "selected_wallet": self._active_wallet(), "orders_submitted": 0}
+                        "selected_wallet": old_wallet, "orders_submitted": 0}
             profiles.sort(key=lambda x: (
                 -float(_decimal((x[1].get("profile") or {}).get("metrics", {}).get("score"))),
                 -float(_decimal((x[1].get("profile") or {}).get("metrics", {}).get("profitFactor"))),
                 float(_decimal((x[1].get("profile") or {}).get("metrics", {}).get("maxDd30dPct"))),
             ))
-            current_wallet = self._active_wallet()
-            current_state = self._leader_state(current_wallet) if current_wallet else None
-            if current_state and current_state.get("status") == "FIRED":
-                current_wallet = ""
+            previous_wallet = self._active_wallet()
+            previous_state = self._leader_state(previous_wallet) if previous_wallet else None
+            current_wallet = previous_wallet if not (previous_state and previous_state.get("status") == "FIRED") else ""
             eligible_wallets = [str(x[0].get("address")).lower() for x in profiles
                                 if (self._leader_state(str(x[0].get("address")).lower()) or {}).get("status") != "FIRED"]
             selected = current_wallet if current_wallet in eligible_wallets else (eligible_wallets[0] if eligible_wallets else "")
             if not selected:
-                return {"status": "NO_ELIGIBLE_HYPERLIQUID_TRADER", "leaders_seen": len(leaders),
-                        "selected_wallet": "", "orders_submitted": 0}
-            if current_wallet and selected != current_wallet:
-                close_results = self._close_wallet_positions(current_wallet)
+                if previous_wallet:
+                    close_results = self._close_wallet_positions(previous_wallet)
+                    if all(x.get("status") == "CLOSED" for x in close_results):
+                        self._set_active_wallet("")
+                    return {"status": "FIRED_LEADER_CLOSE" if previous_state and previous_state.get("status") == "FIRED" else "NO_ELIGIBLE_HYPERLIQUID_TRADER",
+                            "leaders_seen": len(leaders), "selected_wallet": "",
+                            "previous_wallet": previous_wallet, "close_results": close_results,
+                            "orders_submitted": 0}
+            if previous_wallet and selected != previous_wallet:
+                close_results = self._close_wallet_positions(previous_wallet)
                 if any(x.get("status") not in {"CLOSED"} for x in close_results):
-                    return {"status": "LEADER_ROTATION_CLOSE_PENDING", "previous_wallet": current_wallet,
-                            "close_results": close_results, "selected_wallet": current_wallet}
+                    return {"status": "LEADER_ROTATION_CLOSE_PENDING", "previous_wallet": previous_wallet,
+                            "close_results": close_results, "selected_wallet": previous_wallet}
                 self._set_active_wallet("")
             selected_tuple = next(x for x in profiles if str(x[0].get("address")).lower() == selected)
             row, profile_data, fill_result = selected_tuple
             live = profile_data.get("live") or {}
             source_positions = self._profile_positions(profile_data)
             with self.db() as c:
-                initialized = c.execute("SELECT 1 FROM hl_source_positions WHERE wallet=? LIMIT 1",
-                                        (selected,)).fetchone()
+                initialized = c.execute("SELECT 1 FROM hl_mirror_meta WHERE key=? AND value='1'",
+                                        (f"baseline:{selected}",)).fetchone()
             if not initialized:
                 self._baseline_positions(selected, source_positions)
                 self._set_active_wallet(selected)
@@ -523,8 +546,8 @@ class CopyTopHyperliquidMirror:
             results = []
             for coin in sorted(coins):
                 current = source_positions.get(coin)
-                old_size, new_size = self._source_delta(selected, coin, current)
-                if old_size == new_size:
+                old_size, new_size, armed = self._source_delta(selected, coin, current)
+                if not armed:
                     continue
                 results.append(self._sync_deribit_position(selected, coin, current))
             return {
