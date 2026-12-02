@@ -336,7 +336,7 @@ def _regime(
     ema21_slope = float(e21.iloc[-1] - e21.iloc[-4])
     ema55_slope = float(e55.iloc[-1] - e55.iloc[-4])
     # Baseline direction requires completed 1H ADX >= 18 plus close vs EMA21.
-    # Explicit Easy Demo may use EMA direction below that floor; its lower score
+    # Explicit Easy Demo may use EMA direction below that floor only while both Demo flags are enabled; its lower score
     # floor, independent reviewer and all executor risk/protective-order gates remain.
     # EMA55 and swing structure are descriptive context, not standalone entry gates.
     long_ok = float(row["close"]) > float(e21.iloc[-1])
