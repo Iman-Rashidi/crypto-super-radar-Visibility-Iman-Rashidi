@@ -75,10 +75,10 @@ class FakeExecutor:
     def cancel_order(self, order_id):
         return {"order_id": order_id}
     def close_position(self, instrument):
+        amount = abs(self.positions.get(instrument, Decimal("0")))
         self.positions[instrument] = Decimal("0")
         self.counter += 1
         order_id = "close-" + str(self.counter)
-        amount = Decimal("1")
         self.order_states[order_id] = {"order_state": "filled", "filled_amount": float(amount)}
         return {"order": {"order_id": order_id}}
     def get_user_trades_by_order(self, order_id):
