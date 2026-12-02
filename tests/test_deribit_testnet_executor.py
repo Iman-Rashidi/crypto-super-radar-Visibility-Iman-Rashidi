@@ -193,6 +193,37 @@ class Tests(unittest.TestCase):
         self.assertEqual(result["method"], "private/sell")
         self.assertTrue(result["params"]["reduce_only"])
 
+    def test_account_leverage_snapshot_normalizes_inverse_and_linear_positions_to_usd(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"}, orders_enabled=True)
+        equity = {"BTC": "0.01", "ETH": "0", "USDC": "100", "USDT": "0"}
+        e.account_summary = lambda currency: {
+            "equity": equity[currency], "available_funds": equity[currency],
+            "initial_margin": "0"}
+        e._currency_usd_rate = lambda currency: {
+            "BTC": Decimal("50000"), "ETH": Decimal("3000"),
+            "USDC": Decimal("1"), "USDT": Decimal("1"),
+        }[currency]
+        e.get_positions = lambda currency, kind: (
+            [{"instrument_name": "BTC-PERPETUAL", "size": "100", "mark_price": "50000"}]
+            if currency == "BTC" and kind == "future" else
+            [{"instrument_name": "SOL_USDC-PERPETUAL", "size": "2", "mark_price": "10",
+              "settlement_currency": "USDC"}]
+            if currency == "USDC" and kind == "future" else [])
+        def rpc(method, params, authenticated=False):
+            if method == "public/get_instrument":
+                return {"instrument_type": "reversed" if params["instrument_name"] == "BTC-PERPETUAL" else "linear",
+                        "settlement_currency": "USDC"}
+            if method == "public/ticker":
+                return {"mark_price": "50000"}
+            raise AssertionError(method)
+        e._rpc = rpc
+        snapshot = e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
+        self.assertEqual(snapshot["equity_usd"], Decimal("600"))
+        self.assertEqual(snapshot["open_notional_usd"], Decimal("120"))
+        self.assertEqual(snapshot["proposed_order_notional_usd"], Decimal("10"))
+        self.assertEqual(snapshot["effective_leverage"], Decimal("130") / Decimal("600"))
+
     def test_order_submission_locked(self):
         e=DeribitTestnetExecutor(client_id="id",client_secret="secret")
         with self.assertRaisesRegex(RuntimeError,"ORDER_SUBMISSION_LOCKED"):
