@@ -484,18 +484,6 @@ def render_independent_radar_tab():
         copytop_sync_btn=gr.Button("اجرای چرخه PAPER_MIRROR اکنون",variant="primary")
         dashboard=gr.HTML(dashboard_html(),elem_id="ir-dashboard")
         copytop_sync_btn.click(sync_copytop_view,outputs=[status,dashboard])
-        fill_submit.click(record_verified_fill_view,
-            inputs=[fill_wallet,fill_tx,fill_log,fill_chain,fill_token,fill_side,fill_quantity,fill_price,fill_time,fill_fee],
-            outputs=[status,dashboard])
-        mirror_register_btn.click(
-            lambda wallet,label,capital: (MIRROR.register(wallet,label,capital) or "تریدر ثبت شد.",dashboard_html()),
-            inputs=[mirror_wallet,mirror_label,mirror_source_capital],outputs=[status,dashboard])
-        mirror_record_btn.click(
-            lambda wallet,trade,outcome,ret,notional,entry,stop,capital,multiplier,risk:
-                (str(MIRROR.record_close(wallet,trade,outcome,ret,notional,entry,stop,capital,multiplier,risk)),dashboard_html()),
-            inputs=[mirror_close_wallet,mirror_trade_id,mirror_outcome,mirror_return,mirror_source_notional,
-                    mirror_entry,mirror_stop,mirror_capital,mirror_multiplier,mirror_risk_cap],
-            outputs=[status,dashboard])
         search_btn.click(do_search,inputs=query,outputs=[status,dashboard])
         scan_btn.click(do_scan,outputs=[status,dashboard])
         alert_btn.click(do_alerts,outputs=[status,dashboard])
