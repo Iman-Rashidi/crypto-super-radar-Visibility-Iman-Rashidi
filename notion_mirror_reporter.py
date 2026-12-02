@@ -116,19 +116,23 @@ def flush_notion_mirror_outbox(engine, reporter=None, limit=25):
         return {"status": "NOT_CONFIGURED", "published": 0, "pending": engine.pending_notion_events_count()}
     published = 0
     errors = 0
-    for event in engine.pending_notion_events(limit=limit):
+    batch = engine.pending_notion_events(limit=limit)
+    already_present = 0
+    for event in batch:
         try:
             result = reporter.publish(event["payload"])
             engine.mark_notion_event_delivered(event["event_id"])
             if result == "PUBLISHED":
                 published += 1
+            else:
+                already_present += 1
         except Exception as exc:
             errors += 1
             engine.mark_notion_event_error(event["event_id"], type(exc).__name__)
     return {
         "status": "PARTIAL" if errors else "SUCCESS",
         "published": published,
-        "already_present_or_acknowledged": limit - errors - published if len(engine.pending_notion_events(limit=limit)) == 0 else 0,
+        "already_present": already_present,
         "errors": errors,
         "pending": engine.pending_notion_events_count(),
     }
