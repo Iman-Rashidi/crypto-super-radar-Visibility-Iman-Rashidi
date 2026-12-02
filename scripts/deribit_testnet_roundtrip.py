@@ -82,6 +82,9 @@ def main():
             raise RuntimeError("INVALID_MINIMUM_ORDER_AMOUNT")
 
         label = "csr-smoke-" + uuid.uuid4().hex[:16]
+        # From this point onward, the script owns any newly observed position and
+        # must attempt a reduce-only cleanup even if the RPC response is ambiguous.
+        opened = True
         result = executor.submit_order(
             instrument_name=INSTRUMENT,
             side="buy",
@@ -92,10 +95,12 @@ def main():
         entry_id = order.get("order_id")
         if not entry_id:
             raise RuntimeError("ENTRY_ORDER_ID_MISSING")
-        opened = True
         print(f"ENTRY_ORDER_ID={entry_id}")
 
         state = wait_order(executor, entry_id)
+        if str(state.get("order_state", "")).lower() == "open":
+            executor.cancel_order(entry_id)
+            state = executor.get_order_state(entry_id)
         filled = dec(state.get("filled_amount"))
         if filled <= 0:
             if str(state.get("order_state", "")).lower() == "open":
