@@ -197,6 +197,7 @@ class HyperliquidMirrorTests(unittest.TestCase):
                 (WALLET_A,),
             )}
         self.assertEqual(rows["BTC"]["source_size"], "0.2")
+        # SQLite baseline stores Decimal values using their canonical string form.
         self.assertEqual(rows["ETH"]["source_size"], "1.0")
         self.assertEqual(rows["BTC"]["mirror_armed"], 0)
         self.assertEqual(rows["ETH"]["mirror_armed"], 0)
