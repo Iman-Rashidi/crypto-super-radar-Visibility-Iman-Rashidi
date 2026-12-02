@@ -1,6 +1,6 @@
 import json
 import unittest
-from deribit_testnet_executor import DeribitTestnetExecutor, TESTNET_WS_URL
+from deribit_testnet_executor import DeribitTestnetExecutor, TESTNET_WS_URL, ORDERS_ENABLED
 
 class FakeWS:
     def __init__(self, response): self.response=response; self.sent=None
@@ -10,6 +10,13 @@ class FakeWS:
     def recv(self): return json.dumps(self.response)
 
 class Tests(unittest.TestCase):
+    def test_orders_are_explicitly_disabled(self):
+        executor = DeribitTestnetExecutor(client_id="id", client_secret="secret")
+        self.assertIs(ORDERS_ENABLED, False)
+        self.assertIs(executor.orders_enabled, False)
+        with self.assertRaisesRegex(RuntimeError, "ORDER_SUBMISSION_LOCKED"):
+            executor.submit_order({"instrument_name": "BTC-PERPETUAL"})
+
     def test_auth_uses_testnet_and_never_logs_secret(self):
         captured={}
         def connect(url, **kwargs):
