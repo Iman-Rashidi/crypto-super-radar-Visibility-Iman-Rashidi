@@ -341,5 +341,32 @@ class HyperliquidMirrorTests(unittest.TestCase):
         self.assertFalse(mirror.summary()["independent_sl_tp"])
 
 
+
+    def test_last_fill_within_24_hours_is_eligible(self):
+        p = profile(WALLET_A, now=self.now - timedelta(hours=23))
+        result = self.make_mirror({WALLET_A: p}).cycle()
+        self.assertEqual(result["status"], "BASELINE_RECORDED_NO_CHASE")
+        self.assertEqual(result["selected_wallet"], WALLET_A)
+
+    def test_last_fill_older_than_24_hours_is_rejected_with_reason(self):
+        p = profile(WALLET_A, now=self.now - timedelta(hours=25))
+        result = self.make_mirror({WALLET_A: p}).cycle()
+        self.assertEqual(result["status"], "NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT")
+        self.assertEqual(result["leader_decisions"][0]["decision"], "REJECTED_LAST_FILL_OUTSIDE_24H")
+
+    def test_altcoin_positions_are_ignored_not_disqualifying(self):
+        p = profile(WALLET_A, [
+            self.source_position(coin="HYPE", size="2", value="200", mark="100", leverage=50),
+            self.source_position(coin="SUI", size="10", value="100", mark="10", leverage=40),
+            self.source_position(coin="BTC", size="0.01", value="600", mark="60000", leverage=2),
+        ])
+        mirror = self.make_mirror({WALLET_A: p})
+        result = mirror.cycle()
+        self.assertEqual(result["selected_wallet"], WALLET_A)
+        self.assertEqual(result["source_positions"], 1)
+        self.assertEqual(result["leader_decisions"][0]["decision"], "ELIGIBLE")
+        self.assertIn("دلایل انتخاب / رد", mirror.dashboard_html())
+
+
 if __name__ == "__main__":
     unittest.main()
