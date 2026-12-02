@@ -1,0 +1,243 @@
+import tempfile
+import unittest
+from datetime import datetime, timezone, timedelta
+from decimal import Decimal
+
+from copytop_hyperliquid_mirror import CopyTopHyperliquidMirror
+
+
+WALLET_A = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+WALLET_B = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+
+class FakeResponse:
+    def __init__(self, body):
+        self.body = body
+    def raise_for_status(self):
+        return None
+    def json(self):
+        return self.body
+
+
+class FakeSession:
+    def __init__(self, profiles):
+        self.profiles = profiles
+        self.calls = []
+    def get(self, url, params=None, timeout=None, headers=None):
+        self.calls.append(url)
+        if url.endswith("/hyperliquid/traders"):
+            return FakeResponse({"traders": [
+                {"address": wallet, "pnl": 100000, "score": 90}
+                for wallet in self.profiles
+            ]})
+        wallet = url.rsplit("/", 1)[-1]
+        return FakeResponse(self.profiles[wallet])
+
+
+class FakeExecutor:
+    orders_enabled = True
+    instrument_map = {
+        "BTC": "BTC-PERPETUAL",
+        "ETH": "ETH-PERPETUAL",
+        "SOL": "SOL_USDC-PERPETUAL",
+        "XRP": "XRP_USDC-PERPETUAL",
+    }
+    def __init__(self):
+        self.positions = {}
+        self.orders = []
+        self.order_states = {}
+        self.counter = 0
+    def amount_for_usd(self, coin, amount):
+        return Decimal(str(amount))
+    def get_position(self, instrument):
+        return {"size": float(self.positions.get(instrument, Decimal("0")))}
+    def submit_order(self, *, instrument_name, side, amount, label, reduce_only=False):
+        amount = Decimal(str(amount))
+        old = self.positions.get(instrument_name, Decimal("0"))
+        sign = Decimal("1") if side == "buy" else Decimal("-1")
+        if reduce_only:
+            new = old + sign * amount
+            if old == 0 or (old > 0 and new < 0) or (old < 0 and new > 0):
+                raise AssertionError("reduce-only order reversed the position")
+        else:
+            new = old + sign * amount
+        self.positions[instrument_name] = new
+        self.counter += 1
+        order_id = "order-" + str(self.counter)
+        self.orders.append({
+            "instrument": instrument_name, "side": side, "amount": amount,
+            "reduce_only": reduce_only, "label": label,
+        })
+        self.order_states[order_id] = {"order_state": "filled", "filled_amount": float(amount)}
+        return {"order": {"order_id": order_id}}
+    def get_order_state(self, order_id):
+        return self.order_states[order_id]
+    def cancel_order(self, order_id):
+        return {"order_id": order_id}
+    def close_position(self, instrument):
+        self.positions[instrument] = Decimal("0")
+        self.counter += 1
+        order_id = "close-" + str(self.counter)
+        amount = Decimal("1")
+        self.order_states[order_id] = {"order_state": "filled", "filled_amount": float(amount)}
+        return {"order": {"order_id": order_id}}
+    def get_user_trades_by_order(self, order_id):
+        return []
+
+
+def profile(wallet, positions=None, fills=None, now=None):
+    now = now or datetime.now(timezone.utc)
+    return {
+        "address": wallet,
+        "profile": {
+            "displayName": "leader-" + wallet[-4:],
+            "isActive": True,
+            "metrics": {
+                "score": 85,
+                "profitFactor": 2.0,
+                "maxDd30dPct": 8.0,
+                "leverageUsual": 1.5,
+                "lastFillAt": now.isoformat(),
+            },
+        },
+        "live": {
+            "degraded": False,
+            "positions": positions or [],
+            "fills": fills or [],
+        },
+    }
+
+
+class HyperliquidMirrorTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = self.tmp.name + "/mirror.sqlite3"
+        self.now = datetime.now(timezone.utc)
+        self.executor = FakeExecutor()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def make_mirror(self, profiles, execute=False):
+        return CopyTopHyperliquidMirror(
+            self.db_path, session=FakeSession(profiles), executor=self.executor,
+            execute_enabled=execute, now_fn=lambda: self.now,
+            sleeper=lambda _: None,
+        )
+
+    @staticmethod
+    def source_position(coin="BTC", size="0.01", value="1000", mark="60000", leverage=2, dex=""):
+        return {
+            "coin": coin, "dex": dex, "size": float(size),
+            "positionValue": float(value), "markPx": float(mark),
+            "entryPx": float(mark), "leverage": leverage,
+        }
+
+    def test_reads_hyperliquid_leaderboard_and_profile(self):
+        mirror = self.make_mirror({WALLET_A: profile(WALLET_A)})
+        result = mirror.cycle()
+        self.assertEqual(result["status"], "BASELINE_RECORDED_NO_CHASE")
+        self.assertEqual(result["selected_wallet"], WALLET_A)
+        self.assertEqual(result["orders_submitted"], 0)
+
+    def test_first_snapshot_is_baseline_only_no_chase(self):
+        p = profile(WALLET_A, [self.source_position()])
+        mirror = self.make_mirror({WALLET_A: p}, execute=True)
+        result = mirror.cycle()
+        self.assertEqual(result["status"], "BASELINE_RECORDED_NO_CHASE")
+        self.assertEqual(self.executor.orders, [])
+
+    def test_new_source_position_opens_scaled_deribit_position(self):
+        p = profile(WALLET_A)
+        session = FakeSession({WALLET_A: p})
+        mirror = CopyTopHyperliquidMirror(
+            self.db_path, session=session, executor=self.executor,
+            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None,
+        )
+        mirror.cycle()  # empty baseline
+        p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
+        result = mirror.cycle()
+        self.assertEqual(result["status"], "MIRROR_CYCLE_COMPLETE")
+        self.assertEqual(result["orders_submitted"], 1)
+        self.assertEqual(self.executor.positions["BTC-PERPETUAL"], Decimal("25"))
+        self.assertEqual(self.executor.orders[0]["side"], "buy")
+        self.assertFalse(self.executor.orders[0]["reduce_only"])
+
+    def test_partial_source_reduction_uses_reduce_only_delta(self):
+        p = profile(WALLET_A)
+        session = FakeSession({WALLET_A: p})
+        mirror = CopyTopHyperliquidMirror(
+            self.db_path, session=session, executor=self.executor,
+            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None,
+        )
+        mirror.cycle()
+        p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
+        mirror.cycle()
+        p["live"]["positions"] = [self.source_position(size="0.05", value="50", mark="1000")]
+        result = mirror.cycle()
+        self.assertEqual(result["status"], "MIRROR_CYCLE_COMPLETE")
+        self.assertEqual(self.executor.positions["BTC-PERPETUAL"], Decimal("12.5"))
+        self.assertTrue(self.executor.orders[-1]["reduce_only"])
+        self.assertEqual(self.executor.orders[-1]["side"], "sell")
+
+    def test_source_close_closes_deribit_position(self):
+        p = profile(WALLET_A)
+        session = FakeSession({WALLET_A: p})
+        mirror = CopyTopHyperliquidMirror(
+            self.db_path, session=session, executor=self.executor,
+            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None,
+        )
+        mirror.cycle()
+        p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
+        mirror.cycle()
+        p["live"]["positions"] = []
+        result = mirror.cycle()
+        self.assertEqual(result["status"], "MIRROR_CYCLE_COMPLETE")
+        self.assertEqual(self.executor.positions["BTC-PERPETUAL"], Decimal("0"))
+        self.assertEqual(result["position_changes"][0]["status"], "SYNCED")
+
+    def test_fire_at_two_consecutive_losses_and_rotate_to_next_leader(self):
+        stamp = int(self.now.timestamp() * 1000)
+        losing_fills = [
+            {"time": stamp - 1000, "coin": "BTC", "side": "A", "dir": "Close Long",
+             "px": "100", "size": "1", "closedPnl": "-2"},
+            {"time": stamp, "coin": "ETH", "side": "B", "dir": "Close Short",
+             "px": "200", "size": "1", "closedPnl": "-1"},
+        ]
+        profiles = {
+            WALLET_A: profile(WALLET_A, fills=losing_fills, now=self.now),
+            WALLET_B: profile(WALLET_B, now=self.now),
+        }
+        mirror = self.make_mirror(profiles)
+        result = mirror.cycle()
+        self.assertEqual(result["selected_wallet"], WALLET_B)
+        self.assertEqual(mirror._leader_state(WALLET_A)["status"], "FIRED")
+        self.assertEqual(mirror._leader_state(WALLET_A)["loss_streak"], 2)
+
+    def test_high_leverage_leader_is_rejected(self):
+        p = profile(WALLET_A, [self.source_position(leverage=20)])
+        mirror = self.make_mirror({WALLET_A: p})
+        result = mirror.cycle()
+        self.assertEqual(result["status"], "NO_ELIGIBLE_HYPERLIQUID_TRADER")
+
+    def test_hip3_positions_are_not_mapped_to_deribit(self):
+        p = profile(WALLET_A, [self.source_position(coin="xyz:XYZ100", dex="xyz")])
+        mirror = self.make_mirror({WALLET_A: p})
+        result = mirror.cycle()
+        self.assertEqual(result["source_positions"], 0)
+
+    def test_execution_requires_explicit_order_gate(self):
+        with self.assertRaisesRegex(RuntimeError, "DERIBIT_TESTNET_ORDER_GATE_CLOSED"):
+            CopyTopHyperliquidMirror(
+                self.db_path, session=FakeSession({WALLET_A: profile(WALLET_A)}),
+                executor=type("LockedExecutor", (), {"orders_enabled": False})(),
+                execute_enabled=True,
+            )
+
+    def test_no_independent_stop_or_take_profit_is_configured(self):
+        mirror = self.make_mirror({WALLET_A: profile(WALLET_A)})
+        self.assertFalse(mirror.summary()["independent_sl_tp"])
+
+
+if __name__ == "__main__":
+    unittest.main()
