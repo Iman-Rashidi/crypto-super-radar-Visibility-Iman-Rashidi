@@ -29,7 +29,11 @@ class FakeSession:
         self.calls.append(url)
         if url.endswith("/hyperliquid/traders"):
             return FakeResponse({"traders": [
-                {"address": wallet, "pnl": 100000, "score": 90, "maxDd30dPct": 8}
+                {
+                    "address": wallet, "pnl": 100000,
+                    "score": self.profiles[wallet].get("profile", {}).get("metrics", {}).get("score", 90),
+                    "maxDd30dPct": self.profiles[wallet].get("profile", {}).get("metrics", {}).get("maxDd30dPct", 8),
+                }
                 for wallet in self.profiles
             ]})
         wallet = url.rsplit("/", 1)[-1]
@@ -49,11 +53,18 @@ class FakeSession:
                 }, "type": "oneWay"})
             return FakeResponse({"assetPositions": positions})
         if json["type"] == "userFills":
-            fills = source.get("fills") or [{
-                "time": int(datetime.now(timezone.utc).timestamp() * 1000),
-                "coin": "BTC", "dir": "Close Long", "closedPnl": "2",
-                "px": "60000", "sz": "0.01", "side": "A",
-            }]
+            if source.get("fills"):
+                fills = source["fills"]
+            else:
+                metrics = self.profiles[wallet].get("profile", {}).get("metrics", {})
+                last_fill = metrics.get("lastFillAt")
+                fill_dt = (datetime.fromisoformat(str(last_fill).replace("Z", "+00:00"))
+                           if last_fill else datetime.now(timezone.utc))
+                fills = [{
+                    "time": int(fill_dt.timestamp() * 1000),
+                    "coin": "BTC", "dir": "Close Long", "closedPnl": "2",
+                    "px": "60000", "sz": "0.01", "side": "A",
+                }]
             return FakeResponse(fills)
         raise AssertionError("Unexpected Hyperliquid info request type")
 
