@@ -331,7 +331,7 @@ def _regime(
     if any(pd.isna(x) or not math.isfinite(float(x)) for x in vals):
         return {"status": "UNKNOWN", "direction": "NONE", "reason": "1H indicator warm-up incomplete"}
     strength = float(adx14.iloc[-1])
-    # ADX >= 18 confirms trend strength; only then does the completed 1H EMA21 close set direction.
+    # ADX >= 18 is the baseline floor; explicit Easy Demo may use EMA direction below it, with score and execution gates intact.
     # HH/HL or LL/LH remains measurable confluence, never a standalone hard gate.
     ema21_slope = float(e21.iloc[-1] - e21.iloc[-4])
     ema55_slope = float(e55.iloc[-1] - e55.iloc[-4])
@@ -340,7 +340,7 @@ def _regime(
     # not entry gates; 15m is reserved for entry price and protective-stop sizing.
     long_ok = float(row["close"]) > float(e21.iloc[-1])
     short_ok = float(row["close"]) < float(e21.iloc[-1])
-    adx_trend_ok = adx_meets_entry_threshold(strength)
+    adx_trend_ok = adx_meets_entry_threshold(strength) or _easy_demo_entry_enabled()
     direction = (
         "LONG" if adx_trend_ok and long_ok
         else "SHORT" if adx_trend_ok and short_ok
@@ -378,7 +378,11 @@ def _regime(
         "candle_open_utc": h1.index[-1].isoformat(),
         "candle_open_utc_4h": h4.index[-1].isoformat() if not h4.empty else None,
         "reason": (
-            "ADX below 18; directional trend is not confirmed"
+            (
+                "Easy Demo directional EMA context below ADX 18; weighted score and execution gates remain mandatory"
+                if _easy_demo_entry_enabled() else
+                "ADX below 18; directional trend is not confirmed"
+            )
             if not adx_trend_ok else
             "ADX(14)>=18 and completed 1H close above/below EMA21; EMA55 and swing structure are informational"
         ),
