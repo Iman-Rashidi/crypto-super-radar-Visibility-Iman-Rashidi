@@ -9,6 +9,8 @@ on:
       - independent-radar/stage2-evidence-journal-2026-12-01
     paths:
       - app.py
+      - copytop_hyperliquid_mirror.py
+      - deribit_testnet_executor.py
       - hf-requirements.txt
       - README.md
       - crypto_super_radar/**
@@ -171,7 +173,7 @@ jobs:
               folder_path=".",
               repo_id=repo_id,
               repo_type="space",
-              allow_patterns=["README.md", "app.py", "paper_mirror_engine.py", "notion_mirror_reporter.py", "copytop_hyperliquid_mirror.py", "crypto_super_radar/**", "independent_radar/**"],
+              allow_patterns=["README.md", "app.py", "paper_mirror_engine.py", "notion_mirror_reporter.py", "copytop_hyperliquid_mirror.py", "deribit_testnet_executor.py", "crypto_super_radar/**", "independent_radar/**"],
               ignore_patterns=["**/__pycache__/**", "**/*.pyc"],
               commit_message="Deploy free read-only Gradio dashboard " + os.environ.get("GITHUB_SHA", "unknown"),
           )
