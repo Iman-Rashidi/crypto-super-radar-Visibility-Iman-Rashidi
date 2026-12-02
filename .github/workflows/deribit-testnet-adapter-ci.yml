@@ -2,7 +2,7 @@ name: Independent Radar — Deribit Testnet Adapter CI
 on:
   push:
     branches:
-      - independent-radar/deribit-testnet-adapter-2026-12-02
+      - independent-radar/stage2-evidence-journal-2026-12-01
     paths:
       - "deribit_testnet_executor.py"
       - "tests/test_deribit_testnet_executor.py"
