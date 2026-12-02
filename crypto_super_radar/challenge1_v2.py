@@ -331,7 +331,7 @@ def _regime(
     if any(pd.isna(x) or not math.isfinite(float(x)) for x in vals):
         return {"status": "UNKNOWN", "direction": "NONE", "reason": "1H indicator warm-up incomplete"}
     strength = float(adx14.iloc[-1])
-    # ADX confirms trend strength; close location versus both fast EMAs sets direction.
+    # ADX >= 18 confirms trend strength; only then does the completed 1H EMA21 close set direction.
     # HH/HL or LL/LH remains measurable confluence, never a standalone hard gate.
     ema21_slope = float(e21.iloc[-1] - e21.iloc[-4])
     ema55_slope = float(e55.iloc[-1] - e55.iloc[-4])
