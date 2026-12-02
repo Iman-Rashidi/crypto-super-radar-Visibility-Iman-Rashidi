@@ -192,7 +192,6 @@ class DeribitTestnetExecutor:
             for option_position in self.get_positions(currency, "option"):
                 if isinstance(option_position, dict) and abs(self._decimal(option_position.get("size"), "option_position_size")) > 0:
                     raise RuntimeError("DERIBIT_UNSUPPORTED_OPTION_EXPOSURE")
-            rate = self._currency_usd_rate(currency)
             for position in self.get_positions(currency, "future"):
                 if not isinstance(position, dict):
                     raise RuntimeError("DERIBIT_POSITION_DATA_INVALID")
@@ -229,7 +228,10 @@ class DeribitTestnetExecutor:
         if contract_type == "reversed":
             order_notional_usd = order_amount
         elif contract_type == "linear":
-            order_notional_usd = order_amount * order_mark
+            settlement = str(spec.get("settlement_currency") or "").upper()
+            if not settlement:
+                raise RuntimeError("DERIBIT_ORDER_SETTLEMENT_CURRENCY_MISSING")
+            order_notional_usd = order_amount * order_mark * self._currency_usd_rate(settlement)
         else:
             raise RuntimeError("DERIBIT_ORDER_CONTRACT_TYPE_UNSUPPORTED")
         effective = (open_notional_usd + order_notional_usd) / margin_balance_usd
