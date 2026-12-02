@@ -5846,7 +5846,7 @@ def _run_blofin_demo_v2_readonly_job(
         if int(budget.get("unresolved_orders") or 0) > 0:
             raise BloFinDemoExecutionBlocked("Unresolved Demo orders block a new V2 dry-run.")
         client = BloFinDemoReadOnly(timeout=10.0)
-        record = analyze_challenge1_v2_market(client, instrument_id)
+        record = analyze_challenge1_v2_market(client, instrument_id, defer_groq_review=True)
         record["execution_profile"] = "CHALLENGE_1_V2"
         record["orders_submitted"] = False
         if record.get("signal") not in {"LONG", "SHORT"}:
