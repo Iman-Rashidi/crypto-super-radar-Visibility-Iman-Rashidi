@@ -1,6 +1,7 @@
 name: Challenge 1 V2 Demo autopilot worker
 # Post-deploy Staging validation after Render bundle d17b44a (Groq model update).
 # One-time message-gated push authorization for the explicitly requested Demo verification cycle.
+# Regression prerequisite: focused reviewer suite passed before this one-shot run.
 
 on:
   push:
