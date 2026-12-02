@@ -8,6 +8,8 @@ on:
       - "independent_radar/copytop_fifo.py"
       - "independent_radar/app.py"
       - "paper_mirror_engine.py"
+      - "notion_mirror_reporter.py"
+      - "tests/test_notion_mirror_reporter.py"
       - "tests/test_smart_wallet_mirror.py"
       - "tests/test_copytop_fifo.py"
       - "tests/test_paper_mirror_engine.py"
@@ -42,3 +44,4 @@ jobs:
           python -m unittest discover -s tests -p "test_smart_wallet_mirror.py" -v
           python -m unittest discover -s tests -p "test_copytop_fifo.py" -v
           python -m unittest discover -s tests -p "test_paper_mirror_engine.py" -v
+          python -m unittest discover -s tests -p "test_notion_mirror_reporter.py" -v
