@@ -70,6 +70,35 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"unsupported order book depth"):
             e.order_book("BTC-PERPETUAL",depth=7)
 
+    def test_explicit_testnet_order_gate_submits_only_market_order(self):
+        class QueueWS:
+            def __init__(self):
+                self.responses = [
+                    {"jsonrpc":"2.0","id":1,"result":{"access_token":"token","expires_in":900}},
+                    {"jsonrpc":"2.0","id":2,"result":{"order":{"order_id":"test-order-1"}}},
+                ]
+                self.sent = []
+            def send(self, value): self.sent.append(json.loads(value))
+            def recv(self): return json.dumps(self.responses.pop(0))
+            def close(self): pass
+
+        ws = QueueWS()
+        e = DeribitTestnetExecutor(
+            ws_connect=lambda url, **kwargs: ws,
+            client_id="id", client_secret="secret",
+            instrument_map={"smoke-test":"BTC-PERPETUAL"},
+            orders_enabled=True,
+        )
+        result = e.submit_order(
+            instrument_name="BTC-PERPETUAL", side="buy",
+            amount="10", label="csr-test-123",
+        )
+        self.assertEqual(result["order"]["order_id"], "test-order-1")
+        self.assertEqual(ws.sent[1]["method"], "private/buy")
+        self.assertEqual(ws.sent[1]["params"]["type"], "market")
+        self.assertEqual(ws.sent[1]["params"]["amount"], 10.0)
+        self.assertEqual(ws.sent[1]["params"]["instrument_name"], "BTC-PERPETUAL")
+
     def test_order_submission_locked(self):
         e=DeribitTestnetExecutor(client_id="id",client_secret="secret")
         with self.assertRaisesRegex(RuntimeError,"ORDER_SUBMISSION_LOCKED"):
