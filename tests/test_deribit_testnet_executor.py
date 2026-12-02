@@ -1,5 +1,6 @@
 import json
 import unittest
+from decimal import Decimal
 from deribit_testnet_executor import DeribitTestnetExecutor, TESTNET_WS_URL, ORDERS_ENABLED
 
 class FakeWS:
@@ -98,6 +99,28 @@ class Tests(unittest.TestCase):
         self.assertEqual(ws.sent[1]["params"]["type"], "market")
         self.assertEqual(ws.sent[1]["params"]["amount"], 10.0)
         self.assertEqual(ws.sent[1]["params"]["instrument_name"], "BTC-PERPETUAL")
+
+
+    def test_symbol_mapping_and_usd_contract_sizing(self):
+        e = DeribitTestnetExecutor(
+            client_id="id", client_secret="secret",
+            instrument_map={
+                "BTC":"BTC-PERPETUAL", "ETH":"ETH-PERPETUAL",
+                "SOL":"SOL_USDC-PERPETUAL", "XRP":"XRP_USDC-PERPETUAL",
+            },
+        )
+        specs = {
+            "BTC-PERPETUAL":{"instrument_type":"reversed","contract_size":10,"min_trade_amount":10,"state":"open","is_active":True},
+            "ETH-PERPETUAL":{"instrument_type":"reversed","contract_size":1,"min_trade_amount":1,"state":"open","is_active":True},
+            "SOL_USDC-PERPETUAL":{"instrument_type":"linear","contract_size":0.001,"min_trade_amount":0.001,"state":"open","is_active":True},
+            "XRP_USDC-PERPETUAL":{"instrument_type":"linear","contract_size":1,"min_trade_amount":1,"state":"open","is_active":True},
+        }
+        e.instrument_details = lambda instrument: specs[instrument]
+        e.ticker = lambda instrument: {"mark_price":100}
+        self.assertEqual(e.amount_for_usd("BTC",50),Decimal("50"))
+        self.assertEqual(e.amount_for_usd("ETH",50),Decimal("50"))
+        self.assertEqual(e.amount_for_usd("SOL",50),Decimal("0.5"))
+        self.assertEqual(e.amount_for_usd("XRP",50),Decimal("0"))
 
     def test_order_submission_locked(self):
         e=DeribitTestnetExecutor(client_id="id",client_secret="secret")
