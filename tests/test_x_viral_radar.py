@@ -1,5 +1,5 @@
 import unittest
-from independent_radar.x_viral_radar import detect_vip, extract_cashtags, liquidity_status, score_vip_post
+from independent_radar.x_viral_radar import detect_vip, extract_cashtags, liquidity_status, score_vip_post, select_unambiguous_token_match
 
 class TestXVIPDetection(unittest.TestCase):
     def test_detects_elon_musk_from_direct_account_url(self):
@@ -16,6 +16,12 @@ class TestViralTokenMatching(unittest.TestCase):
         self.assertEqual(liquidity_status(1000, 500), "LIQUIDITY_TRAP_RISK")
     def test_liquid_pair_is_only_corroborated(self):
         self.assertEqual(liquidity_status(50000, 20000), "DEX_LIQUIDITY_CORROBORATED")
+    def test_symbol_match_requires_one_contract(self):
+        token = {"chain":"ethereum","contract":"0xabc","liquidity_usd":50000}
+        self.assertEqual(select_unambiguous_token_match([token]), token)
+    def test_ambiguous_symbol_is_not_mapped_to_largest_contract(self):
+        tokens = [{"chain":"ethereum","contract":"0xabc","liquidity_usd":50000},{"chain":"base","contract":"0xdef","liquidity_usd":90000}]
+        self.assertIsNone(select_unambiguous_token_match(tokens))
     def test_unverified_post_cannot_reach_high_priority(self):
         self.assertLess(score_vip_post(is_vip=True, crypto_relevant=True, age_minutes=5, has_cashtag=True, dex_liquidity_usd=0), 70)
 

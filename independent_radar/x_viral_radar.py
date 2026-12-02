@@ -51,6 +51,11 @@ def liquidity_status(liquidity_usd,volume_24h_usd):
     if liquidity_usd<MIN_LIQUIDITY_USD or volume_24h_usd<MIN_VOLUME_24H_USD:return "LIQUIDITY_TRAP_RISK"
     return "DEX_LIQUIDITY_CORROBORATED"
 
+def select_unambiguous_token_match(tokens):
+    """Return a contract only when the symbol maps to exactly one chain/address pair."""
+    unique = {(str(t.get("chain") or "").lower(), str(t.get("contract") or "").lower()): t for t in (tokens or []) if t.get("chain") and t.get("contract")}
+    return next(iter(unique.values())) if len(unique) == 1 else None
+
 class XViralRadar:
     def __init__(self,session=None,max_items=80):
         self.session=session or requests.Session()
@@ -120,9 +125,9 @@ class XViralRadar:
         for row in rows:
             dt=row.pop("published_dt",None);age=max(0,(now-dt).total_seconds()/60) if dt else None
             symbols=extract_cashtags(row["text"]);matches=[t for sym in symbols for t in lookup.get(sym,[])]
-            best=max(matches,key=lambda t:t.get("liquidity_usd",0),default=None)
+            best=select_unambiguous_token_match(matches)
             score=score_vip_post(is_vip=row["kind"]=="VIP_X_POST",crypto_relevant=bool(CRYPTO_TERMS.search(row["text"])),age_minutes=age,has_cashtag=bool(symbols),dex_liquidity_usd=float(best.get("liquidity_usd") or 0) if best else 0)
-            row.update({"id":self._id(row),"symbols":symbols,"related_tokens":[best] if best else [],"score":score,"priority":"CRITICAL" if score>=85 else "HIGH" if score>=70 else "WATCH","analysis_fa":f"منبع منتسب به {row['author']} درباره موضوع رمزارزی منتشر شده است. نمادها: {', '.join(symbols) or 'نامشخص'}. "+("تطبیق قرارداد در DexScreener انجام شد." if best else "قرارداد و نقدینگی تأیید نشده؛ سیگنال خرید نیست.")})
+            row.update({"id":self._id(row),"symbols":symbols,"related_tokens":sorted(matches,key=lambda t:t.get("liquidity_usd",0),reverse=True)[:3],"token_match_status":"UNAMBIGUOUS" if best else ("AMBIGUOUS_SYMBOL" if matches else "UNMATCHED"),"score":score,"priority":"CRITICAL" if score>=85 else "HIGH" if score>=70 else "WATCH","analysis_fa":f"منبع منتسب به {row['author']} درباره موضوع رمزارزی منتشر شده است. نمادها: {', '.join(symbols) or 'نامشخص'}. "+("تطبیق یکتای قرارداد در DexScreener انجام شد." if best else ("نماد به چند قرارداد/شبکه می‌خورد؛ تطبیق مبهم است و هشدار HIGH مسدود شد." if matches else "قرارداد و نقدینگی تأیید نشده؛ سیگنال خرید نیست."))})
             if row["id"] not in self._seen:self._seen.add(row["id"]);fresh.append(row)
         for t in tokens:
             liq,vol=float(t["liquidity_usd"]),float(t["volume_24h_usd"])
