@@ -11,9 +11,11 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 TESTNET_WS_URL = "wss://test.deribit.com/ws/api/v2"
+ORDERS_ENABLED = False
 
 
 class DeribitTestnetExecutor:
+    orders_enabled = ORDERS_ENABLED
     def __init__(self, *, ws_connect=None, client_id=None, client_secret=None,
                  instrument_map=None, max_order_usd="50", copy_multiplier="0.25"):
         self.ws_connect = ws_connect
