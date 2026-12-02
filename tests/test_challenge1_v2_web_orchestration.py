@@ -465,7 +465,7 @@ class Challenge1V2WebOrchestrationTests(unittest.TestCase):
                 }),
                 patch.object(v2_orchestration, "analyze_signal", return_value=self.record) as engine,
                 patch.object(ai_supervisor._ai, "run_free_ai_second_opinion", return_value=review_one) as reviewer_one,
-                patch.object(web_app, "run_independent_ai_supervisor", return_value=review_two) as reviewer_two,
+                patch.object(web_app, "run_independent_ai_supervisor", return_value=review_two) as reviewer_two  # web_app passes this imported callback into the V2 reviewer,
                 patch.object(web_app, "analyze_blofin_challenge1", side_effect=AssertionError("5m legacy fallback forbidden")),
             ):
                 web_app._run_blofin_demo_execution_job(
