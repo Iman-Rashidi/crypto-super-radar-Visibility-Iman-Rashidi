@@ -8,6 +8,7 @@ from independent_radar.market_intelligence import MarketIntelligence
 from independent_radar.signal_validation import SignalValidator
 from independent_radar.smart_wallet_mirror import SmartWalletMirror
 from independent_radar.copytop_fifo import CopyTopFIFO
+from paper_mirror_engine import PaperMirrorEngine
 from independent_radar.telegram_digest import send_cycle_digest
 
 ENGINE=RadarEngine()
@@ -15,6 +16,7 @@ INTELLIGENCE=MarketIntelligence(session=ENGINE.session)
 SIGNAL_VALIDATOR=SignalValidator(ENGINE.db_path)
 MIRROR=SmartWalletMirror()
 COPYTOP_FIFO=CopyTopFIFO(MIRROR.path)
+PAPER_MIRROR=PaperMirrorEngine(MIRROR.path,copytop=COPYTOP_FIFO)
 _SCANNER_STARTED=False
 _SCANNER_LOCK=threading.Lock()
 _LAST_SCAN_STATUS="هنوز اسکن خودکار ثبت نشده است."
@@ -103,12 +105,14 @@ def _background_scan_loop():
                 capture_validation_snapshots(discovery.get("items",[]))
                 news=ENGINE.news.scan_and_notify(send_alerts=False)
                 digest=_deliver_cycle_digest(discovery,news)
-                _LAST_SCAN_STATUS=("چرخه اسکن · کشف: {} · خبر: {} · تحلیل: {} · تلگرام: {}"
-                    .format(discovery.get("found",0),news.get("found",0),len(news.get("analyzed",[])),digest.get("status","UNKNOWN")))
+                paper=PAPER_MIRROR.cycle()
+                _LAST_SCAN_STATUS=("چرخه ۵ دقیقه‌ای · کشف: {} · خبر: {} · PAPER events: {} · قیمت‌های رصدشده: {} · خروج‌ها: {} · تلگرام: {}"
+                    .format(discovery.get("found",0),news.get("found",0),paper.get("events_processed",0),
+                            paper.get("price_monitor",{}).get("checked",0),paper.get("price_monitor",{}).get("closed",0),digest.get("status","UNKNOWN")))
         except Exception as exc:
             _LAST_SCAN_STATUS="شکست اسکن خودکار: "+type(exc).__name__
             _LOGGER.exception("Independent Radar background scan failed")
-        time.sleep(600)
+        time.sleep(300)
 
 def start_background_scanner():
     global _SCANNER_STARTED
@@ -309,7 +313,7 @@ def dashboard_html(engine=ENGINE):
  <div class="table-wrap"><table><thead><tr><th>رویداد و منبع</th><th>اولویت</th><th>جهت و امتیازها</th><th>دارایی‌های مرتبط</th><th>تحلیلگر</th><th>لینک</th></tr></thead><tbody>{news_rows_html}</tbody></table></div>
  <div class="section-title">واچ‌لیست شخصی</div><div class="table-wrap"><table><thead><tr><th>نام</th><th>نماد / قرارداد</th><th>شبکه</th><th>قیمت USD</th><th>وضعیت</th></tr></thead><tbody>{watch_html}</tbody></table></div>
  {SIGNAL_VALIDATOR.dashboard_html()}
- {MIRROR.dashboard_html()}
+ {PAPER_MIRROR.dashboard_html()}
  <div class="notice" style="margin-top:18px">این موتور فقط داده عمومی را غربال می‌کند. امتیاز، ممیزی امنیت قرارداد نیست و هیچ تضمینی برای رشد یا امکان فروش نمی‌دهد. هیچ کیف پول، API صرافی یا مسیر سفارش‌گذاری در این نسخه وجود ندارد.</div>
  <div class="muted" style="margin-top:10px">آخرین رندر داشبورد: {stamp} · منبع داده: DexScreener و CoinGecko · {esc(market_error)}</div>
  <div id="ir-status" style="margin-top:8px">وضعیت اسکن خودکار: {esc(_LAST_SCAN_STATUS)}</div>
@@ -317,14 +321,15 @@ def dashboard_html(engine=ENGINE):
 
 def sync_copytop_view():
     try:
-        result=COPYTOP_FIFO.sync()
-        status=("Copy.top همگام شد؛ رتبه‌بندی {} · رویداد تازه {} · منتظر Fill تأییدشده {}. "
-                "رویدادهای USD-only در PnL/FIRE دخالت ندارند.").format(
-                    result["leaders_seen"],result["events_added"],result["events_pending_fill"])
+        result=PAPER_MIRROR.cycle()
+        monitor=result.get("price_monitor",{})
+        status=("چرخه PAPER_MIRROR اجرا شد · تریدرهای رتبه‌بندی‌شده: {} · رویدادهای پردازش‌شده: {} · پوزیشن‌های قیمت‌سنجی‌شده: {} · خروج خودکار: {}.").format(
+            result.get("copytop",{}).get("leaders_seen",0),result.get("events_processed",0),
+            monitor.get("checked",0),monitor.get("closed",0))
         return status,dashboard_html()
     except Exception as exc:
-        _LOGGER.warning("Copy.top sync failed: %s",type(exc).__name__)
-        return "همگام‌سازی Copy.top ناموفق بود: "+type(exc).__name__,dashboard_html()
+        _LOGGER.warning("PAPER_MIRROR cycle failed: %s",type(exc).__name__)
+        return "چرخه PAPER_MIRROR ناموفق بود: "+type(exc).__name__,dashboard_html()
 
 def record_verified_fill_view(wallet,tx_hash,log_index,chain,token,side,quantity,price,at,fee):
     try:
@@ -451,6 +456,7 @@ def render_independent_radar_tab():
             "#ir-shell{background:#07111f!important;color:#e5edf7!important;font-family:Vazirmatn,Tahoma,Arial,sans-serif!important}"
         ).replace(".gradio-container{max-width:1480px!important;margin:auto!important}footer{display:none!important}", "")
         scoped_css = scoped_css.replace(".gradio-container *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}", "#ir-shell *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}")
+        scoped_css += "\n#ir-shell #paper-mirror-ledger,#ir-shell #paper-mirror-ledger *{color:#f8fafc!important}#ir-shell #paper-mirror-ledger th,#ir-shell #paper-mirror-ledger td,#ir-shell #paper-mirror-ledger p,#ir-shell #paper-mirror-ledger h3,#ir-shell #paper-mirror-ledger h4,#ir-shell #paper-mirror-ledger b{color:#f8fafc!important}#ir-shell #paper-mirror-ledger table{width:100%;border-collapse:collapse}#ir-shell #paper-mirror-ledger th,#ir-shell #paper-mirror-ledger td{border:1px solid #334155;padding:8px;text-align:right}#ir-shell #paper-mirror-ledger{background:#0b1728;border:1px solid #334155;border-radius:14px;padding:14px}\n"
         gr.HTML("<style>" + scoped_css + "</style>")
         status=gr.Markdown("آماده؛ موتور مستقل و بدون اتصال معاملاتی.",elem_id="ir-status")
         with gr.Row(elem_id="ir-controls"):
@@ -473,44 +479,9 @@ def render_independent_radar_tab():
             chain=gr.Dropdown(choices=sorted(["solana","ethereum","base","bsc","arbitrum","polygon","optimism","avalanche","sui","ton"]),value="solana",label="شبکه واچ‌لیست")
             address=gr.Textbox(label="آدرس قرارداد",placeholder="Token contract address")
             add_btn=gr.Button("افزودن به واچ‌لیست")
-        gr.Markdown("### Copy.top · دریافت خودکار و FIFO فقط با Fill تأییدشده")
-        with gr.Row():
-            copytop_sync_btn=gr.Button("همگام‌سازی Copy.top",variant="primary")
-            gr.Markdown("رویدادهای USD-only در صف می‌مانند. اطلاعات Fill باید پیش از ثبت، توسط اپراتور با رسید/Explorer تطبیق داده شود؛ کد به‌تنهایی تراکنش زنجیره را راستی‌آزمایی نمی‌کند.")
-        with gr.Row():
-            fill_wallet=gr.Textbox(label="Handle ثبت‌شده تریدر")
-            fill_tx=gr.Textbox(label="Transaction Hash")
-            fill_log=gr.Textbox(label="Log / Fill Index",value="0")
-            fill_chain=gr.Textbox(label="Chain")
-        with gr.Row():
-            fill_token=gr.Textbox(label="Token Address")
-            fill_side=gr.Dropdown(choices=["buy","sell"],value="buy",label="Side")
-            fill_quantity=gr.Number(label="مقدار واقعی Token",minimum=0)
-            fill_price=gr.Number(label="Execution Price USD",minimum=0)
-        with gr.Row():
-            fill_time=gr.Textbox(label="Execution timestamp ISO-8601")
-            fill_fee=gr.Number(label="Fee USD",value=0,minimum=0)
-            fill_submit=gr.Button("ثبت Fill و محاسبه FIFO",variant="secondary")
-        gr.Markdown("### Smart Wallet & Trader Mirror · PAPER_MIRROR")
-        with gr.Row():
-            mirror_wallet=gr.Textbox(label="Wallet ID / آدرس کیف‌پول")
-            mirror_label=gr.Textbox(label="نام تریدر")
-            mirror_source_capital=gr.Number(label="سرمایه تریدر",value=10000,minimum=0)
-            mirror_register_btn=gr.Button("ثبت تریدر")
-        with gr.Row():
-            mirror_close_wallet=gr.Textbox(label="Wallet ID تریدر")
-            mirror_trade_id=gr.Textbox(label="شناسه یکتای معامله بسته‌شده")
-            mirror_outcome=gr.Dropdown(choices=["WIN","LOSS","BREAKEVEN"],value="WIN",label="نتیجه")
-            mirror_return=gr.Number(label="بازده خالص (%)",value=1)
-        with gr.Row():
-            mirror_source_notional=gr.Number(label="حجم معامله منبع",value=1000,minimum=0)
-            mirror_entry=gr.Number(label="قیمت ورود",value=100,minimum=0)
-            mirror_stop=gr.Number(label="قیمت Stop Loss",value=95,minimum=0)
-        with gr.Row():
-            mirror_capital=gr.Number(label="سرمایه Mirror",value=1000,minimum=0)
-            mirror_multiplier=gr.Number(label="Copy Multiplier",value=1,minimum=0)
-            mirror_risk_cap=gr.Number(label="سقف ریسک (%)",value=1,minimum=0)
-            mirror_record_btn=gr.Button("ثبت بسته‌شدن PAPER_MIRROR",variant="primary")
+        gr.Markdown("### Smart Wallet & Trader Mirror · PAPER_MIRROR خودکار")
+        gr.Markdown("سرمایه پایه: **1,000 USDT** · Copy Multiplier: **0.25x** · سقف هر پوزیشن: **50 USDT** · ریسک مجاز: **حداکثر 1%** · SL: **-15%** · TP: **+45%** · FIRE AT **2 L** · اسکن و مدیریت موقعیت‌ها هر **۵ دقیقه**. ورود/خروج فقط شبیه‌سازی‌شده بر مبنای رویداد Copy.top و قیمت DexScreener است؛ هیچ سفارش واقعی یا تراکنش زنجیره‌ای ارسال نمی‌شود.")
+        copytop_sync_btn=gr.Button("اجرای چرخه PAPER_MIRROR اکنون",variant="primary")
         dashboard=gr.HTML(dashboard_html(),elem_id="ir-dashboard")
         copytop_sync_btn.click(sync_copytop_view,outputs=[status,dashboard])
         fill_submit.click(record_verified_fill_view,
@@ -534,10 +505,8 @@ def render_independent_radar_tab():
         sample_news_btn.click(do_sample_news,outputs=[status,dashboard])
         refresh_btn.click(refresh_view,outputs=[status,dashboard])
         add_btn.click(add_watch,inputs=[chain,address],outputs=[status,dashboard])
-        timer=gr.Timer(600)
+        timer=gr.Timer(300)
         timer.tick(refresh_view,outputs=[status,dashboard])
-        copytop_timer=gr.Timer(60)
-        copytop_timer.tick(sync_copytop_view,outputs=[status,dashboard])
 
 
 def build_app():
