@@ -163,6 +163,11 @@ class DeribitTestnetExecutor:
             "label": str(label),
         }, authenticated=True)
 
+    def cancel_order(self, order_id):
+        if not order_id:
+            raise ValueError("order_id is required")
+        return self._rpc("private/cancel", {"order_id": str(order_id)}, authenticated=True)
+
     def close_position(self, instrument_name):
         """Close only the named instrument using Deribit's reduce-only close endpoint."""
         if not self.orders_enabled:
