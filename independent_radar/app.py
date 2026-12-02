@@ -11,6 +11,7 @@ from independent_radar.copytop_fifo import CopyTopFIFO
 from paper_mirror_engine import PaperMirrorEngine
 from notion_mirror_reporter import flush_notion_mirror_outbox
 from independent_radar.telegram_digest import send_cycle_digest
+from independent_radar.x_viral_radar import XViralRadar
 
 ENGINE=RadarEngine()
 INTELLIGENCE=MarketIntelligence(session=ENGINE.session)
@@ -18,6 +19,7 @@ SIGNAL_VALIDATOR=SignalValidator(ENGINE.db_path)
 MIRROR=SmartWalletMirror()
 COPYTOP_FIFO=CopyTopFIFO(MIRROR.path)
 PAPER_MIRROR=PaperMirrorEngine(MIRROR.path,copytop=COPYTOP_FIFO)
+X_VIRAL_RADAR=XViralRadar()
 _SCANNER_STARTED=False
 _SCANNER_LOCK=threading.Lock()
 _LAST_SCAN_STATUS="هنوز اسکن خودکار ثبت نشده است."
@@ -107,6 +109,8 @@ def _background_scan_loop():
                 capture_validation_snapshots(discovery.get("items",[]))
                 news=ENGINE.news.scan_and_notify(send_alerts=False)
                 digest=_deliver_cycle_digest(discovery,news)
+                viral_items=X_VIRAL_RADAR.scan()
+                viral_telegram=X_VIRAL_RADAR.send_telegram_alerts(viral_items, os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN", "").strip(), os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID", "").strip())
                 paper=PAPER_MIRROR.cycle()
                 try:
                     notion_report=flush_notion_mirror_outbox(PAPER_MIRROR)
@@ -114,10 +118,10 @@ def _background_scan_loop():
                     notion_report={"status":"ERROR","pending":PAPER_MIRROR.pending_notion_events_count(),
                                    "error":type(notion_exc).__name__}
                     _LOGGER.warning("PAPER_MIRROR Notion reporter failed safely: %s", type(notion_exc).__name__)
-                _LAST_SCAN_STATUS=("چرخه ۵ دقیقه‌ای · کشف: {} · خبر: {} · PAPER events: {} · قیمت‌های رصدشده: {} · خروج‌ها: {} · Notion: {} · صف Notion: {} · تلگرام: {}"
+                _LAST_SCAN_STATUS=("چرخه ۵ دقیقه‌ای · کشف: {} · خبر: {} · PAPER events: {} · قیمت‌های رصدشده: {} · خروج‌ها: {} · Notion: {} · صف Notion: {} · تلگرام: {} · VIP/X: {} مورد جدید، هشدار {}"
                     .format(discovery.get("found",0),news.get("found",0),paper.get("events_processed",0),
                             paper.get("price_monitor",{}).get("checked",0),paper.get("price_monitor",{}).get("closed",0),
-                            notion_report.get("status","UNKNOWN"),notion_report.get("pending",0),digest.get("status","UNKNOWN")))
+                            notion_report.get("status","UNKNOWN"),notion_report.get("pending",0),digest.get("status","UNKNOWN"),len(viral_items),viral_telegram.get("status","UNKNOWN")))
         except Exception as exc:
             _LAST_SCAN_STATUS="شکست اسکن خودکار: "+type(exc).__name__
             _LOGGER.exception("Independent Radar background scan failed")
@@ -231,6 +235,31 @@ def tag(status):
     cls="good" if status in {"QUALIFIED_RESEARCH","EARLY_SIGNAL","STRONG_SETUP"} else ("bad" if status in {"HIGH_RISK","POSSIBLE_DUMP"} else "warn")
     return f'<span class="tag {cls}">{esc(status)}</span>'
 
+
+def render_viral_section():
+    items = X_VIRAL_RADAR.get_recent_items(24)
+    cards = []
+    for item in items:
+        priority = item.get("priority", "WATCH")
+        kind = "پست شخصیت کلیدی" if item.get("kind") == "VIP_X_POST" else ("موج توکن DexScreener" if item.get("kind") == "VIRAL_TOKEN" else "ایندکس عمومی X")
+        title = item.get("author") if item.get("kind") != "VIRAL_TOKEN" else f"{item.get('name')} ($" + str(item.get('symbol')) + ")"
+        link = item.get("url") or item.get("pair_url") or ""
+        link_html = f'<a href="{esc(link)}" target="_blank" rel="noopener">مشاهده منبع</a>' if link.startswith(("https://", "http://")) else "لینک منبع موجود نیست"
+        related = item.get("related_tokens") or []
+        if item.get("kind") == "VIRAL_TOKEN": related = [item]
+        token_text = ", ".join(f"{x.get('symbol')} · نقدینگی $" + f"{float(x.get('liquidity_usd') or 0):,.0f} · حجم ۲۴ساعته $" + f"{float(x.get('volume_24h_usd') or 0):,.0f}" for x in related[:3]) or "تطبیق قرارداد معتبر یافت نشد"
+        cards.append("<article class='token-report'>"
+            f"<h3>{esc(title)}</h3><p><span class='tag'>{esc(kind)}</span> "
+            f"<span class='tag {'bad' if priority in {'HIGH','CRITICAL'} else 'warn'}'>{esc(priority)} · {esc(item.get('score'))}/100</span></p>"
+            f"<p>{esc(item.get('analysis_fa'))}</p><p><b>دارایی مرتبط:</b> {esc(token_text)}</p><p>{link_html}</p></article>")
+    body = "".join(cards) or "<p>هنوز داده جدیدی از منابع عمومی X/RSS یا DexScreener دریافت نشده است.</p>"
+    status = X_VIRAL_RADAR.source_status()
+    failed = sum(1 for value in status.values() if str(value).startswith("SOURCE_DEGRADED"))
+    return ("<div class='section-title'>🐦 رصدگر توییتر و موج‌های ویروسی (VIP & Viral X)</div>"
+        f"<div class='muted'>منابع بررسی‌شده: {len(status)} · منابع دچار اختلال: {failed} · تطبیق نقدینگی از DexScreener؛ امتیاز، توصیه خرید نیست.</div>"
+        f"<div class='token-reports'>{body}</div>")
+
+
 def dashboard_html(engine=ENGINE):
     discoveries=engine.get_discoveries()
     watchlist=engine.get_watchlist()
@@ -332,6 +361,7 @@ def dashboard_html(engine=ENGINE):
  <div class="notice" style="margin-top:18px">این موتور فقط داده عمومی را غربال می‌کند. امتیاز، ممیزی امنیت قرارداد نیست و هیچ تضمینی برای رشد یا امکان فروش نمی‌دهد. هیچ کیف پول، API صرافی یا مسیر سفارش‌گذاری در این نسخه وجود ندارد.</div>
  <div class="muted" style="margin-top:10px">آخرین رندر داشبورد: {stamp} · منبع داده: DexScreener و CoinGecko · {esc(market_error)}</div>
  <div id="ir-status" style="margin-top:8px">وضعیت اسکن خودکار: {esc(_LAST_SCAN_STATUS)}</div>
+{render_viral_section()}
 </div>"""
 
 def sync_copytop_view():

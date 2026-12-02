@@ -89,6 +89,7 @@ jobs:
           python -m unittest discover -s tests -p "test_smart_wallet_mirror.py" -v
           python -m unittest discover -s tests -p "test_paper_mirror_engine.py" -v
           python -m unittest discover -s tests -p "test_copytop_fifo.py" -v
+          python -m unittest discover -s tests -p "test_x_viral_radar.py" -v
 
 
   deploy:
