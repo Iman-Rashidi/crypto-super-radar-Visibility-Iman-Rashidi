@@ -136,7 +136,13 @@ def _groq_json_review(system_prompt: str, user_payload: dict[str, Any], *, http_
             return {"status": "ERROR", "http_status": http_status, "error_type": "GROQ_HTTP_ERROR",
                 "request_attempted": True, "response_source": "LIVE_API",
                 "response_validated": False, "model_verified": False}
-        body = response.json()
+        try:
+            body = response.json()
+        except (TypeError, ValueError):
+            return {"status": "ERROR", "http_status": http_status,
+                "error_type": "GROQ_RESPONSE_BODY_INVALID_JSON",
+                "request_attempted": True, "response_source": "LIVE_API",
+                "response_validated": False, "model_verified": False}
         returned_model = str(body.get("model") or "").strip() if isinstance(body, dict) else ""
         requested_model = str(payload.get("model") or "").strip()
         verified_model = bool(returned_model and
@@ -144,21 +150,30 @@ def _groq_json_review(system_prompt: str, user_payload: dict[str, Any], *, http_
             normalize_groq_model_id(requested_model) in {normalize_groq_model_id(x) for x in GROQ_ALLOWED_MODELS})
         choices = body.get("choices") if isinstance(body, dict) else None
         message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, str) or not content.strip():
+        # Groq reasoning-capable models can return the final JSON in reasoning/output
+        # fields, or as structured content parts, rather than message.content alone.
+        # These candidates still pass the strict side/signal/wave/model checks below.
+        candidates = _ai._message_content_candidates(message)
+        if not candidates:
             raise ValueError("GROQ_RESPONSE_CONTENT_MISSING")
-        match = re.search(r"\{.*\}", content, flags=re.DOTALL)
-        if not match:
+        document = None
+        for candidate in candidates:
+            try:
+                parsed = _ai._extract_json(candidate)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(parsed, dict):
+                document = parsed
+                break
+        if document is None:
             raise ValueError("GROQ_RESPONSE_JSON_MISSING")
-        document = json.loads(match.group(0))
-        if not isinstance(document, dict):
-            raise ValueError("GROQ_RESPONSE_NOT_OBJECT")
         return {"status": "RESPONSE_RECEIVED", "document": document, "model": requested_model,
             "returned_model": returned_model, "model_verified": verified_model,
             "request_attempted": True, "response_source": "LIVE_API",
             "response_validated": True, "http_status": http_status}
     except Exception as exc:
-        return {"status": "ERROR", "error_type": type(exc).__name__,
+        error_type = str(exc) if isinstance(exc, ValueError) and str(exc).startswith("GROQ_") else type(exc).__name__
+        return {"status": "ERROR", "error_type": error_type,
             "request_attempted": True, "response_source": "LIVE_API",
             "response_validated": False, "model_verified": False}
 
