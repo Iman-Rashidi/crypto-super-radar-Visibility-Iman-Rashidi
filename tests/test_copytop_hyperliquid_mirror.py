@@ -112,7 +112,7 @@ class HyperliquidMirrorTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = self.tmp.name + "/mirror.sqlite3"
-        self.now = datetime.now(timezone.utc)
+        self.now = datetime.now(timezone.utc) + timedelta(seconds=2)
         self.executor = FakeExecutor()
 
     def tearDown(self):
