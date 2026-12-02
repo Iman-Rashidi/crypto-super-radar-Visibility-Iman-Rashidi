@@ -82,10 +82,14 @@ class CopyTopHyperliquidMirror:
             max_order_usd=str(max_position_usd),
             copy_multiplier=str(copy_multiplier),
         )
-        self.execute_enabled = (
+        copy_requested = (
             str(os.getenv("DERIBIT_TESTNET_COPY_ENABLED", "")).lower() == "true"
             if execute_enabled is None else bool(execute_enabled)
         )
+        self.execution_gate_error = ""
+        if copy_requested and not getattr(self.executor, "orders_enabled", False):
+            self.execution_gate_error = "DERIBIT_TESTNET_ORDER_GATE_CLOSED"
+        self.execute_enabled = bool(copy_requested and getattr(self.executor, "orders_enabled", False))
         self.copy_multiplier = _decimal(copy_multiplier)
         self.max_position_usd = _decimal(max_position_usd)
         self.max_leaders = max(1, min(int(max_leaders), 10))
@@ -93,8 +97,6 @@ class CopyTopHyperliquidMirror:
         self.sleeper = sleeper or time.sleep
         if self.copy_multiplier <= 0 or self.copy_multiplier > 1 or self.max_position_usd <= 0:
             raise ValueError("invalid copy sizing configuration")
-        if self.execute_enabled and not getattr(self.executor, "orders_enabled", False):
-            raise RuntimeError("DERIBIT_TESTNET_ORDER_GATE_CLOSED")
         self.init_db()
 
     @contextmanager
@@ -616,6 +618,7 @@ class CopyTopHyperliquidMirror:
                 "position_changes": results, "fill_result": fill_result,
                 "orders_submitted": sum(bool(x.get("order_submitted")) for x in results),
                 "execution_enabled": self.execute_enabled,
+                "execution_gate_error": self.execution_gate_error,
             }
         except Exception as exc:
             return {"status": "SOURCE_OR_MIRROR_ERROR", "error": type(exc).__name__,
@@ -663,6 +666,7 @@ class CopyTopHyperliquidMirror:
             )]
         return {
             "mode": "DERIBIT_TESTNET" if self.execute_enabled else "READ_ONLY",
+            "execution_gate_error": self.execution_gate_error,
             "active_wallet": active["value"] if active else "",
             "leaders": leaders, "mirrored_positions": positions, "events": events, "fills": fills,
             "copy_multiplier": str(self.copy_multiplier), "max_position_usd": str(self.max_position_usd),
