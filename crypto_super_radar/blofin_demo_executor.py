@@ -217,6 +217,7 @@ def _challenge1_two_reviewer_approval_ready(record: Mapping[str, Any]) -> tuple[
 
     demo_advisory_mode = (
         execution_profile == "CHALLENGE_1_V2"
+        and consensus.get("demo_advisory_mode") is True
         and str(os.getenv("CHALLENGE_1_V2_EASY_DEMO_ENTRY_MODE", "")).strip().lower() == "true"
         and str(os.getenv("BLOFIN_DEMO_TRADING_ENABLED", "")).strip().lower() == "true"
         and str(os.getenv("BLOFIN_LIVE_ENABLED", "")).strip().lower() != "true"
