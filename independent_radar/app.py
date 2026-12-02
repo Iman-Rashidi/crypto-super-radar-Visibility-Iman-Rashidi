@@ -98,6 +98,7 @@ def _deliver_cycle_digest(discovery, news_result):
 
 def _background_scan_loop():
     global _LAST_SCAN_STATUS
+    next_run = time.monotonic()
     while True:
         try:
             with _SCANNER_LOCK:
@@ -112,7 +113,13 @@ def _background_scan_loop():
         except Exception as exc:
             _LAST_SCAN_STATUS="شکست اسکن خودکار: "+type(exc).__name__
             _LOGGER.exception("Independent Radar background scan failed")
-        time.sleep(300)
+        next_run += 300
+        delay = next_run - time.monotonic()
+        if delay < 0:
+            # A slow provider cycle must never cause overlapping workers.
+            next_run = time.monotonic()
+            delay = 0
+        time.sleep(delay)
 
 def start_background_scanner():
     global _SCANNER_STARTED
