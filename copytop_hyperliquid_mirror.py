@@ -239,7 +239,12 @@ class CopyTopHyperliquidMirror:
         last_fill = (datetime.fromtimestamp(max(fill_times) / 1000, timezone.utc).isoformat()
                      if fill_times else None)
         supplied_leverage = supplied.get("leverageUsual", row.get("leverageUsual"))
-        current_leverage = max((_decimal(x.get("leverage")) for x in positions), default=Decimal("0"))
+        current_leverage = max((
+            _decimal(x.get("leverage")) for x in positions
+            if str(x.get("coin") or "").upper() in SUPPORTED_SYMBOLS
+            and not str(x.get("dex") or "")
+            and _decimal(x.get("size")) != 0
+        ), default=Decimal("0"))
         return {
             "score": score if score is not None else 0,
             "profitFactor": str(profit_factor),
