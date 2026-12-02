@@ -266,7 +266,12 @@ class DeribitLeaderBasket:
                         "position_changes":[],"orders_submitted":0,"execution_enabled":False}
 
             if not basket_armed:
+                had_prior_baseline = False
                 for wallet,positions in live_by_wallet.items():
+                    with self.mirror.db() as conn:
+                        prior_baseline = conn.execute("SELECT 1 FROM hl_mirror_meta WHERE key=? AND value='1'",
+                                                      (f"baseline:{wallet}",)).fetchone()
+                    had_prior_baseline = had_prior_baseline or bool(prior_baseline)
                     self.mirror._baseline_positions(wallet,positions)
                     baselined.append(wallet)
                 with self.mirror.db() as conn:
@@ -274,7 +279,8 @@ class DeribitLeaderBasket:
                         ON CONFLICT(key) DO UPDATE SET value='1'""")
                 self.mirror._save_leader_decisions(decisions)
                 self.mirror._set_active_wallet(",".join(sorted(selected_wallets)))
-                return {"status":"BASELINE_RECORDED_NO_CHASE","leaders_seen":len(leaders),
+                return {"status":"MIRROR_ARMED_BASELINE_RECORDED_NO_CHASE" if had_prior_baseline else "BASELINE_RECORDED_NO_CHASE",
+                        "leaders_seen":len(leaders),
                         "eligible_leaders":len(profiles),"selected_wallets":sorted(selected_wallets),
                         "selected_wallet":next(iter(selected_wallets)) if len(selected_wallets)==1 else "",
                         "leader_decisions":decisions,"baselined_wallets":baselined,
