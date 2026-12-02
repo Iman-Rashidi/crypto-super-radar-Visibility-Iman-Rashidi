@@ -483,6 +483,19 @@ class BloFinDemoV2OrderPlanTests(unittest.TestCase):
             store.close()
 
 class BloFinDemoOrderPlanTests(unittest.TestCase):
+    def test_default_risk_and_notional_cap_are_exactly_configured(self):
+        policy = BloFinDemoRiskPolicy()
+        self.assertEqual(policy.risk_per_trade_pct, 0.005)
+        self.assertEqual(policy.max_position_notional_usdt, 5000.0)
+
+    def test_final_order_quality_gate_rejects_notional_above_cap(self):
+        policy = BloFinDemoRiskPolicy(max_position_notional_usdt=1)
+        with self.assertRaises(BloFinDemoExecutionBlocked):
+            build_demo_order_plan(
+                signal_record(), instrument_record(), inst_id="BTC-USDT",
+                equity_usdt=1000, leverage=3, policy=policy,
+            )
+
     def test_four_concurrent_positions_is_supported_but_five_is_rejected(self):
         self.assertEqual(BloFinDemoRiskPolicy().max_concurrent_positions, 1)
         self.assertEqual(BloFinDemoRiskPolicy(max_concurrent_positions=4).max_concurrent_positions, 4)
@@ -494,9 +507,10 @@ class BloFinDemoOrderPlanTests(unittest.TestCase):
             signal_record(), instrument_record(), inst_id="BTC-USDT",
             equity_usdt=1000, leverage=3,
         )
-        # Risk budget = 2.5 USDT; loss per contract = 2 * 0.001 USDT.
-        self.assertEqual(plan["quantity"], "1250")
-        self.assertEqual(plan["risk_budget_usdt"], 2.5)
+        # Risk budget = 5 USDT (0.5%); loss per contract = 2 * 0.001 USDT.
+        self.assertEqual(plan["quantity"], "2500")
+        self.assertEqual(plan["risk_budget_usdt"], 5.0)
+        self.assertEqual(plan["order_quality_gate"]["status"], "PASS")
         self.assertEqual(plan["leverage"], 3)
         self.assertEqual(len(plan["client_order_id"]), 32)
         self.assertTrue(plan["client_order_id"].isalnum())
