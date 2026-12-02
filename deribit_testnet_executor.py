@@ -17,13 +17,18 @@ ORDERS_ENABLED = False  # Safe default; runtime opt-in is checked per instance.
 
 class DeribitTestnetExecutor:
     def __init__(self, *, ws_connect=None, client_id=None, client_secret=None,
-                 instrument_map=None, orders_enabled=None):
+                 instrument_map=None, orders_enabled=None,
+                 max_order_usd="50", copy_multiplier="0.25"):
         self.ws_connect = ws_connect
         self.client_id = client_id if client_id is not None else os.getenv("DERIBIT_TESTNET_CLIENT_ID", "")
         self.client_secret = client_secret if client_secret is not None else os.getenv("DERIBIT_TESTNET_CLIENT_SECRET", "")
         self.instrument_map = instrument_map if instrument_map is not None else json.loads(
             os.getenv("DERIBIT_TESTNET_INSTRUMENT_MAP_JSON", "{}")
         )
+        self.max_order_usd = self._decimal(max_order_usd, "max_order_usd")
+        self.copy_multiplier = self._decimal(copy_multiplier, "copy_multiplier")
+        if self.max_order_usd <= 0 or self.copy_multiplier <= 0 or self.copy_multiplier > 1:
+            raise ValueError("invalid copy sizing limits")
         self.orders_enabled = (
             str(os.getenv("DERIBIT_TESTNET_ORDERS_ENABLED", "")).lower() == "true"
             if orders_enabled is None else bool(orders_enabled)
@@ -129,6 +134,12 @@ class DeribitTestnetExecutor:
             raise RuntimeError("DERIBIT_INSTRUMENT_RESPONSE_INVALID")
         return result
 
+    def order_book(self, instrument_name, depth=5):
+        self._require_allowlisted_instrument(instrument_name)
+        if depth not in {1, 5, 10, 20, 50}:
+            raise ValueError("unsupported order book depth")
+        return self._rpc("public/get_order_book", {"instrument_name": instrument_name, "depth": depth})
+
     def ticker(self, instrument_name):
         self._require_allowlisted_instrument(instrument_name)
         return self._rpc("public/ticker", {"instrument_name": instrument_name})
@@ -145,10 +156,18 @@ class DeribitTestnetExecutor:
             raise ValueError("order_id is required")
         return self._rpc("private/get_order_state", {"order_id": str(order_id)}, authenticated=True)
 
-    def submit_order(self, *, instrument_name, side, amount, label):
+    def submit_order(self, *args, instrument_name=None, side=None, amount=None, label=None):
         """Submit a market order only when the explicit Testnet runtime gate is enabled."""
         if not self.orders_enabled:
             raise RuntimeError("ORDER_SUBMISSION_LOCKED: set DERIBIT_TESTNET_ORDERS_ENABLED=true for an explicitly approved Testnet run")
+        if args:
+            if len(args) != 1 or not isinstance(args[0], dict):
+                raise ValueError("submit_order expects keyword fields or one order dictionary")
+            order = args[0]
+            instrument_name = order.get("instrument_name", instrument_name)
+            side = order.get("side", side)
+            amount = order.get("amount", amount)
+            label = order.get("label", label)
         self._require_allowlisted_instrument(instrument_name)
         side = str(side).lower()
         if side not in {"buy", "sell"}:
@@ -178,12 +197,48 @@ class DeribitTestnetExecutor:
             "type": "market",
         }, authenticated=True)
 
+    def prepare_order_preview(self, fill):
+        """Compatibility preview for verified on-chain fills; never submits an order."""
+        if str(fill.get("status", "")).upper() != "VERIFIED":
+            return {"status": "PENDING_UNVERIFIED_RECEIPT"}
+        required = ("chain", "tx_hash", "wallet", "token_address", "side", "quantity", "execution_price")
+        if any(not fill.get(key) for key in required):
+            return {"status": "PENDING_INCOMPLETE_VERIFIED_FILL"}
+        side = str(fill["side"]).lower()
+        if side not in {"buy", "sell"}:
+            return {"status": "REJECTED_INVALID_SIDE"}
+        key = f"{str(fill['chain']).lower()}:{str(fill['token_address']).lower()}"
+        instrument = str(self.instrument_map.get(key, "")).strip()
+        if not instrument:
+            return {"status": "PENDING_NO_EXPLICIT_INSTRUMENT_MAPPING"}
+        quantity = self._decimal(fill["quantity"], "quantity")
+        price = self._decimal(fill["execution_price"], "execution_price")
+        if quantity <= 0 or price <= 0:
+            return {"status": "REJECTED_INVALID_FILL_VALUES"}
+        source_notional = quantity * price
+        allocation = min(self.max_order_usd, source_notional * self.copy_multiplier)
+        if allocation <= 0:
+            return {"status": "REJECTED_ZERO_ALLOCATION"}
+        return {
+            "status": "PREVIEW_ONLY_NOT_SUBMITTED",
+            "instrument_name": instrument,
+            "side": side,
+            "source_notional_usd": str(source_notional),
+            "copy_allocation_usd": str(allocation),
+            "copy_multiplier": str(self.copy_multiplier),
+            "max_order_usd": str(self.max_order_usd),
+            "tx_hash": str(fill["tx_hash"]).lower(),
+            "wallet": str(fill["wallet"]).lower(),
+            "requires_contract_size_validation": True,
+            "order_submitted": False,
+        }
+
     def tradable_instruments(self, currency="BTC"):
         rows = self.instruments(currency=currency, kind="future")
         if not isinstance(rows, list):
             raise RuntimeError("DERIBIT_INSTRUMENT_LIST_INVALID")
         return [self.validate_instrument_spec(row) for row in rows
-                if self.validate_instrument_spec(row).get("status") == "CONTRACT_METADATA_VALIDATED"]
+                if self.validate_instrument_spec(row).get("status") == "CONTRACT_METADATA_VALIDATED_NOT_ORDER_READY"]
 
     @staticmethod
     def validate_instrument_spec(spec):
@@ -209,7 +264,7 @@ class DeribitTestnetExecutor:
         if any(not x.is_finite() or x <= 0 for x in (contract_size, min_amount, tick_size)):
             return {"status": "REJECTED_INVALID_CONTRACT_SIZING_FIELDS"}
         return {
-            "status": "CONTRACT_METADATA_VALIDATED",
+            "status": "CONTRACT_METADATA_VALIDATED_NOT_ORDER_READY",
             "instrument_name": spec["instrument_name"],
             "kind": spec["kind"],
             "instrument_type": instrument_type,
