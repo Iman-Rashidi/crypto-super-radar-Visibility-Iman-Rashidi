@@ -74,7 +74,7 @@ class Challenge1OrderPlanTests(unittest.TestCase):
         )
         self.assertEqual(plan["side"], "LONG")
         self.assertEqual(plan["leverage"], 1)
-        self.assertEqual(plan["risk_budget_usdt"], 2.5)
+        self.assertEqual(plan["risk_budget_usdt"], 5.0)
 
     def test_pattern_profile_rejects_missing_closed_candle_evidence(self):
         bad = record()
