@@ -374,9 +374,12 @@ class DeribitTestnetExecutor:
         amount = self._decimal(amount, "amount")
         if amount <= 0 or not label or len(str(label)) > 64:
             raise ValueError("invalid order amount or label")
-        self.order_notional_usd(instrument_name, amount)
         if not reduce_only:
+            # This snapshot enforces both the per-order USD 50 cap and account-wide 3x.
             self._enforce_effective_leverage_cap(instrument_name, amount)
+        else:
+            # Reduce-only exits bypass opening margin checks but retain the USD 50 cap.
+            self.order_notional_usd(instrument_name, amount)
         return self._rpc(f"private/{side}", {
             "instrument_name": instrument_name,
             "amount": float(amount),
