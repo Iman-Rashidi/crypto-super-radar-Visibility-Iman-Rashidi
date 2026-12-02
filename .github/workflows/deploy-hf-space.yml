@@ -83,6 +83,7 @@ jobs:
           set -euo pipefail
           python -m pip install --disable-pip-version-check requests
           python -m unittest discover -s tests -p "test_smart_wallet_mirror.py" -v
+          python -m unittest discover -s tests -p "test_paper_mirror_engine.py" -v
           python -m unittest discover -s tests -p "test_copytop_fifo.py" -v
 
 
@@ -155,7 +156,7 @@ jobs:
               folder_path=".",
               repo_id=repo_id,
               repo_type="space",
-              allow_patterns=["README.md", "app.py", "crypto_super_radar/**", "independent_radar/**"],
+              allow_patterns=["README.md", "app.py", "paper_mirror_engine.py", "crypto_super_radar/**", "independent_radar/**"],
               ignore_patterns=["**/__pycache__/**", "**/*.pyc"],
               commit_message="Deploy free read-only Gradio dashboard " + os.environ.get("GITHUB_SHA", "unknown"),
           )
