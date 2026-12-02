@@ -1,0 +1,46 @@
+import json
+import unittest
+from deribit_testnet_executor import DeribitTestnetExecutor, TESTNET_WS_URL
+
+class FakeWS:
+    def __init__(self, response): self.response=response; self.sent=None
+    def __enter__(self): return self
+    def __exit__(self, *args): return False
+    def send(self, value): self.sent=json.loads(value)
+    def recv(self): return json.dumps(self.response)
+
+class Tests(unittest.TestCase):
+    def test_auth_uses_testnet_and_never_logs_secret(self):
+        captured={}
+        def connect(url, **kwargs):
+            captured["url"]=url
+            return FakeWS({"jsonrpc":"2.0","id":1,"result":{"access_token":"token-secret","expires_in":900,"scope":"account:read trade:read_write"}})
+        e=DeribitTestnetExecutor(ws_connect=connect,client_id="id",client_secret="secret")
+        result=e.authenticate()
+        self.assertEqual(captured["url"],TESTNET_WS_URL)
+        self.assertEqual(result["status"],"AUTHENTICATED_TESTNET")
+        self.assertNotIn("secret",str(result))
+
+    def test_unverified_fill_stays_pending(self):
+        e=DeribitTestnetExecutor(client_id="id",client_secret="secret")
+        self.assertEqual(e.prepare_order_preview({"status":"PENDING"})["status"],"PENDING_UNVERIFIED_RECEIPT")
+
+    def test_explicit_mapping_and_caps(self):
+        e=DeribitTestnetExecutor(client_id="id",client_secret="secret",instrument_map={"ethereum:0xabc":"BTC-PERPETUAL"})
+        fill={"status":"VERIFIED","chain":"ethereum","tx_hash":"0x123","wallet":"0xwallet","token_address":"0xabc","side":"buy","quantity":"100","execution_price":"2"}
+        out=e.prepare_order_preview(fill)
+        self.assertEqual(out["status"],"PREVIEW_ONLY_NOT_SUBMITTED")
+        self.assertEqual(out["copy_allocation_usd"],"50")
+        self.assertFalse(out["order_submitted"])
+
+    def test_no_mapping_fails_closed(self):
+        e=DeribitTestnetExecutor(client_id="id",client_secret="secret")
+        fill={"status":"VERIFIED","chain":"ethereum","tx_hash":"0x123","wallet":"0xwallet","token_address":"0xabc","side":"buy","quantity":"1","execution_price":"2"}
+        self.assertEqual(e.prepare_order_preview(fill)["status"],"PENDING_NO_EXPLICIT_INSTRUMENT_MAPPING")
+
+    def test_order_submission_locked(self):
+        e=DeribitTestnetExecutor(client_id="id",client_secret="secret")
+        with self.assertRaisesRegex(RuntimeError,"ORDER_SUBMISSION_LOCKED"):
+            e.submit_order({})
+
+if __name__ == "__main__": unittest.main()
