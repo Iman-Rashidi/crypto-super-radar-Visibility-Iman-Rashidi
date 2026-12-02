@@ -321,7 +321,8 @@ def dashboard_html(engine=ENGINE):
 
 def sync_copytop_view():
     try:
-        result=PAPER_MIRROR.cycle()
+        with _SCANNER_LOCK:
+            result=PAPER_MIRROR.cycle()
         monitor=result.get("price_monitor",{})
         status=("چرخه PAPER_MIRROR اجرا شد · تریدرهای رتبه‌بندی‌شده: {} · رویدادهای پردازش‌شده: {} · پوزیشن‌های قیمت‌سنجی‌شده: {} · خروج خودکار: {}.").format(
             result.get("copytop",{}).get("leaders_seen",0),result.get("events_processed",0),
@@ -456,7 +457,7 @@ def render_independent_radar_tab():
             "#ir-shell{background:#07111f!important;color:#e5edf7!important;font-family:Vazirmatn,Tahoma,Arial,sans-serif!important}"
         ).replace(".gradio-container{max-width:1480px!important;margin:auto!important}footer{display:none!important}", "")
         scoped_css = scoped_css.replace(".gradio-container *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}", "#ir-shell *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}")
-        scoped_css += "\n#ir-shell #paper-mirror-ledger,#ir-shell #paper-mirror-ledger *{color:#f8fafc!important}#ir-shell #paper-mirror-ledger th,#ir-shell #paper-mirror-ledger td,#ir-shell #paper-mirror-ledger p,#ir-shell #paper-mirror-ledger h3,#ir-shell #paper-mirror-ledger h4,#ir-shell #paper-mirror-ledger b{color:#f8fafc!important}#ir-shell #paper-mirror-ledger table{width:100%;border-collapse:collapse}#ir-shell #paper-mirror-ledger th,#ir-shell #paper-mirror-ledger td{border:1px solid #334155;padding:8px;text-align:right}#ir-shell #paper-mirror-ledger{background:#0b1728;border:1px solid #334155;border-radius:14px;padding:14px}\n"
+        scoped_css += "\n#paper-mirror-controls,#paper-mirror-controls *{color:#f8fafc!important}#paper-mirror-controls button{color:#f8fafc!important}\n#ir-shell #paper-mirror-ledger,#ir-shell #paper-mirror-ledger *{color:#f8fafc!important}#ir-shell #paper-mirror-ledger th,#ir-shell #paper-mirror-ledger td,#ir-shell #paper-mirror-ledger p,#ir-shell #paper-mirror-ledger h3,#ir-shell #paper-mirror-ledger h4,#ir-shell #paper-mirror-ledger b{color:#f8fafc!important}#ir-shell #paper-mirror-ledger table{width:100%;border-collapse:collapse}#ir-shell #paper-mirror-ledger th,#ir-shell #paper-mirror-ledger td{border:1px solid #334155;padding:8px;text-align:right}#ir-shell #paper-mirror-ledger{background:#0b1728;border:1px solid #334155;border-radius:14px;padding:14px}\n"
         gr.HTML("<style>" + scoped_css + "</style>")
         status=gr.Markdown("آماده؛ موتور مستقل و بدون اتصال معاملاتی.",elem_id="ir-status")
         with gr.Row(elem_id="ir-controls"):
@@ -479,9 +480,10 @@ def render_independent_radar_tab():
             chain=gr.Dropdown(choices=sorted(["solana","ethereum","base","bsc","arbitrum","polygon","optimism","avalanche","sui","ton"]),value="solana",label="شبکه واچ‌لیست")
             address=gr.Textbox(label="آدرس قرارداد",placeholder="Token contract address")
             add_btn=gr.Button("افزودن به واچ‌لیست")
-        gr.Markdown("### Smart Wallet & Trader Mirror · PAPER_MIRROR خودکار")
-        gr.Markdown("سرمایه پایه: **1,000 USDT** · Copy Multiplier: **0.25x** · سقف هر پوزیشن: **50 USDT** · ریسک مجاز: **حداکثر 1%** · SL: **-15%** · TP: **+45%** · FIRE AT **2 L** · اسکن و مدیریت موقعیت‌ها هر **۵ دقیقه**. ورود/خروج فقط شبیه‌سازی‌شده بر مبنای رویداد Copy.top و قیمت DexScreener است؛ هیچ سفارش واقعی یا تراکنش زنجیره‌ای ارسال نمی‌شود.")
-        copytop_sync_btn=gr.Button("اجرای چرخه PAPER_MIRROR اکنون",variant="primary")
+        with gr.Group(elem_id="paper-mirror-controls"):
+            gr.Markdown("### Smart Wallet & Trader Mirror · PAPER_MIRROR خودکار")
+            gr.Markdown("سرمایه پایه: **1,000 USDT** · Copy Multiplier: **0.25x** · سقف هر پوزیشن: **50 USDT** · ریسک مجاز: **حداکثر 1%** · SL: **-15%** · TP: **+45%** · FIRE AT **2 L** · اسکن و مدیریت موقعیت‌ها هر **۵ دقیقه**. ورود/خروج فقط شبیه‌سازی‌شده بر مبنای رویداد Copy.top و قیمت DexScreener است؛ هیچ سفارش واقعی یا تراکنش زنجیره‌ای ارسال نمی‌شود.")
+            copytop_sync_btn=gr.Button("اجرای چرخه PAPER_MIRROR اکنون",variant="primary")
         dashboard=gr.HTML(dashboard_html(),elem_id="ir-dashboard")
         copytop_sync_btn.click(sync_copytop_view,outputs=[status,dashboard])
         search_btn.click(do_search,inputs=query,outputs=[status,dashboard])
