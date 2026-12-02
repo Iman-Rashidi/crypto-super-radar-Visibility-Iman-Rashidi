@@ -78,7 +78,47 @@ class PaperMirrorEngine:
             c.execute("""CREATE TABLE IF NOT EXISTS paper_events(
                 event_key TEXT PRIMARY KEY, action TEXT NOT NULL, processed_at TEXT NOT NULL,
                 result TEXT NOT NULL)""")
+            c.execute("""CREATE TABLE IF NOT EXISTS paper_mirror_notion_outbox(
+                event_id TEXT PRIMARY KEY, event_type TEXT NOT NULL, payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL, delivered_at TEXT, last_error TEXT)""")
             c.execute("CREATE INDEX IF NOT EXISTS idx_paper_positions_status ON paper_positions(status,wallet,chain,token)")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_paper_notion_pending ON paper_mirror_notion_outbox(delivered_at,created_at)")
+
+    @staticmethod
+    def _account_equity(c):
+        realized = float(c.execute("SELECT COALESCE(SUM(pnl_usd),0) FROM paper_positions WHERE status='CLOSED'").fetchone()[0])
+        unrealized = float(c.execute("""SELECT COALESCE(SUM(notional_usd * (current_price / entry_price - 1)),0)
+            FROM paper_positions WHERE status='OPEN'""").fetchone()[0])
+        return round(STARTING_CAPITAL + realized + unrealized, 8)
+
+    @staticmethod
+    def _enqueue_notion_event(c, event_id, event_type, payload):
+        body = dict(payload)
+        body["event_id"] = event_id
+        body["event_type"] = event_type
+        c.execute("""INSERT OR IGNORE INTO paper_mirror_notion_outbox
+            (event_id,event_type,payload_json,created_at) VALUES(?,?,?,?)""",
+            (event_id, event_type, json.dumps(body, ensure_ascii=False, sort_keys=True), _now()))
+
+    def pending_notion_events(self, limit=25):
+        with self.db() as c:
+            rows = c.execute("""SELECT event_id,payload_json FROM paper_mirror_notion_outbox
+                WHERE delivered_at IS NULL ORDER BY created_at,event_id LIMIT ?""", (int(limit),)).fetchall()
+            return [{"event_id": r["event_id"], "payload": json.loads(r["payload_json"])} for r in rows]
+
+    def pending_notion_events_count(self):
+        with self.db() as c:
+            return int(c.execute("SELECT COUNT(*) FROM paper_mirror_notion_outbox WHERE delivered_at IS NULL").fetchone()[0])
+
+    def mark_notion_event_delivered(self, event_id):
+        with self.db() as c:
+            c.execute("UPDATE paper_mirror_notion_outbox SET delivered_at=?,last_error=NULL WHERE event_id=?",
+                      (_now(), event_id))
+
+    def mark_notion_event_error(self, event_id, error_type):
+        with self.db() as c:
+            c.execute("UPDATE paper_mirror_notion_outbox SET last_error=? WHERE event_id=?",
+                      (str(error_type)[:80], event_id))
 
     def _price(self, chain, token):
         response = self.session.get(DEX_URL + str(token), timeout=12,
@@ -140,6 +180,15 @@ class PaperMirrorEngine:
                 (event_key, event_key, wallet, event.get("name") or wallet, chain, token,
                  event.get("symbol"), price, price, notional, notional / price, stamp))
             c.execute("INSERT INTO paper_events VALUES(?,?,?,?)", (event_key, "BUY", stamp, "OPENED"))
+            payload = {
+                "occurred_at": stamp, "trader_name": event.get("name") or wallet,
+                "trader_wallet": wallet, "symbol": event.get("symbol") or token,
+                "chain": chain, "token": token, "entry_price": price, "exit_price": None,
+                "return_pct": None, "exit_reason": "OPENED",
+                "total_equity_usd": self._account_equity(c),
+                "position_id": event_key, "notional_usd": notional,
+            }
+            self._enqueue_notion_event(c, f"paper:{event_key}:OPEN", "OPEN", payload)
         return "OPENED"
 
     def _close(self, position, price, reason):
@@ -154,11 +203,26 @@ class PaperMirrorEngine:
                 (price, stamp, price, reason, ret, pnl, position["position_id"])).rowcount
             if not changed:
                 return "ALREADY_CLOSED"
-            trader = c.execute("SELECT loss_streak,status FROM paper_traders WHERE wallet=?", (position["wallet"],)).fetchone()
+            trader = c.execute("SELECT loss_streak,status,label FROM paper_traders WHERE wallet=?", (position["wallet"],)).fetchone()
             streak = int(trader["loss_streak"]) + 1 if outcome == "LOSS" else 0
-            status = "FIRED" if trader["status"] == "ACTIVE" and streak >= FIRE_AFTER_LOSSES else trader["status"]
+            was_active = trader["status"] == "ACTIVE"
+            status = "FIRED" if was_active and streak >= FIRE_AFTER_LOSSES else trader["status"]
             c.execute("UPDATE paper_traders SET loss_streak=?,status=?,updated_at=? WHERE wallet=?",
                       (streak, status, stamp, position["wallet"]))
+            common = {
+                "occurred_at": stamp, "trader_name": position.get("label") or trader["label"],
+                "trader_wallet": position["wallet"], "symbol": position.get("symbol") or position["token"],
+                "chain": position["chain"], "token": position["token"],
+                "entry_price": entry, "exit_price": float(price), "return_pct": ret,
+                "exit_reason": reason, "pnl_usd": pnl, "outcome": outcome,
+                "total_equity_usd": self._account_equity(c),
+                "position_id": position["position_id"], "notional_usd": float(position["notional_usd"]),
+            }
+            self._enqueue_notion_event(c, f"paper:{position['position_id']}:CLOSED", "CLOSED", common)
+            if was_active and status == "FIRED":
+                fired = dict(common)
+                fired["loss_streak"] = streak
+                self._enqueue_notion_event(c, f"paper:{position['wallet']}:FIRE:{stamp}", "FIRE_AT_2_LOSSES", fired)
         return {"status": "CLOSED", "reason": reason, "return_pct": ret, "pnl_usd": pnl,
                 "outcome": outcome, "loss_streak": streak, "trader_status": status}
 
