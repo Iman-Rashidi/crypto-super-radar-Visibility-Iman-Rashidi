@@ -123,6 +123,7 @@ if __name__ == "__main__":
 
 class Challenge1V2EasyDemoEntryModeTests(unittest.TestCase):
 
+    # Demo relaxes only the 15m EMA alignment gate; 1H ADX >= 18 remains mandatory.
     def test_alpha_demo_uses_1h_adx_gate_and_does_not_hard_block_on_15m_ema21(self):
         import os
         asof = pd.Timestamp("2026-11-23T12:00:00Z")
