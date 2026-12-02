@@ -74,6 +74,7 @@ class PaperMirrorTests(unittest.TestCase):
         self.assertAlmostEqual(row["pnl_usd"], -7.5)
 
     def test_two_consecutive_losses_fire_trader(self):
+        self.engine.session = FakeSession([100, 85, 100, 85])
         self.event("buy1")
         self.engine._process_events()
         self.engine._monitor_positions()
