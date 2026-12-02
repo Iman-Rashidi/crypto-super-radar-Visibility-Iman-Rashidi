@@ -163,6 +163,52 @@ class HyperliquidMirrorTests(unittest.TestCase):
         self.assertEqual(self.executor.orders[0]["side"], "buy")
         self.assertFalse(self.executor.orders[0]["reduce_only"])
 
+    def test_lock_to_armed_transition_rebaselines_all_open_positions_without_chasing(self):
+        p = profile(WALLET_A, [self.source_position(size="0.1", value="100", mark="1000")])
+        session = FakeSession({WALLET_A: p})
+        locked = CopyTopHyperliquidMirror(
+            self.db_path, session=session, executor=self.executor,
+            execute_enabled=False, now_fn=lambda: self.now, sleeper=lambda _: None,
+        )
+        first = locked.cycle()
+        self.assertEqual(first["status"], "BASELINE_RECORDED_NO_CHASE")
+        self.assertEqual(self.executor.orders, [])
+
+        # A position is opened while the mirror is locked; it must become baseline.
+        p["live"]["positions"] = [
+            self.source_position(size="0.2", value="200", mark="1000"),
+            self.source_position(coin="ETH", size="1", value="100", mark="100"),
+        ]
+        locked.cycle()
+        self.assertEqual(self.executor.orders, [])
+
+        armed = CopyTopHyperliquidMirror(
+            self.db_path, session=session, executor=self.executor,
+            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None,
+        )
+        rearm = armed.cycle()
+        self.assertEqual(rearm["status"], "MIRROR_ARMED_BASELINE_RECORDED_NO_CHASE")
+        self.assertEqual(rearm["orders_submitted"], 0)
+        self.assertEqual(self.executor.orders, [])
+        self.assertEqual(armed._mirror_armed_wallet(), WALLET_A)
+        with armed.db() as c:
+            rows = {r["coin"]: dict(r) for r in c.execute(
+                "SELECT coin,source_size,mirror_armed FROM hl_source_positions WHERE wallet=?",
+                (WALLET_A,),
+            )}
+        self.assertEqual(rows["BTC"]["source_size"], "0.2")
+        self.assertEqual(rows["ETH"]["source_size"], "1")
+        self.assertEqual(rows["BTC"]["mirror_armed"], 0)
+        self.assertEqual(rows["ETH"]["mirror_armed"], 0)
+
+        # Only a post-arm change is eligible for mirroring.
+        p["live"]["positions"][0]["size"] = 0.3
+        p["live"]["positions"][0]["positionValue"] = 300
+        result = armed.cycle()
+        self.assertEqual(result["status"], "MIRROR_CYCLE_COMPLETE")
+        self.assertEqual(result["orders_submitted"], 1)
+        self.assertEqual(len(self.executor.orders), 1)
+
     def test_partial_source_reduction_uses_reduce_only_delta(self):
         p = profile(WALLET_A)
         session = FakeSession({WALLET_A: p})

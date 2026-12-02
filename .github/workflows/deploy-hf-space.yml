@@ -20,6 +20,7 @@ on:
       - tests/test_hf_space_deployment.py
       - tests/test_independent_radar.py
       - tests/test_independent_radar_telegram_digest.py
+      - tests/test_copytop_hyperliquid_mirror.py
       - scripts/rebuild_source_archive.py
       - .github/workflows/deploy-hf-space.yml
   workflow_dispatch:
@@ -90,6 +91,7 @@ jobs:
           python -m unittest discover -s tests -p "test_paper_mirror_engine.py" -v
           python -m unittest discover -s tests -p "test_copytop_fifo.py" -v
           python -m unittest discover -s tests -p "test_x_viral_radar.py" -v
+          python -m unittest discover -s tests -p "test_copytop_hyperliquid_mirror.py" -v
 
 
   deploy:

@@ -301,15 +301,33 @@ class CopyTopHyperliquidMirror:
             }
         return result
 
+    def _mirror_armed_wallet(self):
+        with self.db() as c:
+            row = c.execute("SELECT value FROM hl_mirror_meta WHERE key='mirror_armed'").fetchone()
+        return str(row["value"]) if row else ""
+
+    def _set_mirror_armed_wallet(self, wallet):
+        with self.db() as c:
+            c.execute("""INSERT INTO hl_mirror_meta(key,value) VALUES('mirror_armed',?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (wallet or "",))
+
     def _baseline_positions(self, wallet, source_positions):
+        """Snapshot every tracked source leg so re-arming never chases stale exposure."""
         stamp = _now()
         with self.db() as c:
-            for coin, pos in source_positions.items():
+            known = {str(r["coin"]) for r in c.execute(
+                "SELECT coin FROM hl_source_positions WHERE wallet=?", (wallet,)
+            )}
+            for coin in sorted(known | set(source_positions)):
+                pos = source_positions.get(coin)
+                size = str(pos["size"]) if pos else "0"
+                value = str(pos["value_usd"]) if pos else "0"
+                dex = str(pos["dex"]) if pos else ""
                 c.execute("""INSERT INTO hl_source_positions(wallet,coin,source_size,source_value_usd,dex,mirror_armed,updated_at)
                     VALUES(?,?,?,?,?,0,?) ON CONFLICT(wallet,coin) DO UPDATE SET
                     source_size=excluded.source_size,source_value_usd=excluded.source_value_usd,
-                    dex=excluded.dex,updated_at=excluded.updated_at""",
-                    (wallet, coin, str(pos["size"]), str(pos["value_usd"]), pos["dex"], stamp))
+                    dex=excluded.dex,mirror_armed=0,updated_at=excluded.updated_at""",
+                    (wallet, coin, size, value, dex, stamp))
             c.execute("""INSERT INTO hl_mirror_meta(key,value) VALUES(?, '1')
                 ON CONFLICT(key) DO UPDATE SET value='1'""", (f"baseline:{wallet}",))
 
@@ -593,10 +611,24 @@ class CopyTopHyperliquidMirror:
                                         (f"baseline:{selected}",)).fetchone()
             if not initialized:
                 self._baseline_positions(selected, source_positions)
+                self._set_mirror_armed_wallet(selected if self.execute_enabled else "")
                 self._set_active_wallet(selected)
                 return {"status": "BASELINE_RECORDED_NO_CHASE", "leaders_seen": len(leaders),
                         "selected_wallet": selected, "source_positions": len(source_positions),
                         "fill_result": fill_result, "orders_submitted": 0}
+            # Any lock->armed transition (or leader change) creates a fresh snapshot.
+            # Positions already open at that instant are baseline, never entry signals.
+            armed_wallet = self._mirror_armed_wallet()
+            if not self.execute_enabled:
+                self._set_mirror_armed_wallet("")
+            elif armed_wallet != selected:
+                self._baseline_positions(selected, source_positions)
+                self._set_mirror_armed_wallet(selected)
+                self._set_active_wallet(selected)
+                return {"status": "MIRROR_ARMED_BASELINE_RECORDED_NO_CHASE",
+                        "leaders_seen": len(leaders), "selected_wallet": selected,
+                        "source_positions": len(source_positions), "fill_result": fill_result,
+                        "orders_submitted": 0, "execution_enabled": True}
             self._set_active_wallet(selected)
             coins = set(source_positions)
             with self.db() as c:
