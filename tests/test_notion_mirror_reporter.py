@@ -55,6 +55,32 @@ class NotionMirrorReporterTests(unittest.TestCase):
         self.assertFalse(reporter.configured)
         self.assertEqual(reporter.publish(self.event()), "NOT_CONFIGURED")
 
+    def test_notion_api_token_alias_is_supported(self):
+        previous = os.environ.get("NOTION_API_TOKEN")
+        os.environ["NOTION_API_TOKEN"] = "alias-token"
+        try:
+            reporter = NotionMirrorReporter(token="", page_id="page-id", session=FakeNotionSession())
+            self.assertTrue(reporter.configured)
+            self.assertEqual(reporter.token, "alias-token")
+        finally:
+            if previous is None:
+                os.environ.pop("NOTION_API_TOKEN", None)
+            else:
+                os.environ["NOTION_API_TOKEN"] = previous
+
+    def test_csr_notion_token_alias_is_supported(self):
+        previous = os.environ.get("CSR_NOTION_TOKEN")
+        os.environ["CSR_NOTION_TOKEN"] = "csr-token"
+        try:
+            reporter = NotionMirrorReporter(token="", page_id="page-id", session=FakeNotionSession())
+            self.assertTrue(reporter.configured)
+            self.assertEqual(reporter.token, "csr-token")
+        finally:
+            if previous is None:
+                os.environ.pop("CSR_NOTION_TOKEN", None)
+            else:
+                os.environ["CSR_NOTION_TOKEN"] = previous
+
     def test_outbox_flush_marks_published_event_delivered(self):
         with tempfile.TemporaryDirectory() as tmp:
             engine = PaperMirrorEngine(os.path.join(tmp, "mirror.sqlite3"), copytop=object())

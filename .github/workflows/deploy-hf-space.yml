@@ -95,6 +95,7 @@ jobs:
           python -m unittest discover -s tests -p "test_copytop_fifo.py" -v
           python -m unittest discover -s tests -p "test_x_viral_radar.py" -v
           python -m unittest discover -s tests -p "test_copytop_hyperliquid_mirror.py" -v
+          python -m unittest discover -s tests -p "test_notion_mirror_reporter.py" -v
           python -m unittest discover -s tests -p "test_deribit_testnet_executor.py" -v
 
 
@@ -116,7 +117,7 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN || secrets.NOTION_API_KEY }}
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN || secrets.NOTION_API_KEY || secrets.NOTION_API_TOKEN || secrets.CSR_NOTION_TOKEN || secrets.NOTION_INTEGRATION_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail

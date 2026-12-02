@@ -25,7 +25,7 @@ COPYTOP_BASE_URL = "https://copy.top/v1"
 SUPPORTED_SYMBOLS = {"BTC", "ETH", "SOL", "XRP"}
 POLL_SECONDS = 60
 MAX_LEADERS = 10
-MAX_CURRENT_LEVERAGE = Decimal("3")
+MAX_SOURCE_LEVERAGE = Decimal("25")
 MIN_SCORE = Decimal("60")
 MIN_PROFIT_FACTOR = Decimal("1.2")
 MAX_DRAWDOWN_PCT = Decimal("15")
@@ -229,7 +229,7 @@ class CopyTopHyperliquidMirror:
             return False
         if _decimal(metrics.get("maxDd30dPct")) > MAX_DRAWDOWN_PCT:
             return False
-        if _decimal(metrics.get("leverageUsual")) > MAX_CURRENT_LEVERAGE:
+        if _decimal(metrics.get("leverageUsual")) > MAX_SOURCE_LEVERAGE:
             return False
         last_fill = _timestamp(metrics.get("lastFillAt"))
         if not last_fill:
@@ -241,7 +241,7 @@ class CopyTopHyperliquidMirror:
         if not isinstance(positions, list):
             return False
         # Reject the entire leader if any live leg is using leverage above the cap.
-        if any(_decimal(p.get("leverage")) > MAX_CURRENT_LEVERAGE for p in positions if isinstance(p, dict)):
+        if any(_decimal(p.get("leverage")) > MAX_SOURCE_LEVERAGE for p in positions if isinstance(p, dict)):
             return False
         wallet = str(row.get("address") or "").lower()
         if len(wallet) != 42 or not wallet.startswith("0x"):

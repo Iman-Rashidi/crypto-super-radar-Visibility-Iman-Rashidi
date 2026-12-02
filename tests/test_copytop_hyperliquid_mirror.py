@@ -261,8 +261,18 @@ class HyperliquidMirrorTests(unittest.TestCase):
         self.assertEqual(mirror._leader_state(WALLET_A)["status"], "FIRED")
         self.assertEqual(mirror._leader_state(WALLET_A)["loss_streak"], 2)
 
-    def test_high_leverage_leader_is_rejected(self):
+    def test_high_leverage_source_leader_up_to_25x_is_eligible(self):
         p = profile(WALLET_A, [self.source_position(leverage=20)])
+        p["profile"]["metrics"]["leverageUsual"] = 20
+        mirror = self.make_mirror({WALLET_A: p})
+        result = mirror.cycle()
+        self.assertEqual(result["status"], "BASELINE_RECORDED_NO_CHASE")
+        self.assertEqual(result["selected_wallet"], WALLET_A)
+        self.assertEqual(result["orders_submitted"], 0)
+
+    def test_source_leverage_above_25x_is_rejected(self):
+        p = profile(WALLET_A, [self.source_position(leverage=26)])
+        p["profile"]["metrics"]["leverageUsual"] = 26
         mirror = self.make_mirror({WALLET_A: p})
         result = mirror.cycle()
         self.assertEqual(result["status"], "NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT")

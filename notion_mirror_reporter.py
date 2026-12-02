@@ -18,7 +18,7 @@ NOTION_API_VERSION = "2022-06-28"
 
 class NotionMirrorReporter:
     def __init__(self, token=None, page_id=None, session=None):
-        self.token = (token or os.getenv("NOTION_TOKEN") or os.getenv("NOTION_API_KEY") or "").strip()
+        self.token = (token or os.getenv("NOTION_TOKEN") or os.getenv("NOTION_API_KEY") or os.getenv("NOTION_API_TOKEN") or os.getenv("CSR_NOTION_TOKEN") or os.getenv("NOTION_INTEGRATION_TOKEN") or "").strip()
         self.page_id = (page_id or os.getenv("NOTION_PAPER_MIRROR_PAGE_ID") or NOTION_PAGE_ID).replace("-", "")
         self.session = session or requests.Session()
 
