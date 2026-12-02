@@ -1,0 +1,36 @@
+name: Independent Radar Hugging Face Keep-Alive
+
+on:
+  schedule:
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: independent-radar-hf-keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping-space:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Wake and verify the public Hugging Face Space
+        shell: bash
+        env:
+          SPACE_URL: https://iman121-crypto-super-radar-dashboard.hf.space/
+        run: |
+          set -euo pipefail
+          for attempt in {1..5}; do
+            code="$(curl --location --silent --show-error --output /tmp/space.html --write-out '%{http_code}' --connect-timeout 15 --max-time 45 "$SPACE_URL" || true)"
+            if [[ "$code" == "200" ]]; then
+              echo "Hugging Face Space responded with HTTP 200."
+              exit 0
+            fi
+            echo "Space probe attempt $attempt returned HTTP ${code:-unknown}; retrying."
+            sleep 20
+          done
+          echo "Hugging Face Space did not return HTTP 200 after wake-up retries."
+          exit 1
