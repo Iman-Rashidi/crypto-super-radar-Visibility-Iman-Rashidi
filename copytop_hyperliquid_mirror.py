@@ -1,0 +1,674 @@
+"""Copy.top Hyperliquid leader mirror to Deribit Testnet.
+
+Read-only public source feed; order execution is opt-in and hard-pinned to the
+Deribit Testnet adapter. One leader is mirrored at a time because Deribit
+positions are netted per instrument and cannot safely isolate multiple leaders.
+Existing source positions are baselined, not chased on first observation.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_DOWN
+from pathlib import Path
+
+import requests
+
+from deribit_testnet_executor import DeribitTestnetExecutor
+
+COPYTOP_BASE_URL = "https://copy.top/v1"
+SUPPORTED_SYMBOLS = {"BTC", "ETH", "SOL", "XRP"}
+POLL_SECONDS = 60
+MAX_LEADERS = 10
+MAX_CURRENT_LEVERAGE = Decimal("3")
+MIN_SCORE = Decimal("60")
+MIN_PROFIT_FACTOR = Decimal("1.2")
+MAX_DRAWDOWN_PCT = Decimal("15")
+MAX_FILL_AGE_SECONDS = 1800
+COPY_MULTIPLIER = Decimal("0.25")
+MAX_POSITION_USD = Decimal("50")
+FIRE_AFTER_LOSSES = 2
+
+
+def _decimal(value, default="0"):
+    try:
+        result = Decimal(str(value if value is not None else default))
+        return result if result.is_finite() else Decimal(default)
+    except Exception:
+        return Decimal(default)
+
+
+def _timestamp(value):
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+class CopyTopHyperliquidMirror:
+    """Select a risk-gated Hyperliquid leader and mirror its net positions."""
+
+    def __init__(
+        self, db_path, session=None, executor=None, base_url=COPYTOP_BASE_URL,
+        execute_enabled=None, copy_multiplier=COPY_MULTIPLIER,
+        max_position_usd=MAX_POSITION_USD, max_leaders=MAX_LEADERS,
+        now_fn=None, sleeper=None,
+    ):
+        self.path = str(db_path)
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self.session = session or requests.Session()
+        self.base_url = base_url.rstrip("/")
+        self.executor = executor or DeribitTestnetExecutor(
+            instrument_map={
+                "BTC": "BTC-PERPETUAL",
+                "ETH": "ETH-PERPETUAL",
+                "SOL": "SOL_USDC-PERPETUAL",
+                "XRP": "XRP_USDC-PERPETUAL",
+            },
+            max_order_usd=str(max_position_usd),
+            copy_multiplier=str(copy_multiplier),
+        )
+        copy_requested = (
+            str(os.getenv("DERIBIT_TESTNET_COPY_ENABLED", "")).lower() == "true"
+            if execute_enabled is None else bool(execute_enabled)
+        )
+        self.execution_gate_error = ""
+        if copy_requested and not getattr(self.executor, "orders_enabled", False):
+            self.execution_gate_error = "DERIBIT_TESTNET_ORDER_GATE_CLOSED"
+        self.execute_enabled = bool(copy_requested and getattr(self.executor, "orders_enabled", False))
+        self.copy_multiplier = _decimal(copy_multiplier)
+        self.max_position_usd = _decimal(max_position_usd)
+        self.max_leaders = max(1, min(int(max_leaders), 10))
+        self.now_fn = now_fn or (lambda: datetime.now(timezone.utc))
+        self.sleeper = sleeper or time.sleep
+        if self.copy_multiplier <= 0 or self.copy_multiplier > 1 or self.max_position_usd <= 0:
+            raise ValueError("invalid copy sizing configuration")
+        self.init_db()
+
+    @contextmanager
+    def db(self):
+        conn = sqlite3.connect(self.path, timeout=20)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def init_db(self):
+        with self.db() as c:
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("""CREATE TABLE IF NOT EXISTS hl_mirror_meta(
+                key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
+            c.execute("""CREATE TABLE IF NOT EXISTS hl_mirror_leaders(
+                wallet TEXT PRIMARY KEY, label TEXT, status TEXT NOT NULL DEFAULT 'ACTIVE',
+                loss_streak INTEGER NOT NULL DEFAULT 0, score REAL, updated_at TEXT NOT NULL,
+                profile_json TEXT NOT NULL)""")
+            c.execute("""CREATE TABLE IF NOT EXISTS hl_mirror_fills(
+                fill_key TEXT PRIMARY KEY, wallet TEXT NOT NULL, coin TEXT NOT NULL,
+                closed_pnl REAL NOT NULL, fill_at TEXT NOT NULL, outcome TEXT NOT NULL)""")
+            c.execute("""CREATE TABLE IF NOT EXISTS hl_source_positions(
+                wallet TEXT NOT NULL, coin TEXT NOT NULL, source_size TEXT NOT NULL,
+                source_value_usd TEXT NOT NULL, dex TEXT NOT NULL DEFAULT '',
+                mirror_armed INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL, PRIMARY KEY(wallet,coin))""")
+            columns = {row[1] for row in c.execute("PRAGMA table_info(hl_source_positions)")}
+            if "mirror_armed" not in columns:
+                c.execute("ALTER TABLE hl_source_positions ADD COLUMN mirror_armed INTEGER NOT NULL DEFAULT 0")
+            c.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_positions(
+                wallet TEXT NOT NULL, coin TEXT NOT NULL, instrument_name TEXT NOT NULL,
+                side TEXT NOT NULL, target_amount TEXT NOT NULL, updated_at TEXT NOT NULL,
+                PRIMARY KEY(wallet,coin))""")
+            c.execute("""CREATE TABLE IF NOT EXISTS hl_mirror_events(
+                event_key TEXT PRIMARY KEY, wallet TEXT NOT NULL, coin TEXT NOT NULL,
+                action TEXT NOT NULL, status TEXT NOT NULL, payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL)""")
+            c.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_fills(
+                trade_id TEXT PRIMARY KEY, wallet TEXT NOT NULL, coin TEXT NOT NULL,
+                instrument_name TEXT NOT NULL, order_id TEXT NOT NULL, direction TEXT,
+                amount TEXT, price TEXT, realized_pnl TEXT, pnl_currency TEXT,
+                fee TEXT, fee_currency TEXT, traded_at TEXT NOT NULL)""")
+
+    def _get(self, path, params=None):
+        response = self.session.get(
+            f"{self.base_url}/{path.lstrip('/')}",
+            params=params or {}, timeout=15,
+            headers={"Accept": "application/json", "User-Agent": "IndependentRadar-HyperliquidMirror/1.0"},
+        )
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict):
+            raise RuntimeError("COPYTOP_RESPONSE_INVALID")
+        return data
+
+    def leaderboard(self):
+        data = self._get("hyperliquid/traders", {
+            "window": "30d", "sort": "pnl", "limit": self.max_leaders,
+        })
+        rows = data.get("traders")
+        if not isinstance(rows, list):
+            raise RuntimeError("COPYTOP_HYPERLIQUID_LEADERBOARD_INVALID")
+        return rows
+
+    def trader_profile(self, wallet):
+        return self._get(f"hyperliquid/traders/{wallet}")
+
+    def _record_fills(self, wallet, fills):
+        new_losses = 0
+        processed = 0
+        rows = sorted(
+            [x for x in (fills or []) if isinstance(x, dict)],
+            key=lambda x: int(x.get("time") or 0),
+        )
+        with self.db() as c:
+            for fill in rows:
+                direction = str(fill.get("dir") or "")
+                if not direction.lower().startswith("close"):
+                    continue
+                pnl = _decimal(fill.get("closedPnl"))
+                if pnl == 0:
+                    continue
+                key_data = "|".join(str(fill.get(k, "")) for k in (
+                    "time", "coin", "side", "dir", "px", "size", "closedPnl"
+                ))
+                fill_key = hashlib.sha256((wallet + "|" + key_data).encode()).hexdigest()
+                outcome = "LOSS" if pnl < 0 else "WIN"
+                cur = c.execute(
+                    "INSERT OR IGNORE INTO hl_mirror_fills VALUES(?,?,?,?,?,?)",
+                    (fill_key, wallet, str(fill.get("coin") or ""), float(pnl),
+                     datetime.fromtimestamp(int(fill.get("time") or 0) / 1000, timezone.utc).isoformat(),
+                     outcome),
+                )
+                if not cur.rowcount:
+                    continue
+                processed += 1
+                row = c.execute(
+                    "SELECT loss_streak,status FROM hl_mirror_leaders WHERE wallet=?",
+                    (wallet,),
+                ).fetchone()
+                if not row:
+                    continue
+                if row["status"] == "FIRED":
+                    continue
+                streak = int(row["loss_streak"]) + 1 if outcome == "LOSS" else 0
+                status = "FIRED" if streak >= FIRE_AFTER_LOSSES else "ACTIVE"
+                c.execute(
+                    "UPDATE hl_mirror_leaders SET loss_streak=?,status=?,updated_at=? WHERE wallet=?",
+                    (streak, status, _now(), wallet),
+                )
+                if status == "FIRED":
+                    new_losses += 1
+        return {"processed_close_fills": processed, "fired": bool(new_losses)}
+
+    def _eligible(self, row, profile_data):
+        profile = profile_data.get("profile") or {}
+        metrics = profile.get("metrics") or {}
+        live = profile_data.get("live") or {}
+        if profile.get("isActive") is not True or live.get("degraded") is True:
+            return False
+        if _decimal(metrics.get("score")) < MIN_SCORE:
+            return False
+        if _decimal(metrics.get("profitFactor")) < MIN_PROFIT_FACTOR:
+            return False
+        if _decimal(metrics.get("maxDd30dPct")) > MAX_DRAWDOWN_PCT:
+            return False
+        if _decimal(metrics.get("leverageUsual")) > MAX_CURRENT_LEVERAGE:
+            return False
+        last_fill = _timestamp(metrics.get("lastFillAt"))
+        if not last_fill:
+            return False
+        age = (self.now_fn().astimezone(timezone.utc) - last_fill).total_seconds()
+        if age < 0 or age > MAX_FILL_AGE_SECONDS:
+            return False
+        positions = live.get("positions")
+        if not isinstance(positions, list):
+            return False
+        # Reject the entire leader if any live leg is using leverage above the cap.
+        if any(_decimal(p.get("leverage")) > MAX_CURRENT_LEVERAGE for p in positions if isinstance(p, dict)):
+            return False
+        wallet = str(row.get("address") or "").lower()
+        if len(wallet) != 42 or not wallet.startswith("0x"):
+            return False
+        return True
+
+    def _leader_state(self, wallet):
+        with self.db() as c:
+            row = c.execute("SELECT * FROM hl_mirror_leaders WHERE wallet=?", (wallet,)).fetchone()
+        return dict(row) if row else None
+
+    def _upsert_leader(self, wallet, profile_data):
+        profile = profile_data.get("profile") or {}
+        with self.db() as c:
+            c.execute("""INSERT INTO hl_mirror_leaders(wallet,label,status,loss_streak,score,updated_at,profile_json)
+                VALUES(?,?, 'ACTIVE',0,?,?,?)
+                ON CONFLICT(wallet) DO UPDATE SET label=excluded.label,score=excluded.score,
+                updated_at=excluded.updated_at,profile_json=excluded.profile_json""",
+                (wallet, profile.get("displayName") or wallet,
+                 float(_decimal((profile.get("metrics") or {}).get("score"))),
+                 _now(), json.dumps(profile_data, sort_keys=True)))
+            c.execute("UPDATE hl_mirror_leaders SET status='ACTIVE' WHERE wallet=? AND status!='FIRED'",
+                      (wallet,))
+
+    def _active_wallet(self):
+        with self.db() as c:
+            row = c.execute("SELECT value FROM hl_mirror_meta WHERE key='active_wallet'").fetchone()
+        return str(row["value"]) if row else ""
+
+    def _set_active_wallet(self, wallet):
+        with self.db() as c:
+            c.execute("""INSERT INTO hl_mirror_meta(key,value) VALUES('active_wallet',?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (wallet or "",))
+
+    def _instrument(self, coin):
+        mapping = getattr(self.executor, "instrument_map", {}) or {}
+        return mapping.get(coin)
+
+    @staticmethod
+    def _source_position_map(live):
+        result = {}
+        for pos in live.get("positions") or []:
+            if not isinstance(pos, dict):
+                continue
+            coin = str(pos.get("coin") or "").upper()
+            dex = str(pos.get("dex") or "")
+            size = _decimal(pos.get("size"))
+            if coin not in SUPPORTED_SYMBOLS or dex or size == 0:
+                continue
+            mark = _decimal(pos.get("markPx"))
+            value = abs(_decimal(pos.get("positionValue"))) or abs(size * mark)
+            if value <= 0 or mark <= 0:
+                continue
+            result[coin] = {
+                "coin": coin, "size": size, "value_usd": value,
+                "mark_price": mark, "dex": dex,
+            }
+        return result
+
+    def _baseline_positions(self, wallet, source_positions):
+        stamp = _now()
+        with self.db() as c:
+            for coin, pos in source_positions.items():
+                c.execute("""INSERT INTO hl_source_positions(wallet,coin,source_size,source_value_usd,dex,mirror_armed,updated_at)
+                    VALUES(?,?,?,?,?,0,?) ON CONFLICT(wallet,coin) DO UPDATE SET
+                    source_size=excluded.source_size,source_value_usd=excluded.source_value_usd,
+                    dex=excluded.dex,updated_at=excluded.updated_at""",
+                    (wallet, coin, str(pos["size"]), str(pos["value_usd"]), pos["dex"], stamp))
+            c.execute("""INSERT INTO hl_mirror_meta(key,value) VALUES(?, '1')
+                ON CONFLICT(key) DO UPDATE SET value='1'""", (f"baseline:{wallet}",))
+
+    def _source_delta(self, wallet, coin, current):
+        with self.db() as c:
+            row = c.execute("SELECT source_size,mirror_armed FROM hl_source_positions WHERE wallet=? AND coin=?",
+                            (wallet, coin)).fetchone()
+        previous = _decimal(row["source_size"]) if row else Decimal("0")
+        current_size = current["size"] if current else Decimal("0")
+        armed = bool(row["mirror_armed"]) if row else False
+        if current_size != previous:
+            armed = True
+        with self.db() as c:
+            c.execute("""INSERT INTO hl_source_positions(wallet,coin,source_size,source_value_usd,dex,mirror_armed,updated_at)
+                VALUES(?,?,?,?,?,?,?) ON CONFLICT(wallet,coin) DO UPDATE SET
+                source_size=excluded.source_size,source_value_usd=excluded.source_value_usd,
+                dex=excluded.dex,mirror_armed=excluded.mirror_armed,updated_at=excluded.updated_at""",
+                (wallet, coin, str(current_size), str(current["value_usd"] if current else 0),
+                 str(current["dex"] if current else ""), int(armed), _now()))
+        return previous, current_size, armed
+
+    def _target_amount(self, coin, source_position):
+        if not source_position:
+            return Decimal("0")
+        allocation = min(source_position["value_usd"] * self.copy_multiplier, self.max_position_usd)
+        return self.executor.amount_for_usd(coin, allocation)
+
+    def _wait_order(self, result, requested_amount):
+        order = result.get("order") if isinstance(result, dict) else None
+        order = order if isinstance(order, dict) else (result if isinstance(result, dict) else {})
+        order_id = order.get("order_id")
+        if not order_id:
+            raise RuntimeError("DERIBIT_ORDER_ID_MISSING")
+        state = None
+        for _ in range(10):
+            state = self.executor.get_order_state(order_id)
+            if str(state.get("order_state", "")).lower() in {"filled", "cancelled", "rejected"}:
+                break
+            self.sleeper(0.5)
+        filled = _decimal(state.get("filled_amount")) if isinstance(state, dict) else Decimal("0")
+        if filled < requested_amount:
+            if str(state.get("order_state", "")).lower() not in {"cancelled", "rejected"}:
+                self.executor.cancel_order(order_id)
+            return {"status": "PARTIAL_OR_UNFILLED", "filled_amount": str(filled)}
+        return {"status": "FILLED", "filled_amount": str(filled), "order_id": order_id}
+
+    def _get_target_size(self, instrument):
+        position = self.executor.get_position(instrument)
+        return _decimal(position.get("size"))
+
+    def _record_order_fills(self, order_id, wallet, coin, instrument):
+        try:
+            fills = self.executor.get_user_trades_by_order(order_id)
+        except Exception as exc:
+            self._record_event(
+                hashlib.sha256((str(order_id) + "|PNL_PENDING").encode()).hexdigest(),
+                wallet, coin, "PNL", "PNL_UNAVAILABLE",
+                {"order_id": str(order_id), "reason": type(exc).__name__},
+            )
+            return {"status": "PNL_UNAVAILABLE", "reason": type(exc).__name__}
+        total = Decimal("0")
+        currencies = set()
+        with self.db() as c:
+            for fill in fills:
+                trade_id = str(fill.get("trade_id") or fill.get("id") or "")
+                if not trade_id:
+                    continue
+                pnl = _decimal(fill.get("profit_loss"))
+                currency = str(fill.get("profit_loss_currency") or fill.get("fee_currency") or "")
+                currencies.add(currency)
+                total += pnl
+                c.execute("""INSERT OR IGNORE INTO hl_deribit_fills
+                    (trade_id,wallet,coin,instrument_name,order_id,direction,amount,price,
+                     realized_pnl,pnl_currency,fee,fee_currency,traded_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (trade_id, wallet, coin, instrument, str(order_id),
+                     str(fill.get("direction") or ""), str(fill.get("amount") or ""),
+                     str(fill.get("price") or ""), str(pnl), currency,
+                     str(fill.get("fee") or ""), str(fill.get("fee_currency") or ""),
+                     str(fill.get("timestamp") or _now())))
+        return {"status": "RECORDED", "trade_count": len(fills),
+                "realized_pnl": str(total), "pnl_currencies": sorted(currencies)}
+
+    def _place(self, instrument, side, amount, *, reduce_only=False, label, wallet, coin):
+        result = self.executor.submit_order(
+            instrument_name=instrument, side=side, amount=amount,
+            label=label, reduce_only=reduce_only,
+        )
+        outcome = self._wait_order(result, amount)
+        if outcome.get("status") == "FILLED":
+            outcome["pnl"] = self._record_order_fills(outcome["order_id"], wallet, coin, instrument)
+        return outcome
+
+    def _close_full(self, wallet, coin, instrument):
+        current = self._get_target_size(instrument)
+        if current == 0:
+            return {"status": "ALREADY_FLAT"}
+        result = self.executor.close_position(instrument)
+        outcome = self._wait_order(result, abs(current))
+        if outcome.get("status") != "FILLED":
+            return outcome
+        actual = self._get_target_size(instrument)
+        if actual != 0:
+            return {"status": "CLOSE_NOT_CONFIRMED", "actual_size": str(actual)}
+        outcome["pnl"] = self._record_order_fills(outcome["order_id"], wallet, coin, instrument)
+        return outcome
+
+    def _sync_deribit_position(self, wallet, coin, source_position):
+        instrument = self._instrument(coin)
+        if not instrument:
+            return {"status": "UNMAPPED_INSTRUMENT", "coin": coin}
+        desired_amount = self._target_amount(coin, source_position)
+        desired_sign = Decimal("0") if not source_position else (
+            Decimal("1") if source_position["size"] > 0 else Decimal("-1")
+        )
+        current_size = self._get_target_size(instrument)
+        event_material = f"{wallet}|{coin}|{source_position['size'] if source_position else 0}|{desired_amount}"
+        event_key = hashlib.sha256(event_material.encode()).hexdigest()
+        if not self.execute_enabled:
+            return {"status": "READ_ONLY_CHANGE_DETECTED", "coin": coin,
+                    "source_size": str(source_position["size"] if source_position else 0),
+                    "desired_amount": str(desired_amount), "order_submitted": False}
+        tracked = self._mirror_position(wallet, coin)
+        if current_size != 0 and not tracked:
+            return {"status": "EXISTING_DERIBIT_POSITION_CONFLICT", "coin": coin}
+        current_sign = Decimal("1") if current_size > 0 else (Decimal("-1") if current_size < 0 else Decimal("0"))
+        desired_signed = desired_sign * desired_amount
+        if current_sign and desired_sign and current_sign != desired_sign:
+            close_result = self._close_full(wallet, coin, instrument)
+            if close_result.get("status") not in {"FILLED", "ALREADY_FLAT"}:
+                return {"status": "CLOSE_NOT_CONFIRMED", "coin": coin, "close_result": close_result}
+            current_size = Decimal("0")
+            current_sign = Decimal("0")
+        if desired_signed == current_size:
+            self._save_mirror_position(wallet, coin, instrument, desired_sign, desired_amount)
+            return {"status": "ALREADY_SYNCED", "coin": coin}
+        delta = abs(desired_signed - current_size)
+        if delta <= 0:
+            return {"status": "NO_CHANGE", "coin": coin}
+        label = "hl-" + event_key[:28]
+        if desired_signed == 0 or (current_sign and abs(desired_signed) < abs(current_size)):
+            if abs(current_size) <= delta:
+                close_result = self._close_full(wallet, coin, instrument)
+                if close_result.get("status") not in {"FILLED", "ALREADY_FLAT"}:
+                    return {"status": "CLOSE_NOT_CONFIRMED", "coin": coin, "close_result": close_result}
+            else:
+                close_side = "sell" if current_size > 0 else "buy"
+                result = self._place(instrument, close_side, delta, reduce_only=True, label=label,
+                                     wallet=wallet, coin=coin)
+                if result["status"] != "FILLED":
+                    return {"status": result["status"], "coin": coin}
+        else:
+            open_side = "buy" if desired_signed > 0 else "sell"
+            result = self._place(instrument, open_side, delta, label=label, wallet=wallet, coin=coin)
+            if result["status"] != "FILLED":
+                return {"status": result["status"], "coin": coin}
+        actual = self._get_target_size(instrument)
+        if actual != desired_signed:
+            return {"status": "POSITION_RECONCILIATION_PENDING", "coin": coin,
+                    "expected_size": str(desired_signed), "actual_size": str(actual)}
+        self._save_mirror_position(wallet, coin, instrument, desired_sign, desired_amount)
+        self._record_event(event_key, wallet, coin, "SYNC", "CONFIRMED", {
+            "instrument": instrument, "desired_size": str(desired_signed),
+            "actual_size": str(actual), "reduce_only_close": desired_signed == 0,
+        })
+        return {"status": "SYNCED", "coin": coin, "instrument": instrument,
+                "target_size": str(actual), "order_submitted": True}
+
+    def _mirror_position(self, wallet, coin):
+        with self.db() as c:
+            row = c.execute("SELECT * FROM hl_deribit_positions WHERE wallet=? AND coin=?",
+                            (wallet, coin)).fetchone()
+        return dict(row) if row else None
+
+    def _save_mirror_position(self, wallet, coin, instrument, side, amount):
+        with self.db() as c:
+            if amount == 0:
+                c.execute("DELETE FROM hl_deribit_positions WHERE wallet=? AND coin=?", (wallet, coin))
+            else:
+                c.execute("""INSERT INTO hl_deribit_positions(wallet,coin,instrument_name,side,target_amount,updated_at)
+                    VALUES(?,?,?,?,?,?) ON CONFLICT(wallet,coin) DO UPDATE SET
+                    instrument_name=excluded.instrument_name,side=excluded.side,
+                    target_amount=excluded.target_amount,updated_at=excluded.updated_at""",
+                    (wallet, coin, instrument, "LONG" if side > 0 else "SHORT", str(amount), _now()))
+
+    def _record_event(self, event_key, wallet, coin, action, status, payload):
+        with self.db() as c:
+            c.execute("INSERT OR IGNORE INTO hl_mirror_events VALUES(?,?,?,?,?,?,?)",
+                      (event_key, wallet, coin, action, status,
+                       json.dumps(payload, sort_keys=True), _now()))
+
+    def _close_wallet_positions(self, wallet):
+        if not wallet:
+            return []
+        with self.db() as c:
+            rows = [dict(r) for r in c.execute(
+                "SELECT * FROM hl_deribit_positions WHERE wallet=?", (wallet,)
+            )]
+        outcomes = []
+        if not self.execute_enabled:
+            return [{"coin": r["coin"], "status": "READ_ONLY_CLOSE_REQUIRED"} for r in rows]
+        for row in rows:
+            current = self._get_target_size(row["instrument_name"])
+            if current:
+                close_result = self._close_full(wallet, row["coin"], row["instrument_name"])
+            else:
+                close_result = {"status": "ALREADY_FLAT"}
+            flat = self._get_target_size(row["instrument_name"]) == 0
+            if flat:
+                self._save_mirror_position(wallet, row["coin"], row["instrument_name"], Decimal("0"), Decimal("0"))
+                outcomes.append({"coin": row["coin"], "status": "CLOSED",
+                                 "pnl": close_result.get("pnl", {"status": "NOT_APPLICABLE"})})
+            else:
+                outcomes.append({"coin": row["coin"], "status": "CLOSE_NOT_CONFIRMED"})
+        return outcomes
+
+    def _profile_positions(self, profile_data):
+        live = profile_data.get("live") or {}
+        if live.get("degraded") is True:
+            raise RuntimeError("COPYTOP_HYPERLIQUID_PROFILE_DEGRADED")
+        return self._source_position_map(live)
+
+    def cycle(self):
+        """One read/compare/mirror pass. API errors fail closed and never infer exits."""
+        try:
+            leaders = self.leaderboard()
+            profiles = []
+            for row in leaders:
+                wallet = str(row.get("address") or "").lower()
+                if not wallet:
+                    continue
+                data = self.trader_profile(wallet)
+                if self._eligible(row, data):
+                    self._upsert_leader(wallet, data)
+                    fill_result = self._record_fills(wallet, (data.get("live") or {}).get("fills") or [])
+                    profiles.append((row, data, fill_result))
+            if not profiles:
+                old_wallet = self._active_wallet()
+                old_state = self._leader_state(old_wallet) if old_wallet else None
+                if old_wallet and old_state and old_state.get("status") == "FIRED":
+                    close_results = self._close_wallet_positions(old_wallet)
+                    if all(x.get("status") == "CLOSED" for x in close_results):
+                        self._set_active_wallet("")
+                    return {"status": "FIRED_LEADER_CLOSE", "leaders_seen": len(leaders),
+                            "selected_wallet": "", "previous_wallet": old_wallet,
+                            "close_results": close_results, "orders_submitted": 0}
+                return {"status": "NO_ELIGIBLE_HYPERLIQUID_TRADER", "leaders_seen": len(leaders),
+                        "selected_wallet": old_wallet, "orders_submitted": 0}
+            profiles.sort(key=lambda x: (
+                -float(_decimal((x[1].get("profile") or {}).get("metrics", {}).get("score"))),
+                -float(_decimal((x[1].get("profile") or {}).get("metrics", {}).get("profitFactor"))),
+                float(_decimal((x[1].get("profile") or {}).get("metrics", {}).get("maxDd30dPct"))),
+            ))
+            previous_wallet = self._active_wallet()
+            previous_state = self._leader_state(previous_wallet) if previous_wallet else None
+            current_wallet = previous_wallet if not (previous_state and previous_state.get("status") == "FIRED") else ""
+            eligible_wallets = [str(x[0].get("address")).lower() for x in profiles
+                                if (self._leader_state(str(x[0].get("address")).lower()) or {}).get("status") != "FIRED"]
+            selected = current_wallet if current_wallet in eligible_wallets else (eligible_wallets[0] if eligible_wallets else "")
+            if not selected:
+                if previous_wallet:
+                    close_results = self._close_wallet_positions(previous_wallet)
+                    if all(x.get("status") == "CLOSED" for x in close_results):
+                        self._set_active_wallet("")
+                    return {"status": "FIRED_LEADER_CLOSE" if previous_state and previous_state.get("status") == "FIRED" else "NO_ELIGIBLE_HYPERLIQUID_TRADER",
+                            "leaders_seen": len(leaders), "selected_wallet": "",
+                            "previous_wallet": previous_wallet, "close_results": close_results,
+                            "orders_submitted": 0}
+            if previous_wallet and selected != previous_wallet:
+                close_results = self._close_wallet_positions(previous_wallet)
+                if any(x.get("status") not in {"CLOSED"} for x in close_results):
+                    return {"status": "LEADER_ROTATION_CLOSE_PENDING", "previous_wallet": previous_wallet,
+                            "close_results": close_results, "selected_wallet": previous_wallet}
+                self._set_active_wallet("")
+            selected_tuple = next(x for x in profiles if str(x[0].get("address")).lower() == selected)
+            row, profile_data, fill_result = selected_tuple
+            live = profile_data.get("live") or {}
+            source_positions = self._profile_positions(profile_data)
+            with self.db() as c:
+                initialized = c.execute("SELECT 1 FROM hl_mirror_meta WHERE key=? AND value='1'",
+                                        (f"baseline:{selected}",)).fetchone()
+            if not initialized:
+                self._baseline_positions(selected, source_positions)
+                self._set_active_wallet(selected)
+                return {"status": "BASELINE_RECORDED_NO_CHASE", "leaders_seen": len(leaders),
+                        "selected_wallet": selected, "source_positions": len(source_positions),
+                        "fill_result": fill_result, "orders_submitted": 0}
+            self._set_active_wallet(selected)
+            coins = set(source_positions)
+            with self.db() as c:
+                previous = [str(r["coin"]) for r in c.execute(
+                    "SELECT coin FROM hl_source_positions WHERE wallet=?", (selected,)
+                )]
+            coins.update(previous)
+            results = []
+            for coin in sorted(coins):
+                current = source_positions.get(coin)
+                old_size, new_size, armed = self._source_delta(selected, coin, current)
+                if not armed:
+                    continue
+                results.append(self._sync_deribit_position(selected, coin, current))
+            return {
+                "status": "MIRROR_CYCLE_COMPLETE" if self.execute_enabled else "READ_ONLY_CHANGE_DETECTED",
+                "leaders_seen": len(leaders), "eligible_leaders": len(profiles),
+                "selected_wallet": selected, "source_positions": len(source_positions),
+                "position_changes": results, "fill_result": fill_result,
+                "orders_submitted": sum(bool(x.get("order_submitted")) for x in results),
+                "execution_enabled": self.execute_enabled,
+                "execution_gate_error": self.execution_gate_error,
+            }
+        except Exception as exc:
+            return {"status": "SOURCE_OR_MIRROR_ERROR", "error": type(exc).__name__,
+                    "selected_wallet": self._active_wallet(), "orders_submitted": 0}
+
+    def dashboard_html(self):
+        summary = self.summary()
+        leader = next((x for x in summary["leaders"] if x["wallet"] == summary["active_wallet"]), None)
+        leader_text = (leader["label"] + " · " + leader["wallet"] + " · Score " + str(leader["score"])) if leader else "تریدر واجد شرایط فعال ثبت نشده است."
+        positions = "".join(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
+                row["coin"], row["instrument_name"], row["side"], row["target_amount"]
+            ) for row in summary["mirrored_positions"]
+        ) or "<tr><td colspan='4'>پوزیشن کپی‌شده‌ای ثبت نشده است.</td></tr>"
+        fills = "".join(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{} {}</td></tr>".format(
+                row["coin"], row["direction"], row["price"],
+                row["realized_pnl"], row["pnl_currency"]
+            ) for row in summary["fills"]
+        ) or "<tr><td colspan='4'>Fill ثبت‌شده‌ای موجود نیست.</td></tr>"
+        return (
+            "<section id='hyperliquid-deribit-mirror' dir='rtl'>"
+            "<h3>Hyperliquid → Deribit Testnet · Copy Mirror</h3>"
+            "<p>Mode: <b>{}</b> · Copy: <b>{}x</b> · سقف هر پوزیشن: <b>USD {}</b> · FIRE AT <b>2 L</b> · Poll: <b>60s</b></p>"
+            "<p>تریدر منتخب: <b>{}</b></p>"
+            "<h4>پوزیشن‌های همگام‌شده</h4><table><thead><tr><th>نماد</th><th>قرارداد Deribit</th><th>جهت</th><th>مقدار قرارداد</th></tr></thead><tbody>{}</tbody></table>"
+            "<h4>Fill و سود/زیان تحقق‌یافته از Deribit</h4><table><thead><tr><th>نماد</th><th>جهت</th><th>قیمت</th><th>PnL / ارز</th></tr></thead><tbody>{}</tbody></table>"
+            "<p>بدون SL/TP مستقل؛ خروج تابع تغییر پوزیشن تریدر اصلی است. اجرای سفارش فقط با قفل صریح Deribit Testnet فعال می‌شود.</p>"
+            "</section>"
+        ).format(summary["mode"], summary["copy_multiplier"], summary["max_position_usd"],
+                 leader_text, positions, fills)
+
+    def summary(self):
+        with self.db() as c:
+            active = c.execute("SELECT value FROM hl_mirror_meta WHERE key='active_wallet'").fetchone()
+            leaders = [dict(r) for r in c.execute(
+                "SELECT wallet,label,status,loss_streak,score,updated_at FROM hl_mirror_leaders ORDER BY score DESC"
+            )]
+            positions = [dict(r) for r in c.execute("SELECT * FROM hl_deribit_positions ORDER BY coin")]
+            events = [dict(r) for r in c.execute(
+                "SELECT event_key,wallet,coin,action,status,created_at FROM hl_mirror_events ORDER BY created_at DESC LIMIT 50"
+            )]
+            fills = [dict(r) for r in c.execute(
+                "SELECT trade_id,wallet,coin,instrument_name,order_id,direction,amount,price,realized_pnl,pnl_currency,fee,fee_currency,traded_at FROM hl_deribit_fills ORDER BY traded_at DESC LIMIT 50"
+            )]
+        return {
+            "mode": "DERIBIT_TESTNET" if self.execute_enabled else "READ_ONLY",
+            "execution_gate_error": self.execution_gate_error,
+            "active_wallet": active["value"] if active else "",
+            "leaders": leaders, "mirrored_positions": positions, "events": events, "fills": fills,
+            "copy_multiplier": str(self.copy_multiplier), "max_position_usd": str(self.max_position_usd),
+            "independent_sl_tp": False,
+        }

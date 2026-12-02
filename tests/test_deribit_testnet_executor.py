@@ -1,5 +1,6 @@
 import json
 import unittest
+from decimal import Decimal
 from deribit_testnet_executor import DeribitTestnetExecutor, TESTNET_WS_URL, ORDERS_ENABLED
 
 class FakeWS:
@@ -69,6 +70,83 @@ class Tests(unittest.TestCase):
         e=DeribitTestnetExecutor(client_id="id",client_secret="secret",instrument_map={"eth:0xabc":"BTC-PERPETUAL"})
         with self.assertRaisesRegex(ValueError,"unsupported order book depth"):
             e.order_book("BTC-PERPETUAL",depth=7)
+
+    def test_explicit_testnet_order_gate_submits_only_market_order(self):
+        class QueueWS:
+            def __init__(self):
+                self.responses = [
+                    {"jsonrpc":"2.0","id":1,"result":{"access_token":"token","expires_in":900}},
+                    {"jsonrpc":"2.0","id":2,"result":{"order":{"order_id":"test-order-1"}}},
+                ]
+                self.sent = []
+            def send(self, value): self.sent.append(json.loads(value))
+            def recv(self): return json.dumps(self.responses.pop(0))
+            def close(self): pass
+
+        ws = QueueWS()
+        e = DeribitTestnetExecutor(
+            ws_connect=lambda url, **kwargs: ws,
+            client_id="id", client_secret="secret",
+            instrument_map={"smoke-test":"BTC-PERPETUAL"},
+            orders_enabled=True,
+        )
+        result = e.submit_order(
+            instrument_name="BTC-PERPETUAL", side="buy",
+            amount="10", label="csr-test-123",
+        )
+        self.assertEqual(result["order"]["order_id"], "test-order-1")
+        self.assertEqual(ws.sent[1]["method"], "private/buy")
+        self.assertEqual(ws.sent[1]["params"]["type"], "market")
+        self.assertEqual(ws.sent[1]["params"]["amount"], 10.0)
+        self.assertEqual(ws.sent[1]["params"]["instrument_name"], "BTC-PERPETUAL")
+
+
+    def test_symbol_mapping_and_usd_contract_sizing(self):
+        e = DeribitTestnetExecutor(
+            client_id="id", client_secret="secret",
+            instrument_map={
+                "BTC":"BTC-PERPETUAL", "ETH":"ETH-PERPETUAL",
+                "SOL":"SOL_USDC-PERPETUAL", "XRP":"XRP_USDC-PERPETUAL",
+            },
+        )
+        specs = {
+            "BTC-PERPETUAL":{"instrument_type":"reversed","contract_size":10,"min_trade_amount":10,"state":"open","is_active":True},
+            "ETH-PERPETUAL":{"instrument_type":"reversed","contract_size":1,"min_trade_amount":1,"state":"open","is_active":True},
+            "SOL_USDC-PERPETUAL":{"instrument_type":"linear","contract_size":0.001,"min_trade_amount":0.001,"state":"open","is_active":True},
+            "XRP_USDC-PERPETUAL":{"instrument_type":"linear","contract_size":1,"min_trade_amount":1,"state":"open","is_active":True},
+        }
+        e.instrument_details = lambda instrument: specs[instrument]
+        e.ticker = lambda instrument: {"mark_price":0.5 if instrument.startswith("XRP") else 100}
+        self.assertEqual(e.amount_for_usd("BTC",50),Decimal("50"))
+        self.assertEqual(e.amount_for_usd("ETH",50),Decimal("50"))
+        self.assertEqual(e.amount_for_usd("SOL",50),Decimal("0.5"))
+        self.assertEqual(e.amount_for_usd("XRP",50),Decimal("100"))
+
+
+    def test_reduce_only_market_order_is_explicitly_flagged(self):
+        class QueueWS:
+            def __init__(self):
+                self.responses = [
+                    {"jsonrpc":"2.0","id":1,"result":{"access_token":"token","expires_in":900}},
+                    {"jsonrpc":"2.0","id":2,"result":{"order":{"order_id":"reduce-order-1"}}},
+                ]
+                self.sent = []
+            def send(self, value): self.sent.append(json.loads(value))
+            def recv(self): return json.dumps(self.responses.pop(0))
+            def close(self): pass
+
+        ws = QueueWS()
+        e = DeribitTestnetExecutor(
+            ws_connect=lambda url, **kwargs: ws,
+            client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"},
+            orders_enabled=True,
+        )
+        e.submit_order(
+            instrument_name="BTC-PERPETUAL", side="sell",
+            amount="10", label="hl-reduce-test", reduce_only=True,
+        )
+        self.assertTrue(ws.sent[1]["params"]["reduce_only"])
 
     def test_order_submission_locked(self):
         e=DeribitTestnetExecutor(client_id="id",client_secret="secret")

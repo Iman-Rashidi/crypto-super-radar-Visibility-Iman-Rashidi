@@ -1,6 +1,7 @@
-"""Fail-closed Deribit Testnet API adapter (readiness + order preview only).
+"""Fail-closed Deribit Testnet adapter with explicitly gated order execution.
 
-No production endpoint, wallet transfer, withdrawal, or order submission is implemented.
+The adapter is hard-pinned to Deribit Testnet. Order submission is disabled unless
+DERIBIT_TESTNET_ORDERS_ENABLED=true is explicitly set for a one-off approved test.
 """
 from __future__ import annotations
 
@@ -11,23 +12,32 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 TESTNET_WS_URL = "wss://test.deribit.com/ws/api/v2"
-ORDERS_ENABLED = False
+ORDERS_ENABLED = False  # Safe default; runtime opt-in is checked per instance.
 
 
 class DeribitTestnetExecutor:
-    orders_enabled = ORDERS_ENABLED
     def __init__(self, *, ws_connect=None, client_id=None, client_secret=None,
-                 instrument_map=None, max_order_usd="50", copy_multiplier="0.25"):
+                 instrument_map=None, orders_enabled=None,
+                 max_order_usd="50", copy_multiplier="0.25"):
         self.ws_connect = ws_connect
         self.client_id = client_id if client_id is not None else os.getenv("DERIBIT_TESTNET_CLIENT_ID", "")
         self.client_secret = client_secret if client_secret is not None else os.getenv("DERIBIT_TESTNET_CLIENT_SECRET", "")
-        self.instrument_map = instrument_map if instrument_map is not None else json.loads(
-            os.getenv("DERIBIT_TESTNET_INSTRUMENT_MAP_JSON", "{}")
-        )
+        default_map = {
+            "BTC": "BTC-PERPETUAL",
+            "ETH": "ETH-PERPETUAL",
+            "SOL": "SOL_USDC-PERPETUAL",
+            "XRP": "XRP_USDC-PERPETUAL",
+        }
+        configured_map = json.loads(os.getenv("DERIBIT_TESTNET_INSTRUMENT_MAP_JSON", "{}"))
+        self.instrument_map = instrument_map if instrument_map is not None else {**default_map, **configured_map}
         self.max_order_usd = self._decimal(max_order_usd, "max_order_usd")
         self.copy_multiplier = self._decimal(copy_multiplier, "copy_multiplier")
         if self.max_order_usd <= 0 or self.copy_multiplier <= 0 or self.copy_multiplier > 1:
             raise ValueError("invalid copy sizing limits")
+        self.orders_enabled = (
+            str(os.getenv("DERIBIT_TESTNET_ORDERS_ENABLED", "")).lower() == "true"
+            if orders_enabled is None else bool(orders_enabled)
+        )
         self._access_token = ""
         self._token_expires_at = 0.0
         self._rpc_id = 0
@@ -74,8 +84,7 @@ class DeribitTestnetExecutor:
         request = {"jsonrpc": "2.0", "id": self._rpc_id, "method": method, "params": payload}
         ws = self._get_ws()
         ws.send(json.dumps(request, separators=(",", ":")))
-        raw = ws.recv()
-        response = json.loads(raw)
+        response = json.loads(ws.recv())
         if response.get("id") != self._rpc_id:
             raise RuntimeError("DERIBIT_RESPONSE_ID_MISMATCH")
         if response.get("error"):
@@ -123,23 +132,7 @@ class DeribitTestnetExecutor:
         if not instrument_name or instrument_name not in set(self.instrument_map.values()):
             raise ValueError("instrument is not explicitly allowlisted")
 
-    def tradable_instruments(self, currency="BTC"):
-        """Return only currently open futures; raw catalog is never treated as tradable by default."""
-        rows = self.instruments(currency=currency, kind="future")
-        if not isinstance(rows, list):
-            raise RuntimeError("DERIBIT_INSTRUMENT_LIST_INVALID")
-        accepted = []
-        for row in rows:
-            checked = self.validate_instrument_spec(row)
-            if checked.get("status") == "CONTRACT_METADATA_VALIDATED_NOT_ORDER_READY":
-                accepted.append(checked)
-        return accepted
-    def ticker(self, instrument_name):
-        self._require_allowlisted_instrument(instrument_name)
-        return self._rpc("public/ticker", {"instrument_name": instrument_name})
-
     def instrument_details(self, instrument_name):
-        """Read full contract metadata for an explicitly allowlisted instrument."""
         self._require_allowlisted_instrument(instrument_name)
         result = self._rpc("public/get_instrument", {"instrument_name": instrument_name})
         if not isinstance(result, dict):
@@ -147,17 +140,152 @@ class DeribitTestnetExecutor:
         return result
 
     def order_book(self, instrument_name, depth=5):
-        """Read shallow market depth; no order is submitted."""
         self._require_allowlisted_instrument(instrument_name)
         if depth not in {1, 5, 10, 20, 50}:
             raise ValueError("unsupported order book depth")
-        return self._rpc("public/get_order_book", {
-            "instrument_name": instrument_name, "depth": depth,
-        })
+        return self._rpc("public/get_order_book", {"instrument_name": instrument_name, "depth": depth})
+
+    def ticker(self, instrument_name):
+        self._require_allowlisted_instrument(instrument_name)
+        return self._rpc("public/ticker", {"instrument_name": instrument_name})
+
+    def get_position(self, instrument_name):
+        self._require_allowlisted_instrument(instrument_name)
+        result = self._rpc("private/get_position", {"instrument_name": instrument_name}, authenticated=True)
+        if not isinstance(result, dict):
+            raise RuntimeError("DERIBIT_POSITION_RESPONSE_INVALID")
+        return result
+
+    def get_order_state(self, order_id):
+        if not order_id:
+            raise ValueError("order_id is required")
+        return self._rpc("private/get_order_state", {"order_id": str(order_id)}, authenticated=True)
+
+    def get_user_trades_by_order(self, order_id):
+        if not order_id:
+            raise ValueError("order_id is required")
+        result = self._rpc("private/get_user_trades_by_order", {
+            "order_id": str(order_id),
+        }, authenticated=True)
+        if not isinstance(result, dict) or not isinstance(result.get("trades"), list):
+            raise RuntimeError("DERIBIT_USER_TRADES_RESPONSE_INVALID")
+        return result["trades"]
+
+    def amount_for_usd(self, symbol, notional_usd):
+        """Convert a USD cap into the instrument's native amount without rounding up."""
+        key = str(symbol or "").upper()
+        instrument = str(self.instrument_map.get(key, "")).strip()
+        self._require_allowlisted_instrument(instrument)
+        details = self.instrument_details(instrument)
+        if details.get("state") != "open" or details.get("is_active") is not True:
+            raise RuntimeError("DERIBIT_INSTRUMENT_NOT_TRADABLE")
+        amount_type = str(details.get("instrument_type") or details.get("future_type") or "").lower()
+        contract_size = self._decimal(details.get("contract_size"), "contract_size")
+        minimum = self._decimal(details.get("min_trade_amount"), "min_trade_amount")
+        if amount_type not in {"reversed", "linear"} or contract_size <= 0 or minimum <= 0:
+            raise RuntimeError("DERIBIT_CONTRACT_METADATA_UNSUPPORTED")
+        quote = self.ticker(instrument)
+        price = self._decimal(quote.get("mark_price") or quote.get("last_price"), "mark_price")
+        notional = self._decimal(notional_usd, "notional_usd")
+        if price <= 0 or notional <= 0:
+            raise ValueError("positive price and notional are required")
+        raw = notional if amount_type == "reversed" else notional / price
+        amount = (raw / contract_size).to_integral_value(rounding=__import__("decimal").ROUND_DOWN) * contract_size
+        if amount < minimum:
+            raise ValueError("DERIBIT_ORDER_BELOW_MINIMUM")
+        actual_usd = amount if amount_type == "reversed" else amount * price
+        if actual_usd > notional:
+            raise RuntimeError("DERIBIT_AMOUNT_ROUNDED_ABOVE_USD_CAP")
+        return amount
+
+    def submit_order(self, *args, instrument_name=None, side=None, amount=None, label=None, reduce_only=False):
+        """Submit a market order only when the explicit Testnet runtime gate is enabled."""
+        if not self.orders_enabled:
+            raise RuntimeError("ORDER_SUBMISSION_LOCKED: set DERIBIT_TESTNET_ORDERS_ENABLED=true for an explicitly approved Testnet run")
+        if args:
+            if len(args) != 1 or not isinstance(args[0], dict):
+                raise ValueError("submit_order expects keyword fields or one order dictionary")
+            order = args[0]
+            instrument_name = order.get("instrument_name", instrument_name)
+            side = order.get("side", side)
+            amount = order.get("amount", amount)
+            label = order.get("label", label)
+            reduce_only = order.get("reduce_only", reduce_only)
+        self._require_allowlisted_instrument(instrument_name)
+        side = str(side).lower()
+        if side not in {"buy", "sell"}:
+            raise ValueError("side must be buy or sell")
+        amount = self._decimal(amount, "amount")
+        if amount <= 0 or not label or len(str(label)) > 64:
+            raise ValueError("invalid order amount or label")
+        return self._rpc(f"private/{side}", {
+            "instrument_name": instrument_name,
+            "amount": float(amount),
+            "type": "market",
+            "label": str(label),
+            **({"reduce_only": True} if reduce_only else {}),
+        }, authenticated=True)
+
+    def cancel_order(self, order_id):
+        if not order_id:
+            raise ValueError("order_id is required")
+        return self._rpc("private/cancel", {"order_id": str(order_id)}, authenticated=True)
+
+    def close_position(self, instrument_name):
+        """Close only the named instrument using Deribit's reduce-only close endpoint."""
+        if not self.orders_enabled:
+            raise RuntimeError("ORDER_SUBMISSION_LOCKED")
+        self._require_allowlisted_instrument(instrument_name)
+        return self._rpc("private/close_position", {
+            "instrument_name": instrument_name,
+            "type": "market",
+        }, authenticated=True)
+
+    def prepare_order_preview(self, fill):
+        """Compatibility preview for verified on-chain fills; never submits an order."""
+        if str(fill.get("status", "")).upper() != "VERIFIED":
+            return {"status": "PENDING_UNVERIFIED_RECEIPT"}
+        required = ("chain", "tx_hash", "wallet", "token_address", "side", "quantity", "execution_price")
+        if any(not fill.get(key) for key in required):
+            return {"status": "PENDING_INCOMPLETE_VERIFIED_FILL"}
+        side = str(fill["side"]).lower()
+        if side not in {"buy", "sell"}:
+            return {"status": "REJECTED_INVALID_SIDE"}
+        key = f"{str(fill['chain']).lower()}:{str(fill['token_address']).lower()}"
+        instrument = str(self.instrument_map.get(key, "")).strip()
+        if not instrument:
+            return {"status": "PENDING_NO_EXPLICIT_INSTRUMENT_MAPPING"}
+        quantity = self._decimal(fill["quantity"], "quantity")
+        price = self._decimal(fill["execution_price"], "execution_price")
+        if quantity <= 0 or price <= 0:
+            return {"status": "REJECTED_INVALID_FILL_VALUES"}
+        source_notional = quantity * price
+        allocation = min(self.max_order_usd, source_notional * self.copy_multiplier)
+        if allocation <= 0:
+            return {"status": "REJECTED_ZERO_ALLOCATION"}
+        return {
+            "status": "PREVIEW_ONLY_NOT_SUBMITTED",
+            "instrument_name": instrument,
+            "side": side,
+            "source_notional_usd": str(source_notional),
+            "copy_allocation_usd": str(allocation),
+            "copy_multiplier": str(self.copy_multiplier),
+            "max_order_usd": str(self.max_order_usd),
+            "tx_hash": str(fill["tx_hash"]).lower(),
+            "wallet": str(fill["wallet"]).lower(),
+            "requires_contract_size_validation": True,
+            "order_submitted": False,
+        }
+
+    def tradable_instruments(self, currency="BTC"):
+        rows = self.instruments(currency=currency, kind="future")
+        if not isinstance(rows, list):
+            raise RuntimeError("DERIBIT_INSTRUMENT_LIST_INVALID")
+        return [self.validate_instrument_spec(row) for row in rows
+                if self.validate_instrument_spec(row).get("status") == "CONTRACT_METADATA_VALIDATED_NOT_ORDER_READY"]
 
     @staticmethod
     def validate_instrument_spec(spec):
-        """Fail closed unless contract metadata proves the instrument is currently tradable."""
         if not isinstance(spec, dict):
             return {"status": "REJECTED_INVALID_INSTRUMENT_SPEC"}
         required = ("instrument_name", "kind", "state", "is_active",
@@ -177,168 +305,19 @@ class DeribitTestnetExecutor:
             tick_size = Decimal(str(spec["tick_size"]))
         except (InvalidOperation, TypeError, ValueError):
             return {"status": "REJECTED_INVALID_CONTRACT_SIZING_FIELDS"}
-        if (not contract_size.is_finite() or not min_amount.is_finite()
-                or not tick_size.is_finite() or contract_size <= 0
-                or min_amount <= 0 or tick_size <= 0):
+        if any(not x.is_finite() or x <= 0 for x in (contract_size, min_amount, tick_size)):
             return {"status": "REJECTED_INVALID_CONTRACT_SIZING_FIELDS"}
-        amount_unit = "USD" if instrument_type == "reversed" else "base_currency"
         return {
             "status": "CONTRACT_METADATA_VALIDATED_NOT_ORDER_READY",
             "instrument_name": spec["instrument_name"],
             "kind": spec["kind"],
             "instrument_type": instrument_type,
-            "amount_unit": amount_unit,
+            "amount_unit": "USD" if instrument_type == "reversed" else "base_currency",
             "contract_size": str(contract_size),
             "min_trade_amount": str(min_amount),
             "tick_size": str(tick_size),
-            "settlement_currency": spec.get("settlement_currency"),
-            "quote_currency": spec.get("quote_currency"),
-            "base_currency": spec.get("base_currency"),
             "state": spec["state"],
             "is_active": spec["is_active"],
             "order_submission_enabled": False,
             "requires_amount_increment_and_margin_validation": True,
         }
-
-    def prepare_order_preview(self, fill):
-        """Validate verified source fill and produce sizing preview; never submits an order."""
-        if str(fill.get("status", "")).upper() != "VERIFIED":
-            return {"status": "PENDING_UNVERIFIED_RECEIPT"}
-        required = ("chain", "tx_hash", "wallet", "token_address", "side", "quantity", "execution_price")
-        if any(not fill.get(k) for k in required):
-            return {"status": "PENDING_INCOMPLETE_VERIFIED_FILL"}
-        side = str(fill["side"]).lower()
-        if side not in {"buy", "sell"}:
-            return {"status": "REJECTED_INVALID_SIDE"}
-        key = f"{str(fill['chain']).lower()}:{str(fill['token_address']).lower()}"
-        instrument = str(self.instrument_map.get(key, "")).strip()
-        if not instrument:
-            return {"status": "PENDING_NO_EXPLICIT_INSTRUMENT_MAPPING"}
-        quantity = self._decimal(fill["quantity"], "quantity")
-        price = self._decimal(fill["execution_price"], "execution_price")
-        if quantity <= 0 or price <= 0:
-            return {"status": "REJECTED_INVALID_FILL_VALUES"}
-        source_notional = quantity * price
-        allocation = min(self.max_order_usd, source_notional * self.copy_multiplier)
-        if allocation <= 0:
-            return {"status": "REJECTED_ZERO_ALLOCATION"}
-        return {
-            "status": "PREVIEW_ONLY_NOT_SUBMITTED",
-            "instrument_name": instrument,
-            "side": side,
-            "source_notional_usd": str(source_notional),
-            "copy_allocation_usd": str(allocation),
-            "copy_multiplier": str(self.copy_multiplier),
-            "max_order_usd": str(self.max_order_usd),
-            "tx_hash": str(fill["tx_hash"]).lower(),
-            "wallet": str(fill["wallet"]).lower(),
-            "requires_contract_size_validation": True,
-            "order_submitted": False,
-        }
-
-    def submit_order(self, *_args, **_kwargs):
-        raise RuntimeError("ORDER_SUBMISSION_LOCKED: contract sizing, risk controls and reconciliation must pass a separate review")
-
-        self._require_allowlisted_instrument(instrument_name)
-        return self._rpc("public/ticker", {"instrument_name": instrument_name})
-
-    def instrument_details(self, instrument_name):
-        """Read full contract metadata for an explicitly allowlisted instrument."""
-        self._require_allowlisted_instrument(instrument_name)
-        result = self._rpc("public/get_instrument", {"instrument_name": instrument_name})
-        if not isinstance(result, dict):
-            raise RuntimeError("DERIBIT_INSTRUMENT_RESPONSE_INVALID")
-        return result
-
-    def order_book(self, instrument_name, depth=5):
-        """Read shallow market depth; no order is submitted."""
-        self._require_allowlisted_instrument(instrument_name)
-        if depth not in {1, 5, 10, 20, 50}:
-            raise ValueError("unsupported order book depth")
-        return self._rpc("public/get_order_book", {
-            "instrument_name": instrument_name, "depth": depth,
-        })
-
-    @staticmethod
-    def validate_instrument_spec(spec):
-        """Fail closed unless contract metadata proves the instrument is currently tradable."""
-        if not isinstance(spec, dict):
-            return {"status": "REJECTED_INVALID_INSTRUMENT_SPEC"}
-        required = ("instrument_name", "kind", "state", "is_active",
-                    "instrument_type", "contract_size", "min_trade_amount", "tick_size")
-        if any(key not in spec or spec[key] is None for key in required):
-            return {"status": "PENDING_INCOMPLETE_CONTRACT_METADATA"}
-        if spec.get("state") != "open" or spec.get("is_active") is not True:
-            return {"status": "REJECTED_INSTRUMENT_NOT_OPEN"}
-        if spec.get("kind") not in {"future", "spot"}:
-            return {"status": "PENDING_UNSUPPORTED_INSTRUMENT_KIND"}
-        instrument_type = str(spec.get("instrument_type", "")).lower()
-        if instrument_type not in {"reversed", "linear"}:
-            return {"status": "PENDING_UNSUPPORTED_CONTRACT_TYPE"}
-        try:
-            contract_size = Decimal(str(spec["contract_size"]))
-            min_amount = Decimal(str(spec["min_trade_amount"]))
-            tick_size = Decimal(str(spec["tick_size"]))
-        except (InvalidOperation, TypeError, ValueError):
-            return {"status": "REJECTED_INVALID_CONTRACT_SIZING_FIELDS"}
-        if (not contract_size.is_finite() or not min_amount.is_finite()
-                or not tick_size.is_finite() or contract_size <= 0
-                or min_amount <= 0 or tick_size <= 0):
-            return {"status": "REJECTED_INVALID_CONTRACT_SIZING_FIELDS"}
-        amount_unit = "USD" if spec.get("kind") == "future" and instrument_type == "reversed" else "base_currency"
-        return {
-            "status": "CONTRACT_METADATA_VALIDATED_NOT_ORDER_READY",
-            "instrument_name": spec["instrument_name"],
-            "kind": spec["kind"],
-            "instrument_type": instrument_type,
-            "amount_unit": amount_unit,
-            "contract_size": str(contract_size),
-            "min_trade_amount": str(min_amount),
-            "tick_size": str(tick_size),
-            "settlement_currency": spec.get("settlement_currency"),
-            "quote_currency": spec.get("quote_currency"),
-            "base_currency": spec.get("base_currency"),
-            "state": spec["state"],
-            "is_active": spec["is_active"],
-            "order_submission_enabled": False,
-            "requires_amount_increment_and_margin_validation": True,
-        }
-
-    def prepare_order_preview(self, fill):
-        """Validate verified source fill and produce sizing preview; never submits an order."""
-        if str(fill.get("status", "")).upper() != "VERIFIED":
-            return {"status": "PENDING_UNVERIFIED_RECEIPT"}
-        required = ("chain", "tx_hash", "wallet", "token_address", "side", "quantity", "execution_price")
-        if any(not fill.get(k) for k in required):
-            return {"status": "PENDING_INCOMPLETE_VERIFIED_FILL"}
-        side = str(fill["side"]).lower()
-        if side not in {"buy", "sell"}:
-            return {"status": "REJECTED_INVALID_SIDE"}
-        key = f"{str(fill['chain']).lower()}:{str(fill['token_address']).lower()}"
-        instrument = str(self.instrument_map.get(key, "")).strip()
-        if not instrument:
-            return {"status": "PENDING_NO_EXPLICIT_INSTRUMENT_MAPPING"}
-        quantity = self._decimal(fill["quantity"], "quantity")
-        price = self._decimal(fill["execution_price"], "execution_price")
-        if quantity <= 0 or price <= 0:
-            return {"status": "REJECTED_INVALID_FILL_VALUES"}
-        source_notional = quantity * price
-        allocation = min(self.max_order_usd, source_notional * self.copy_multiplier)
-        if allocation <= 0:
-            return {"status": "REJECTED_ZERO_ALLOCATION"}
-        return {
-            "status": "PREVIEW_ONLY_NOT_SUBMITTED",
-            "instrument_name": instrument,
-            "side": side,
-            "source_notional_usd": str(source_notional),
-            "copy_allocation_usd": str(allocation),
-            "copy_multiplier": str(self.copy_multiplier),
-            "max_order_usd": str(self.max_order_usd),
-            "tx_hash": str(fill["tx_hash"]).lower(),
-            "wallet": str(fill["wallet"]).lower(),
-            "requires_contract_size_validation": True,
-            "order_submitted": False,
-        }
-
-    def submit_order(self, *_args, **_kwargs):
-        raise RuntimeError("ORDER_SUBMISSION_LOCKED: contract sizing, risk controls and reconciliation must pass a separate review")
