@@ -144,7 +144,7 @@ class PaperMirrorEngine:
 
     def _close(self, position, price, reason):
         entry = float(position["entry_price"])
-        ret = (float(price) / entry - 1.0) * 100.0
+        ret = round((float(price) / entry - 1.0) * 100.0, 10)
         pnl = float(position["notional_usd"]) * ret / 100.0
         outcome = "LOSS" if pnl < 0 else ("WIN" if pnl > 0 else "BREAKEVEN")
         stamp = _now()
@@ -172,7 +172,7 @@ class PaperMirrorEngine:
             key = event["event_key"]
             if event["side"] == "buy":
                 result = self._open(event)
-                if result.startswith("SKIPPED") or result == "DUPLICATE_IGNORED":
+                if (result.startswith("SKIPPED") and result != "SKIPPED_NO_MARKET_PRICE") or result == "DUPLICATE_IGNORED":
                     with self.db() as c:
                         c.execute("INSERT OR IGNORE INTO paper_events VALUES(?,?,?,?)",
                                   (key, "BUY", _now(), result))
@@ -182,13 +182,20 @@ class PaperMirrorEngine:
                     positions = [dict(r) for r in c.execute("""SELECT * FROM paper_positions
                         WHERE wallet=? AND chain=? AND token=? AND status='OPEN'""",
                         (event["handle"], event["chain"], event["token"]))]
+                retry_sell = False
                 for position in positions:
-                    price = self._price(position["chain"], position["token"])
+                    try:
+                        price = self._price(position["chain"], position["token"])
+                    except Exception:
+                        price = None
                     if price:
                         self._close(position, price, "TRADER_SELL")
-                with self.db() as c:
-                    c.execute("INSERT OR IGNORE INTO paper_events VALUES(?,?,?,?)",
-                              (key, "SELL", _now(), "SELL_SIGNAL_PROCESSED"))
+                    else:
+                        retry_sell = True
+                if not retry_sell:
+                    with self.db() as c:
+                        c.execute("INSERT OR IGNORE INTO paper_events VALUES(?,?,?,?)",
+                                  (key, "SELL", _now(), "SELL_SIGNAL_PROCESSED"))
                 processed += 1
         return processed
 
@@ -204,7 +211,7 @@ class PaperMirrorEngine:
             if not price:
                 continue
             checked += 1
-            ret = (price / float(position["entry_price"]) - 1.0) * 100.0
+            ret = round((price / float(position["entry_price"]) - 1.0) * 100.0, 10)
             if ret >= TAKE_PROFIT_PCT:
                 self._close(position, price, "TAKE_PROFIT")
                 closed += 1
@@ -229,8 +236,8 @@ class PaperMirrorEngine:
         with self.db() as c:
             open_rows = [dict(r) for r in c.execute("SELECT * FROM paper_positions WHERE status='OPEN' ORDER BY opened_at DESC")]
             closed_rows = [dict(r) for r in c.execute("SELECT * FROM paper_positions WHERE status='CLOSED' ORDER BY closed_at DESC LIMIT 100")]
+            realized = float(c.execute("SELECT COALESCE(SUM(pnl_usd),0) FROM paper_positions WHERE status='CLOSED'").fetchone()[0])
             traders = [dict(r) for r in c.execute("SELECT * FROM paper_traders ORDER BY updated_at DESC")]
-        realized = sum(float(r["pnl_usd"] or 0) for r in closed_rows)
         open_pnl = sum(float(r["notional_usd"]) * (float(r["current_price"]) / float(r["entry_price"]) - 1) for r in open_rows)
         return {"capital": STARTING_CAPITAL, "realized_pnl": realized, "unrealized_pnl": open_pnl,
                 "open": open_rows, "closed": closed_rows, "traders": traders}
