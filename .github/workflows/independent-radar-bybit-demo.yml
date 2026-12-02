@@ -1,0 +1,58 @@
+name: Independent Radar — Bybit Demo Executor
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+  push:
+    branches:
+      - independent-radar/stage2-evidence-journal-2026-12-01
+    paths:
+      - "bybit_demo_executor.py"
+      - "chain_receipt_verifier.py"
+      - "bybit_demo_worker.py"
+      - "tests/test_bybit_demo_executor.py"
+      - "tests/test_chain_receipt_verifier.py"
+      - ".github/workflows/independent-radar-bybit-demo.yml"
+permissions:
+  contents: read
+concurrency:
+  group: independent-radar-bybit-demo
+  cancel-in-progress: false
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: independent-radar/stage2-evidence-journal-2026-12-01
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install requests
+      - run: |
+          python -m unittest discover -s tests -p "test_bybit_demo_executor.py" -v
+          python -m unittest discover -s tests -p "test_chain_receipt_verifier.py" -v
+  execute-demo:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      BYBIT_DEMO_TRADING_ENABLED: "true"
+      BYBIT_DEMO_API_KEY: \${{ secrets.BYBIT_DEMO_API_KEY }}
+      BYBIT_DEMO_API_SECRET: \${{ secrets.BYBIT_DEMO_API_SECRET }}
+      BYBIT_DEMO_SYMBOL_MAP_JSON: \${{ vars.BYBIT_DEMO_SYMBOL_MAP_JSON }}
+      CHAIN_RPC_URLS_JSON: \${{ vars.CHAIN_RPC_URLS_JSON }}
+      CHAIN_STABLECOINS_JSON: \${{ vars.CHAIN_STABLECOINS_JSON }}
+      CHAIN_IDS_JSON: \${{ vars.CHAIN_IDS_JSON }}
+      INDEPENDENT_RADAR_DATA_DIR: ./independent_radar_data
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: independent-radar/stage2-evidence-journal-2026-12-01
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install requests
+      - name: Run isolated Bybit Demo worker
+        run: python bybit_demo_worker.py
