@@ -161,6 +161,16 @@ class DeribitTestnetExecutor:
             raise ValueError("order_id is required")
         return self._rpc("private/get_order_state", {"order_id": str(order_id)}, authenticated=True)
 
+    def get_user_trades_by_order(self, order_id):
+        if not order_id:
+            raise ValueError("order_id is required")
+        result = self._rpc("private/get_user_trades_by_order", {
+            "order_id": str(order_id),
+        }, authenticated=True)
+        if not isinstance(result, dict) or not isinstance(result.get("trades"), list):
+            raise RuntimeError("DERIBIT_USER_TRADES_RESPONSE_INVALID")
+        return result["trades"]
+
     def amount_for_usd(self, symbol, notional_usd):
         """Convert a USD cap into the instrument's native amount without rounding up."""
         key = str(symbol or "").upper()
