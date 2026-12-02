@@ -227,12 +227,13 @@ class HyperliquidMirrorTests(unittest.TestCase):
         self.assertEqual(result["source_positions"], 0)
 
     def test_execution_requires_explicit_order_gate(self):
-        with self.assertRaisesRegex(RuntimeError, "DERIBIT_TESTNET_ORDER_GATE_CLOSED"):
-            CopyTopHyperliquidMirror(
-                self.db_path, session=FakeSession({WALLET_A: profile(WALLET_A)}),
-                executor=type("LockedExecutor", (), {"orders_enabled": False})(),
-                execute_enabled=True,
-            )
+        mirror = CopyTopHyperliquidMirror(
+            self.db_path, session=FakeSession({WALLET_A: profile(WALLET_A)}),
+            executor=type("LockedExecutor", (), {"orders_enabled": False})(),
+            execute_enabled=True,
+        )
+        self.assertFalse(mirror.execute_enabled)
+        self.assertEqual(mirror.execution_gate_error, "DERIBIT_TESTNET_ORDER_GATE_CLOSED")
 
     def test_no_independent_stop_or_take_profit_is_configured(self):
         mirror = self.make_mirror({WALLET_A: profile(WALLET_A)})
