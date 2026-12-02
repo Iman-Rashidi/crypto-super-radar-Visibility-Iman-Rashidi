@@ -121,6 +121,12 @@ class DeribitTestnetExecutor:
             raise ValueError("unsupported account currency")
         return self._rpc("private/get_account_summary", {"currency": currency}, authenticated=True)
 
+    def account_summaries(self):
+        result = self._rpc("private/get_account_summaries", {}, authenticated=True)
+        if not isinstance(result, dict) or not isinstance(result.get("summaries"), list):
+            raise RuntimeError("DERIBIT_ACCOUNT_SUMMARIES_INVALID")
+        return result["summaries"]
+
     def get_positions(self, currency="BTC", kind="future"):
         if currency not in {"BTC", "ETH", "USDC", "USDT"} or kind not in {"future", "option", "spot"}:
             raise ValueError("unsupported position query")
@@ -144,24 +150,40 @@ class DeribitTestnetExecutor:
     def effective_leverage_snapshot(self, instrument_name, amount):
         """Calculate account-wide leverage in USD; missing margin or position data blocks entry."""
         self._require_allowlisted_instrument(instrument_name)
-        equity_usd = Decimal("0")
-        available_usd = Decimal("0")
         currencies = ("BTC", "ETH", "USDC", "USDT")
-        for currency in currencies:
-            summary = self.account_summary(currency)
-            if not isinstance(summary, dict):
-                raise RuntimeError("DERIBIT_MARGIN_SUMMARY_UNAVAILABLE")
-            if any(summary.get(key) is None for key in ("equity", "available_funds", "initial_margin")):
-                raise RuntimeError("DERIBIT_MARGIN_FIELDS_MISSING")
-            rate = self._currency_usd_rate(currency)
-            equity = self._decimal(summary["equity"], "account_equity")
-            available = self._decimal(summary["available_funds"], "available_funds")
-            if equity < 0 or available < 0:
-                raise RuntimeError("DERIBIT_MARGIN_FIELDS_INVALID")
-            equity_usd += equity * rate
-            available_usd += available * rate
-        if equity_usd <= 0:
-            raise RuntimeError("DERIBIT_ACCOUNT_EQUITY_UNAVAILABLE")
+        summaries = self.account_summaries()
+        if not summaries:
+            raise RuntimeError("DERIBIT_MARGIN_SUMMARY_UNAVAILABLE")
+        equity_usd = Decimal("0")
+        margin_balance_usd = Decimal("0")
+        available_usd = Decimal("0")
+        cross_collateral = any(row.get("cross_collateral_enabled") is True for row in summaries)
+        if cross_collateral:
+            summary = next((row for row in summaries
+                            if row.get("total_margin_balance_usd") is not None
+                            and row.get("total_initial_margin_usd") is not None
+                            and row.get("total_equity_usd") is not None), None)
+            if not summary:
+                raise RuntimeError("DERIBIT_CROSS_MARGIN_TOTALS_UNAVAILABLE")
+            margin_balance_usd = self._decimal(summary["total_margin_balance_usd"], "total_margin_balance_usd")
+            initial_margin_usd = self._decimal(summary["total_initial_margin_usd"], "total_initial_margin_usd")
+            equity_usd = self._decimal(summary["total_equity_usd"], "total_equity_usd")
+            available_usd = margin_balance_usd - initial_margin_usd
+        else:
+            for summary in summaries:
+                if not isinstance(summary, dict):
+                    raise RuntimeError("DERIBIT_MARGIN_SUMMARY_INVALID")
+                currency = str(summary.get("currency") or "").upper()
+                if currency not in currencies:
+                    raise RuntimeError("DERIBIT_MARGIN_CURRENCY_UNSUPPORTED")
+                if any(summary.get(key) is None for key in ("equity", "margin_balance", "available_funds", "initial_margin")):
+                    raise RuntimeError("DERIBIT_MARGIN_FIELDS_MISSING")
+                rate = self._currency_usd_rate(currency)
+                equity_usd += self._decimal(summary["equity"], "account_equity") * rate
+                margin_balance_usd += self._decimal(summary["margin_balance"], "margin_balance") * rate
+                available_usd += self._decimal(summary["available_funds"], "available_funds") * rate
+        if equity_usd <= 0 or margin_balance_usd <= 0 or available_usd < 0:
+            raise RuntimeError("DERIBIT_ACCOUNT_MARGIN_UNAVAILABLE")
 
         open_notional_usd = Decimal("0")
         for currency in currencies:
@@ -210,8 +232,9 @@ class DeribitTestnetExecutor:
             order_notional_usd = order_amount * order_mark
         else:
             raise RuntimeError("DERIBIT_ORDER_CONTRACT_TYPE_UNSUPPORTED")
-        effective = (open_notional_usd + order_notional_usd) / equity_usd
-        return {"equity_usd": equity_usd, "available_funds_usd": available_usd,
+        effective = (open_notional_usd + order_notional_usd) / margin_balance_usd
+        return {"equity_usd": equity_usd, "margin_balance_usd": margin_balance_usd,
+                "available_funds_usd": available_usd,
                 "open_notional_usd": open_notional_usd,
                 "proposed_order_notional_usd": order_notional_usd,
                 "effective_leverage": effective}

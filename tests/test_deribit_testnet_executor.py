@@ -197,9 +197,10 @@ class Tests(unittest.TestCase):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
             instrument_map={"BTC":"BTC-PERPETUAL"}, orders_enabled=True)
         equity = {"BTC": "0.01", "ETH": "0", "USDC": "100", "USDT": "0"}
-        e.account_summary = lambda currency: {
-            "equity": equity[currency], "available_funds": equity[currency],
-            "initial_margin": "0"}
+        e.account_summaries = lambda: [
+            {"currency": currency, "equity": value, "margin_balance": value,
+             "available_funds": value, "initial_margin": "0", "cross_collateral_enabled": False}
+            for currency, value in equity.items()]
         e._currency_usd_rate = lambda currency: {
             "BTC": Decimal("50000"), "ETH": Decimal("3000"),
             "USDC": Decimal("1"), "USDT": Decimal("1"),
