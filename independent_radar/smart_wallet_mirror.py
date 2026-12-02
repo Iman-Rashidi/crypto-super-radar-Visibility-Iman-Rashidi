@@ -1,5 +1,5 @@
 """Isolated PAPER_MIRROR ledger. No wallet connection or order execution."""
-import os, sqlite3, math
+import os, sqlite3, math, html
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
@@ -81,10 +81,10 @@ class SmartWalletMirror:
         with self.db() as c: return [dict(r) for r in c.execute("SELECT * FROM copied_closes ORDER BY closed_at DESC,id DESC LIMIT ?",(limit,))]
     def dashboard_html(self):
         ranks=self.weekly_rank(); history=self.copied_history()
-        rr="".join("<tr><td>{}</td><td>{}</td><td>{:+.2f}%</td><td>{:.1f}%</td><td>{}</td></tr>".format(r["rank"],r["label"],r["weekly_return_pct"],r["win_rate_pct"]," / ".join(r["last6"])) for r in ranks) or "<tr><td colspan='5'>No verified weekly closes yet</td></tr>"
-        cr="".join("<tr><td>{}</td><td>{}</td><td>{:,.2f}</td><td>{:+,.2f}</td></tr>".format(r["wallet"],r["outcome"],r["notional"],r["pnl"]) for r in history) or "<tr><td colspan='4'>No copied closes yet</td></tr>"
+        rr="".join("<tr><td>{}</td><td>{}</td><td>{:+.2f}%</td><td>{:.1f}%</td><td>{}</td></tr>".format(r["rank"],html.escape(r["label"]),r["weekly_return_pct"],r["win_rate_pct"]," / ".join(r["last6"])) for r in ranks) or "<tr><td colspan='5'>No verified weekly closes yet</td></tr>"
+        cr="".join("<tr><td>{}</td><td>{}</td><td>{:,.2f}</td><td>{:+,.2f}</td></tr>".format(html.escape(r["wallet"]),html.escape(r["outcome"]),r["notional"],r["pnl"]) for r in history) or "<tr><td colspan='4'>No copied closes yet</td></tr>"
         with self.db() as c:
             fired=c.execute("SELECT wallet,label,status,loss_streak FROM traders WHERE status IN ('FIRED','SUSPENDED') ORDER BY updated_at DESC").fetchall()
-        fr="".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(r["label"],r["wallet"],r["status"]+" · "+str(r["loss_streak"])) for r in fired) or "<tr><td colspan='3'>No suspended traders</td></tr>"
+        fr="".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(html.escape(r["label"]),html.escape(r["wallet"]),html.escape(r["status"]+" · "+str(r["loss_streak"]))) for r in fired) or "<tr><td colspan='3'>No suspended traders</td></tr>"
         return ("<h3>Smart Wallet Mirror · PAPER_MIRROR</h3><h4>Weekly Top Ranker #1–#6</h4><table>"+rr+"</table>"
                 "<h4>EVERY COPIED CLOSE</h4><table>"+cr+"</table><h4>FIRE AT 2 L · FIRED / SUSPENDED</h4><table>"+fr+"</table>")
