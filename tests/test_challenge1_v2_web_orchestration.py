@@ -436,6 +436,7 @@ class Challenge1V2MarketIngestionTests(unittest.TestCase):
         self.assertIn("5m needs", result["market_data_proof"]["timeframes"]["5m"]["feed_error"])
 
 
+# Regression fixture: mock the exact callback imported by web_app.
 class Challenge1V2WebOrchestrationTests(unittest.TestCase):
     def setUp(self):
         self.job_id = "v2-web-orchestration-test"
