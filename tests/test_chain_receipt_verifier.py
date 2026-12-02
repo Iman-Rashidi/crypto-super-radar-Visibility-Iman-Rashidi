@@ -11,7 +11,8 @@ class S:
  def __init__(self,receipt,tx): self.receipt=receipt; self.tx=tx
  def post(self,url,json=None,timeout=None):
   m=json["method"]; p=json["params"]
-  vals={"eth_chainId":"0x1","eth_getTransactionReceipt":self.receipt,"eth_getTransactionByHash":self.tx,"eth_getBlockByHash":{"timestamp":hex(1796200000)},"eth_call":"0x"+("12" if p[0]["to"].lower()==T else "6")}
+  vals={"eth_chainId":"0x1","eth_getTransactionReceipt":self.receipt,"eth_getTransactionByHash":self.tx,"eth_getBlockByHash":{"timestamp":hex(1796200000)}}
+  if m=="eth_call": vals[m]="0x"+("12" if p[0]["to"].lower()==T else "6")
   return R(vals[m])
 class Tst(unittest.TestCase):
  def setUp(self):
