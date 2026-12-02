@@ -282,6 +282,50 @@ class HyperliquidMirrorTests(unittest.TestCase):
         self.assertFalse(mirror.execute_enabled)
         self.assertEqual(mirror.execution_gate_error, "DERIBIT_TESTNET_ORDER_GATE_CLOSED")
 
+    def test_ineligible_leader_closes_all_positions_reduce_only(self):
+        p = profile(WALLET_A)
+        mirror = self.make_mirror({WALLET_A: p}, execute=True)
+        mirror.cycle()
+        p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
+        mirror.cycle()
+        self.assertEqual(self.executor.positions["BTC-PERPETUAL"], Decimal("25"))
+        p["profile"]["metrics"]["score"] = 10
+        result = mirror.cycle()
+        self.assertEqual(result["status"], "NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT")
+        self.assertEqual(self.executor.positions["BTC-PERPETUAL"], Decimal("0"))
+        self.assertTrue(self.executor.orders[-1]["reduce_only"])
+
+    def test_fired_leader_closes_after_processing_new_fills(self):
+        p = profile(WALLET_A)
+        mirror = self.make_mirror({WALLET_A: p}, execute=True)
+        mirror.cycle()
+        p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
+        mirror.cycle()
+        stamp = int(self.now.timestamp() * 1000)
+        p["live"]["fills"] = [
+            {"time": stamp - 1000, "coin": "BTC", "side": "A", "dir": "Close Long", "px": "100", "size": "1", "closedPnl": "-2"},
+            {"time": stamp, "coin": "ETH", "side": "B", "dir": "Close Short", "px": "200", "size": "1", "closedPnl": "-1"},
+        ]
+        result = mirror.cycle()
+        self.assertEqual(mirror._leader_state(WALLET_A)["status"], "FIRED")
+        self.assertEqual(self.executor.positions["BTC-PERPETUAL"], Decimal("0"))
+        self.assertTrue(self.executor.orders[-1]["reduce_only"])
+        self.assertEqual(result["status"], "NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT")
+
+    def test_disappeared_leader_closes_registered_positions(self):
+        p = profile(WALLET_A)
+        session = FakeSession({WALLET_A: p})
+        mirror = CopyTopHyperliquidMirror(self.db_path, session=session, executor=self.executor,
+            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None)
+        mirror.cycle()
+        p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
+        mirror.cycle()
+        session.profiles.clear()
+        result = mirror.cycle()
+        self.assertEqual(result["status"], "NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT")
+        self.assertEqual(self.executor.positions["BTC-PERPETUAL"], Decimal("0"))
+        self.assertTrue(self.executor.orders[-1]["reduce_only"])
+
     def test_no_independent_stop_or_take_profit_is_configured(self):
         mirror = self.make_mirror({WALLET_A: profile(WALLET_A)})
         self.assertFalse(mirror.summary()["independent_sl_tp"])

@@ -121,6 +121,103 @@ class DeribitTestnetExecutor:
             raise ValueError("unsupported account currency")
         return self._rpc("private/get_account_summary", {"currency": currency}, authenticated=True)
 
+    def get_positions(self, currency="BTC", kind="future"):
+        if currency not in {"BTC", "ETH", "USDC", "USDT"} or kind not in {"future", "option", "spot"}:
+            raise ValueError("unsupported position query")
+        result = self._rpc("private/get_positions", {"currency": currency, "kind": kind}, authenticated=True)
+        if not isinstance(result, list):
+            raise RuntimeError("DERIBIT_POSITIONS_RESPONSE_INVALID")
+        return result
+
+    def _currency_usd_rate(self, currency):
+        currency = str(currency).upper()
+        if currency in {"USDC", "USDT"}:
+            return Decimal("1")
+        if currency in {"BTC", "ETH"}:
+            quote = self._rpc("public/ticker", {"instrument_name": f"{currency}-PERPETUAL"})
+            price = self._decimal(quote.get("index_price") or quote.get("mark_price") or quote.get("last_price"), "index_price")
+            if price <= 0:
+                raise RuntimeError("DERIBIT_COLLATERAL_FX_UNAVAILABLE")
+            return price
+        raise RuntimeError("DERIBIT_COLLATERAL_CURRENCY_UNSUPPORTED")
+
+    def effective_leverage_snapshot(self, instrument_name, amount):
+        """Calculate account-wide leverage in USD; missing margin or position data blocks entry."""
+        self._require_allowlisted_instrument(instrument_name)
+        equity_usd = Decimal("0")
+        available_usd = Decimal("0")
+        currencies = ("BTC", "ETH", "USDC", "USDT")
+        for currency in currencies:
+            summary = self.account_summary(currency)
+            if not isinstance(summary, dict):
+                raise RuntimeError("DERIBIT_MARGIN_SUMMARY_UNAVAILABLE")
+            if any(summary.get(key) is None for key in ("equity", "available_funds", "initial_margin")):
+                raise RuntimeError("DERIBIT_MARGIN_FIELDS_MISSING")
+            rate = self._currency_usd_rate(currency)
+            equity = self._decimal(summary["equity"], "account_equity")
+            available = self._decimal(summary["available_funds"], "available_funds")
+            if equity < 0 or available < 0:
+                raise RuntimeError("DERIBIT_MARGIN_FIELDS_INVALID")
+            equity_usd += equity * rate
+            available_usd += available * rate
+        if equity_usd <= 0:
+            raise RuntimeError("DERIBIT_ACCOUNT_EQUITY_UNAVAILABLE")
+
+        open_notional_usd = Decimal("0")
+        for currency in currencies:
+            rate = self._currency_usd_rate(currency)
+            for position in self.get_positions(currency, "future"):
+                if not isinstance(position, dict):
+                    raise RuntimeError("DERIBIT_POSITION_DATA_INVALID")
+                size = abs(self._decimal(position.get("size"), "position_size"))
+                if size == 0:
+                    continue
+                name = str(position.get("instrument_name") or "")
+                spec = self._rpc("public/get_instrument", {"instrument_name": name})
+                if not isinstance(spec, dict):
+                    raise RuntimeError("DERIBIT_POSITION_INSTRUMENT_UNAVAILABLE")
+                mark = self._decimal(position.get("mark_price") or spec.get("settlement_price"), "position_mark_price")
+                if mark <= 0:
+                    raise RuntimeError("DERIBIT_POSITION_MARK_UNAVAILABLE")
+                contract_type = str(spec.get("instrument_type") or "").lower()
+                if contract_type == "reversed":
+                    notional = size
+                elif contract_type == "linear":
+                    notional = size * mark
+                else:
+                    raise RuntimeError("DERIBIT_POSITION_CONTRACT_TYPE_UNSUPPORTED")
+                open_notional_usd += notional * rate
+
+        spec = self._rpc("public/get_instrument", {"instrument_name": instrument_name})
+        quote = self._rpc("public/ticker", {"instrument_name": instrument_name})
+        if not isinstance(spec, dict) or not isinstance(quote, dict):
+            raise RuntimeError("DERIBIT_ORDER_MARK_UNAVAILABLE")
+        order_mark = self._decimal(quote.get("mark_price") or quote.get("last_price"), "order_mark_price")
+        order_amount = self._decimal(amount, "amount")
+        if order_mark <= 0 or order_amount <= 0:
+            raise RuntimeError("DERIBIT_ORDER_MARK_UNAVAILABLE")
+        contract_type = str(spec.get("instrument_type") or "").lower()
+        if contract_type == "reversed":
+            order_notional_usd = order_amount
+        elif contract_type == "linear":
+            order_notional_usd = order_amount * order_mark
+        else:
+            raise RuntimeError("DERIBIT_ORDER_CONTRACT_TYPE_UNSUPPORTED")
+        effective = (open_notional_usd + order_notional_usd) / equity_usd
+        return {"equity_usd": equity_usd, "available_funds_usd": available_usd,
+                "open_notional_usd": open_notional_usd,
+                "proposed_order_notional_usd": order_notional_usd,
+                "effective_leverage": effective}
+
+    def _enforce_effective_leverage_cap(self, instrument_name, amount):
+        snapshot = self.effective_leverage_snapshot(instrument_name, amount)
+        if snapshot["effective_leverage"] > Decimal("3"):
+            raise RuntimeError("DERIBIT_EFFECTIVE_LEVERAGE_LIMIT_EXCEEDED")
+        required_margin = snapshot["proposed_order_notional_usd"] / Decimal("3")
+        if snapshot["available_funds_usd"] < required_margin:
+            raise RuntimeError("DERIBIT_AVAILABLE_MARGIN_INSUFFICIENT")
+        return snapshot
+
     def instruments(self, currency="BTC", kind="future"):
         if currency not in {"BTC", "ETH", "USDC", "USDT"} or kind not in {"future", "option", "spot"}:
             raise ValueError("unsupported instrument query")
@@ -218,6 +315,8 @@ class DeribitTestnetExecutor:
         amount = self._decimal(amount, "amount")
         if amount <= 0 or not label or len(str(label)) > 64:
             raise ValueError("invalid order amount or label")
+        if not reduce_only:
+            self._enforce_effective_leverage_cap(instrument_name, amount)
         return self._rpc(f"private/{side}", {
             "instrument_name": instrument_name,
             "amount": float(amount),

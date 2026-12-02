@@ -425,14 +425,15 @@ class CopyTopHyperliquidMirror:
         current = self._get_target_size(instrument)
         if current == 0:
             return {"status": "ALREADY_FLAT"}
-        result = self.executor.close_position(instrument)
-        outcome = self._wait_order(result, abs(current))
+        side = "sell" if current > 0 else "buy"
+        label = "hl-exit-" + hashlib.sha256(f"{wallet}|{coin}|{instrument}|{current}".encode()).hexdigest()[:24]
+        outcome = self._place(instrument, side, abs(current), reduce_only=True, label=label,
+                              wallet=wallet, coin=coin)
         if outcome.get("status") != "FILLED":
             return outcome
         actual = self._get_target_size(instrument)
         if actual != 0:
             return {"status": "CLOSE_NOT_CONFIRMED", "actual_size": str(actual)}
-        outcome["pnl"] = self._record_order_fills(outcome["order_id"], wallet, coin, instrument)
         return outcome
 
     def _sync_deribit_position(self, wallet, coin, source_position):
@@ -519,6 +520,14 @@ class CopyTopHyperliquidMirror:
                       (event_key, wallet, coin, action, status,
                        json.dumps(payload, sort_keys=True), _now()))
 
+    def _close_all_mirrored_positions(self):
+        with self.db() as c:
+            wallets = [str(r["wallet"]) for r in c.execute("SELECT DISTINCT wallet FROM hl_deribit_positions")]
+        outcomes = []
+        for wallet in wallets:
+            outcomes.extend(self._close_wallet_positions(wallet))
+        return outcomes
+
     def _close_wallet_positions(self, wallet):
         if not wallet:
             return []
@@ -559,23 +568,23 @@ class CopyTopHyperliquidMirror:
                 wallet = str(row.get("address") or "").lower()
                 if not wallet:
                     continue
-                data = self.trader_profile(wallet)
-                if self._eligible(row, data):
-                    self._upsert_leader(wallet, data)
-                    fill_result = self._record_fills(wallet, (data.get("live") or {}).get("fills") or [])
+                try:
+                    data = self.trader_profile(wallet)
+                except Exception:
+                    continue
+                # Record close fills before eligibility checks so FIRE AT 2 L cannot be bypassed.
+                self._upsert_leader(wallet, data)
+                fill_result = self._record_fills(wallet, (data.get("live") or {}).get("fills") or [])
+                if self._eligible(row, data) and (self._leader_state(wallet) or {}).get("status") != "FIRED":
                     profiles.append((row, data, fill_result))
             if not profiles:
-                old_wallet = self._active_wallet()
-                old_state = self._leader_state(old_wallet) if old_wallet else None
-                if old_wallet and old_state and old_state.get("status") == "FIRED":
-                    close_results = self._close_wallet_positions(old_wallet)
-                    if all(x.get("status") == "CLOSED" for x in close_results):
-                        self._set_active_wallet("")
-                    return {"status": "FIRED_LEADER_CLOSE", "leaders_seen": len(leaders),
-                            "selected_wallet": "", "previous_wallet": old_wallet,
-                            "close_results": close_results, "orders_submitted": 0}
-                return {"status": "NO_ELIGIBLE_HYPERLIQUID_TRADER", "leaders_seen": len(leaders),
-                        "selected_wallet": old_wallet, "orders_submitted": 0}
+                close_results = self._close_all_mirrored_positions()
+                if all(x.get("status") == "CLOSED" for x in close_results):
+                    self._set_active_wallet("")
+                    self._set_mirror_armed_wallet("")
+                return {"status": "NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT",
+                        "leaders_seen": len(leaders), "selected_wallet": "",
+                        "close_results": close_results, "orders_submitted": 0}
             profiles.sort(key=lambda x: (
                 -float(_decimal((x[1].get("profile") or {}).get("metrics", {}).get("score"))),
                 -float(_decimal((x[1].get("profile") or {}).get("metrics", {}).get("profitFactor"))),
@@ -653,8 +662,18 @@ class CopyTopHyperliquidMirror:
                 "execution_gate_error": self.execution_gate_error,
             }
         except Exception as exc:
-            return {"status": "SOURCE_OR_MIRROR_ERROR", "error": type(exc).__name__,
-                    "selected_wallet": self._active_wallet(), "orders_submitted": 0}
+            # Source uncertainty is treated as unsafe: attempt to flatten all registered copies.
+            try:
+                close_results = self._close_all_mirrored_positions()
+                if all(x.get("status") == "CLOSED" for x in close_results):
+                    self._set_active_wallet("")
+                    self._set_mirror_armed_wallet("")
+                return {"status": "SOURCE_UNAVAILABLE_EXIT", "error": type(exc).__name__,
+                        "close_results": close_results, "orders_submitted": 0}
+            except Exception as close_exc:
+                return {"status": "SOURCE_UNAVAILABLE_EXIT_PENDING",
+                        "error": type(exc).__name__, "close_error": type(close_exc).__name__,
+                        "selected_wallet": self._active_wallet(), "orders_submitted": 0}
 
     def dashboard_html(self):
         summary = self.summary()

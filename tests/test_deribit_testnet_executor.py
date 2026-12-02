@@ -90,6 +90,11 @@ class Tests(unittest.TestCase):
             instrument_map={"smoke-test":"BTC-PERPETUAL"},
             orders_enabled=True,
         )
+        e.effective_leverage_snapshot = lambda instrument, amount: {
+            "equity_usd": Decimal("1000"), "available_funds_usd": Decimal("1000"),
+            "open_notional_usd": Decimal("0"), "proposed_order_notional_usd": Decimal("10"),
+            "effective_leverage": Decimal("0.01"),
+        }
         result = e.submit_order(
             instrument_name="BTC-PERPETUAL", side="buy",
             amount="10", label="csr-test-123",
@@ -147,6 +152,35 @@ class Tests(unittest.TestCase):
             amount="10", label="hl-reduce-test", reduce_only=True,
         )
         self.assertTrue(ws.sent[1]["params"]["reduce_only"])
+
+    def test_effective_leverage_cap_rejects_order_above_three_x(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"}, orders_enabled=True)
+        e.effective_leverage_snapshot = lambda *args: {
+            "equity_usd": Decimal("100"), "available_funds_usd": Decimal("100"),
+            "open_notional_usd": Decimal("250"), "proposed_order_notional_usd": Decimal("100"),
+            "effective_leverage": Decimal("3.5")}
+        e._rpc = lambda *args, **kwargs: self.fail("entry RPC must not be called")
+        with self.assertRaisesRegex(RuntimeError, "EFFECTIVE_LEVERAGE_LIMIT_EXCEEDED"):
+            e.submit_order(instrument_name="BTC-PERPETUAL", side="buy", amount="100", label="cap-test")
+
+    def test_missing_margin_data_blocks_entry(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"}, orders_enabled=True)
+        e.effective_leverage_snapshot = lambda *args: (_ for _ in ()).throw(RuntimeError("DERIBIT_MARGIN_FIELDS_MISSING"))
+        e._rpc = lambda *args, **kwargs: self.fail("entry RPC must not be called")
+        with self.assertRaisesRegex(RuntimeError, "MARGIN_FIELDS_MISSING"):
+            e.submit_order(instrument_name="BTC-PERPETUAL", side="buy", amount="10", label="margin-test")
+
+    def test_reduce_only_exit_bypasses_entry_leverage_gate(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"}, orders_enabled=True)
+        e.effective_leverage_snapshot = lambda *args: self.fail("reduce-only exit must bypass entry guard")
+        e._rpc = lambda method, params, authenticated=False: {"method": method, "params": params}
+        result = e.submit_order(instrument_name="BTC-PERPETUAL", side="sell", amount="10",
+                                label="reduce-only-exit", reduce_only=True)
+        self.assertEqual(result["method"], "private/sell")
+        self.assertTrue(result["params"]["reduce_only"])
 
     def test_order_submission_locked(self):
         e=DeribitTestnetExecutor(client_id="id",client_secret="secret")
