@@ -265,7 +265,7 @@ class HyperliquidMirrorTests(unittest.TestCase):
         p = profile(WALLET_A, [self.source_position(leverage=20)])
         mirror = self.make_mirror({WALLET_A: p})
         result = mirror.cycle()
-        self.assertEqual(result["status"], "NO_ELIGIBLE_HYPERLIQUID_TRADER")
+        self.assertEqual(result["status"], "NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT")
 
     def test_hip3_positions_are_not_mapped_to_deribit(self):
         p = profile(WALLET_A, [self.source_position(coin="xyz:XYZ100", dex="xyz")])
