@@ -8,9 +8,15 @@ from independent_radar.deribit_leader_basket import DeribitLeaderBasket
 
 
 class FakeExecutor:
-    def __init__(self, position=0, partial=False, margin_error=False):
+    def __init__(self, position=0, partial=False, margin_error=False, notional_limit=Decimal("100000")):
         self.position=Decimal(str(position)); self.orders=[]
-        self.partial=partial; self.margin_error=margin_error
+        self.partial=partial; self.margin_error=margin_error; self.notional_limit=Decimal(str(notional_limit))
+    def order_notional_usd(self,instrument,amount):
+        value=Decimal(str(amount))
+        if value>self.notional_limit: raise RuntimeError("USD 50 order cap")
+        return value
+    def _enforce_effective_leverage_cap(self,instrument,amount):
+        if self.margin_error: raise RuntimeError("effective leverage exceeds 3x")
     def get_position(self,instrument): return {"size":str(self.position)}
     def submit_order(self,*,instrument_name,side,amount,label,reduce_only=False):
         if self.margin_error and not reduce_only: raise RuntimeError("3x cap")
@@ -122,6 +128,14 @@ class BasketTests(unittest.TestCase):
         self.assertEqual(result["status"],"SAFE_HOLD")
         self.assertEqual(result["reason"],"ORDER_OR_MARGIN_VALIDATION_FAILED")
         self.assertEqual(len(basket.allocations()),1)
+
+    def test_order_over_50_usd_is_blocked(self):
+        ex=FakeExecutor(10,notional_limit=Decimal("50")); basket=self.make(ex)
+        self.seed(basket,[("leader-a","LONG",10)])
+        result=basket.reconcile({("leader-a","BTC"):{"instrument_name":"BTC-PERPETUAL","signed_amount":70}})
+        self.assertEqual(result["status"],"SAFE_HOLD")
+        self.assertEqual(result["reason"],"ORDER_OR_MARGIN_VALIDATION_FAILED")
+        self.assertEqual(ex.orders,[])
 
     def test_selects_maximum_five_from_ten(self):
         rows=[({"address":f"leader-{i}"},{"profile":{"metrics":{"score":i,"profitFactor":2,"maxDd30dPct":4}}},{}) for i in range(10)]
