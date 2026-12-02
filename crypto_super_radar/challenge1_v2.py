@@ -335,9 +335,10 @@ def _regime(
     # HH/HL or LL/LH remains measurable confluence, never a standalone hard gate.
     ema21_slope = float(e21.iloc[-1] - e21.iloc[-4])
     ema55_slope = float(e55.iloc[-1] - e55.iloc[-4])
-    # Direction is decided on the completed 1H candle only: ADX(14) >= 18
-    # plus close vs EMA21. EMA55 and swing structure remain descriptive context,
-    # not entry gates; 15m is reserved for entry price and protective-stop sizing.
+    # Baseline direction requires completed 1H ADX >= 18 plus close vs EMA21.
+    # Explicit Easy Demo may use EMA direction below that floor; its lower score
+    # floor, independent reviewer and all executor risk/protective-order gates remain.
+    # EMA55 and swing structure are descriptive context, not standalone entry gates.
     long_ok = float(row["close"]) > float(e21.iloc[-1])
     short_ok = float(row["close"]) < float(e21.iloc[-1])
     adx_trend_ok = adx_meets_entry_threshold(strength) or _easy_demo_entry_enabled()
@@ -378,12 +379,10 @@ def _regime(
         "candle_open_utc": h1.index[-1].isoformat(),
         "candle_open_utc_4h": h4.index[-1].isoformat() if not h4.empty else None,
         "reason": (
-            (
-                "Easy Demo directional EMA context below ADX 18; weighted score and execution gates remain mandatory"
-                if _easy_demo_entry_enabled() else
-                "ADX below 18; directional trend is not confirmed"
-            )
-            if not adx_trend_ok else
+            "Easy Demo directional EMA context below ADX 18; weighted score and execution gates remain mandatory"
+            if strength < MIN_ADX_1H and _easy_demo_entry_enabled() else
+            "ADX below 18; directional trend is not confirmed"
+            if strength < MIN_ADX_1H else
             "ADX(14)>=18 and completed 1H close above/below EMA21; EMA55 and swing structure are informational"
         ),
     }
