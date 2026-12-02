@@ -274,4 +274,6 @@ class DeribitTestnetExecutor:
             "tick_size": str(tick_size),
             "state": spec["state"],
             "is_active": spec["is_active"],
+            "order_submission_enabled": False,
+            "requires_amount_increment_and_margin_validation": True,
         }
