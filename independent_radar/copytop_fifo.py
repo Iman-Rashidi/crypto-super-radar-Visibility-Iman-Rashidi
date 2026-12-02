@@ -7,6 +7,7 @@ import json
 import sqlite3
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
+from contextlib import contextmanager
 from pathlib import Path
 import requests
 
@@ -29,10 +30,18 @@ class CopyTopFIFO:
         self.base_url = base_url.rstrip("/")
         self.init_db()
 
+    @contextmanager
     def db(self):
         c = sqlite3.connect(self.path, timeout=20)
         c.row_factory = sqlite3.Row
-        return c
+        try:
+            yield c
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
+        finally:
+            c.close()
 
     def init_db(self):
         with self.db() as c:
@@ -147,6 +156,13 @@ class CopyTopFIFO:
         side, executed_at = str(side or "").lower().strip(), str(executed_at or "").strip()
         if not all((wallet,tx_hash,log_index,chain,token,executed_at)):
             raise ValueError("wallet, tx_hash, log_index, chain, token and executed_at are required")
+        try:
+            parsed_at = datetime.fromisoformat(executed_at.replace("Z", "+00:00"))
+            if parsed_at.tzinfo is None:
+                raise ValueError("executed_at must include a timezone")
+            executed_at = parsed_at.astimezone(timezone.utc).isoformat()
+        except ValueError as exc:
+            raise ValueError("executed_at must be timezone-aware ISO-8601") from exc
         if side not in ("buy","sell"):
             raise ValueError("side must be buy or sell")
         qty, price, fee = _d(quantity,"quantity"), _d(execution_price,"execution_price"), _d(fee_usd,"fee_usd",True)
