@@ -23,6 +23,9 @@ def run_cycle():
    proof=verifier.verify(chain=row["chain"],tx_hash=tx,wallet=wallet,token_address=row["token"],expected_side=row["side"])
    if proof.get("status")!="VERIFIED": results.append({"event_key":row["event_key"],"status":proof.get("status","PENDING")}); continue
    trader=mirror.trader(wallet)
+   if not trader:
+    mirror.register(wallet,str(raw.get("name") or wallet),float(os.getenv("BYBIT_DEMO_MIRROR_CAPITAL_USDT","1000")))
+    trader=mirror.trader(wallet)
    if not trader: results.append({"event_key":row["event_key"],"status":"PENDING_TRADER_NOT_REGISTERED"}); continue
    if trader.get("status")!="ACTIVE": results.append({"event_key":row["event_key"],"status":"SKIPPED_TRADER_FIRED"}); continue
    fifo_result=fifo.record_verified_fill(wallet,proof["tx_hash"],"net:"+proof["token_address"],proof["chain"],proof["token_address"],proof["side"],proof["quantity"],proof["execution_price"],proof["executed_at"],0)
@@ -31,5 +34,6 @@ def run_cycle():
    with sqlite3.connect(mirror.path) as c: c.execute("UPDATE copytop_events SET fill_status=? WHERE event_key=?",("VERIFIED_"+str(order.get("status")),row["event_key"]))
    results.append({"event_key":row["event_key"],"receipt":"VERIFIED","fifo":fifo_result.get("status"),"order":order.get("status")})
   except Exception as exc: results.append({"event_key":row["event_key"],"status":"PENDING_WORKER_ERROR","reason":type(exc).__name__})
+ with sqlite3.connect(mirror.path) as c: c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
  return {"status":"CYCLE_COMPLETE","sync":sync,"pending_scanned":len(rows),"events":results}
 if __name__=="__main__": print(json.dumps(run_cycle(),ensure_ascii=False,default=str))
