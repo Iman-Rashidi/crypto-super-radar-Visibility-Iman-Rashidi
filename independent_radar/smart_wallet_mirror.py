@@ -2,6 +2,7 @@
 import os, sqlite3, math
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
+from contextlib import contextmanager
 
 def copy_size(source_notional, trader_capital, mirror_capital, multiplier, max_risk_pct, entry, stop):
     vals=[float(v) for v in (source_notional,trader_capital,mirror_capital,multiplier,max_risk_pct,entry,stop)]
@@ -19,8 +20,17 @@ class SmartWalletMirror:
         root=Path(os.getenv("INDEPENDENT_RADAR_DATA_DIR","./independent_radar_data")); root.mkdir(parents=True,exist_ok=True)
         self.path=str(db_path or os.getenv("INDEPENDENT_RADAR_MIRROR_DB_PATH",root/"smart_wallet_mirror.sqlite3"))
         Path(self.path).parent.mkdir(parents=True,exist_ok=True); self.init_db()
+    @contextmanager
     def db(self):
-        c=sqlite3.connect(self.path,timeout=20); c.row_factory=sqlite3.Row; return c
+        c=sqlite3.connect(self.path,timeout=20); c.row_factory=sqlite3.Row
+        try:
+            yield c
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
+        finally:
+            c.close()
     def init_db(self):
         with self.db() as c:
             c.execute("PRAGMA journal_mode=WAL")
@@ -73,4 +83,8 @@ class SmartWalletMirror:
         ranks=self.weekly_rank(); history=self.copied_history()
         rr="".join("<tr><td>{}</td><td>{}</td><td>{:+.2f}%</td><td>{:.1f}%</td><td>{}</td></tr>".format(r["rank"],r["label"],r["weekly_return_pct"],r["win_rate_pct"]," / ".join(r["last6"])) for r in ranks) or "<tr><td colspan='5'>No verified weekly closes yet</td></tr>"
         cr="".join("<tr><td>{}</td><td>{}</td><td>{:,.2f}</td><td>{:+,.2f}</td></tr>".format(r["wallet"],r["outcome"],r["notional"],r["pnl"]) for r in history) or "<tr><td colspan='4'>No copied closes yet</td></tr>"
-        return "<h3>Smart Wallet Mirror · PAPER_MIRROR</h3><h4>Weekly Top Ranker #1–#6</h4><table>"+rr+"</table><h4>EVERY COPIED CLOSE</h4><table>"+cr+"</table>"
+        with self.db() as c:
+            fired=c.execute("SELECT wallet,label,status,loss_streak FROM traders WHERE status IN ('FIRED','SUSPENDED') ORDER BY updated_at DESC").fetchall()
+        fr="".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(r["label"],r["wallet"],r["status"]+" · "+str(r["loss_streak"])) for r in fired) or "<tr><td colspan='3'>No suspended traders</td></tr>"
+        return ("<h3>Smart Wallet Mirror · PAPER_MIRROR</h3><h4>Weekly Top Ranker #1–#6</h4><table>"+rr+"</table>"
+                "<h4>EVERY COPIED CLOSE</h4><table>"+cr+"</table><h4>FIRE AT 2 L · FIRED / SUSPENDED</h4><table>"+fr+"</table>")
