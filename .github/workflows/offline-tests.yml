@@ -29,6 +29,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -97,15 +98,24 @@ jobs:
             done
           done
       - name: Verify extracted full source bundle
+        shell: bash
         run: |
+          set -o pipefail
           mkdir -p /tmp/csr-bundle
           tar -xJf dist/crypto-super-radar-source.tar.xz -C /tmp/csr-bundle
           cd /tmp/csr-bundle/crypto-super-radar
           python -m compileall -q .
-          PYTHONTRACEMALLOC=5 python -W always::ResourceWarning -m unittest discover -s tests -v
+          PYTHONTRACEMALLOC=5 timeout --signal=TERM --kill-after=30s 40m python -W always::ResourceWarning -m unittest discover -s tests -v 2>&1 | tee /tmp/csr-full-suite.log
           python -m crypto_super_radar --help
           python -m crypto_super_radar.order_flow_service --help
           python scripts/paper_trading_bot.py --help
+      - name: Upload full-suite diagnostic log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-suite-diagnostic-log
+          path: /tmp/csr-full-suite.log
+          if-no-files-found: ignore
       - name: Publish refreshed Render source archive
         if: github.event_name == 'push'
         shell: bash
