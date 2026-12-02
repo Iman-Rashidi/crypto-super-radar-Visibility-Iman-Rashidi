@@ -117,10 +117,75 @@ class DeribitTestnetExecutor:
             "currency": currency, "kind": kind, "expired": False,
         })
 
-    def ticker(self, instrument_name):
+    def _require_allowlisted_instrument(self, instrument_name):
         if not instrument_name or instrument_name not in set(self.instrument_map.values()):
             raise ValueError("instrument is not explicitly allowlisted")
+
+    def ticker(self, instrument_name):
+        self._require_allowlisted_instrument(instrument_name)
         return self._rpc("public/ticker", {"instrument_name": instrument_name})
+
+    def instrument_details(self, instrument_name):
+        """Read full contract metadata for an explicitly allowlisted instrument."""
+        self._require_allowlisted_instrument(instrument_name)
+        result = self._rpc("public/get_instrument", {"instrument_name": instrument_name})
+        if not isinstance(result, dict):
+            raise RuntimeError("DERIBIT_INSTRUMENT_RESPONSE_INVALID")
+        return result
+
+    def order_book(self, instrument_name, depth=5):
+        """Read shallow market depth; no order is submitted."""
+        self._require_allowlisted_instrument(instrument_name)
+        if depth not in {1, 5, 10, 20, 50}:
+            raise ValueError("unsupported order book depth")
+        return self._rpc("public/get_order_book", {
+            "instrument_name": instrument_name, "depth": depth,
+        })
+
+    @staticmethod
+    def validate_instrument_spec(spec):
+        """Fail closed unless contract metadata proves the instrument is currently tradable."""
+        if not isinstance(spec, dict):
+            return {"status": "REJECTED_INVALID_INSTRUMENT_SPEC"}
+        required = ("instrument_name", "kind", "state", "is_active",
+                    "instrument_type", "contract_size", "min_trade_amount", "tick_size")
+        if any(key not in spec or spec[key] is None for key in required):
+            return {"status": "PENDING_INCOMPLETE_CONTRACT_METADATA"}
+        if spec.get("state") != "open" or spec.get("is_active") is not True:
+            return {"status": "REJECTED_INSTRUMENT_NOT_OPEN"}
+        if spec.get("kind") not in {"future", "spot"}:
+            return {"status": "PENDING_UNSUPPORTED_INSTRUMENT_KIND"}
+        instrument_type = str(spec.get("instrument_type", "")).lower()
+        if instrument_type not in {"reversed", "linear"}:
+            return {"status": "PENDING_UNSUPPORTED_CONTRACT_TYPE"}
+        try:
+            contract_size = Decimal(str(spec["contract_size"]))
+            min_amount = Decimal(str(spec["min_trade_amount"]))
+            tick_size = Decimal(str(spec["tick_size"]))
+        except (InvalidOperation, TypeError, ValueError):
+            return {"status": "REJECTED_INVALID_CONTRACT_SIZING_FIELDS"}
+        if (not contract_size.is_finite() or not min_amount.is_finite()
+                or not tick_size.is_finite() or contract_size <= 0
+                or min_amount <= 0 or tick_size <= 0):
+            return {"status": "REJECTED_INVALID_CONTRACT_SIZING_FIELDS"}
+        amount_unit = "USD" if spec.get("kind") == "future" and instrument_type == "reversed" else "base_currency"
+        return {
+            "status": "CONTRACT_METADATA_VALIDATED_NOT_ORDER_READY",
+            "instrument_name": spec["instrument_name"],
+            "kind": spec["kind"],
+            "instrument_type": instrument_type,
+            "amount_unit": amount_unit,
+            "contract_size": str(contract_size),
+            "min_trade_amount": str(min_amount),
+            "tick_size": str(tick_size),
+            "settlement_currency": spec.get("settlement_currency"),
+            "quote_currency": spec.get("quote_currency"),
+            "base_currency": spec.get("base_currency"),
+            "state": spec["state"],
+            "is_active": spec["is_active"],
+            "order_submission_enabled": False,
+            "requires_amount_increment_and_margin_validation": True,
+        }
 
     def prepare_order_preview(self, fill):
         """Validate verified source fill and produce sizing preview; never submits an order."""
