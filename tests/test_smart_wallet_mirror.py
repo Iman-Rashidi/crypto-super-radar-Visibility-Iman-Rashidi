@@ -23,6 +23,7 @@ class MirrorTests(unittest.TestCase):
   self.assertEqual(self.close("same","WIN",1)["status"],"RECORDED"); self.assertEqual(self.close("same","WIN",1)["status"],"DUPLICATE_IGNORED")
  def test_dashboard_escapes_wallet_labels(self):
   self.m.register("wallet-X","<script>alert(1)</script>",10000)
+  self.m.record_close("wallet-X","x1","WIN",1,1000,100,95,1000,1,1)
   html=self.m.dashboard_html()
   self.assertNotIn("<script>",html)
   self.assertIn("&lt;script&gt;",html)
