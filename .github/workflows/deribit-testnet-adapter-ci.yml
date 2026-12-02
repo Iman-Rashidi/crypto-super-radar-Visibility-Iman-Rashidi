@@ -24,7 +24,10 @@ on:
       - independent-radar/stage2-evidence-journal-2026-12-01
     paths:
       - "deribit_testnet_executor.py"
+      - "copytop_hyperliquid_mirror.py"
+      - "independent_radar/app.py"
       - "tests/test_deribit_testnet_executor.py"
+      - "tests/test_copytop_hyperliquid_mirror.py"
       - ".github/workflows/deribit-testnet-adapter-ci.yml"
       - "scripts/deribit_testnet_roundtrip.py"
 permissions:
