@@ -256,6 +256,7 @@ class DeribitLeaderBasket:
                 with self.mirror.db() as conn:
                     conn.execute("""INSERT INTO hl_mirror_meta(key,value) VALUES('stage2_basket_armed','0')
                         ON CONFLICT(key) DO UPDATE SET value='0'""")
+                self.mirror._set_mirror_armed_wallet("")
                 self.mirror._save_leader_decisions(decisions)
                 return {"status":"BASELINE_RECORDED_NO_CHASE" if baselined else "READ_ONLY_CHANGE_DETECTED",
                         "leaders_seen":len(leaders),"eligible_leaders":len(profiles),
@@ -269,8 +270,8 @@ class DeribitLeaderBasket:
                 had_prior_baseline = False
                 for wallet,positions in live_by_wallet.items():
                     with self.mirror.db() as conn:
-                        prior_baseline = conn.execute("SELECT 1 FROM hl_mirror_meta WHERE key=? AND value='1'",
-                                                      (f"baseline:{wallet}",)).fetchone()
+                        prior_baseline = conn.execute("SELECT 1 FROM hl_source_positions WHERE wallet=? LIMIT 1",
+                                                      (wallet,)).fetchone()
                     had_prior_baseline = had_prior_baseline or bool(prior_baseline)
                     self.mirror._baseline_positions(wallet,positions)
                     baselined.append(wallet)
@@ -279,6 +280,7 @@ class DeribitLeaderBasket:
                         ON CONFLICT(key) DO UPDATE SET value='1'""")
                 self.mirror._save_leader_decisions(decisions)
                 self.mirror._set_active_wallet(",".join(sorted(selected_wallets)))
+                self.mirror._set_mirror_armed_wallet(next(iter(selected_wallets)) if len(selected_wallets)==1 else ",".join(sorted(selected_wallets)))
                 return {"status":"MIRROR_ARMED_BASELINE_RECORDED_NO_CHASE" if had_prior_baseline else "BASELINE_RECORDED_NO_CHASE",
                         "leaders_seen":len(leaders),
                         "eligible_leaders":len(profiles),"selected_wallets":sorted(selected_wallets),
