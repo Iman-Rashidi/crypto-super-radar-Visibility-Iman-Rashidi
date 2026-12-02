@@ -1,4 +1,4 @@
-name: Independent Radar Smart Wallet Mirror Tests
+name: Independent Radar Smart Wallet Mirror Tests # includes dashboard XSS regression
 on:
   pull_request:
     branches:
