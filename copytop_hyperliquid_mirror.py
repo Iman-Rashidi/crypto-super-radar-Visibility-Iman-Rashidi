@@ -21,6 +21,7 @@ from pathlib import Path
 import requests
 
 from deribit_testnet_executor import DeribitTestnetExecutor
+from independent_radar.deribit_leader_basket import DeribitLeaderBasket
 
 COPYTOP_BASE_URL = "https://copy.top/v1"
 HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -701,150 +702,10 @@ class CopyTopHyperliquidMirror:
         return self._source_position_map(live)
 
     def cycle(self):
-        """One read/compare/mirror pass. API errors fail closed and never infer exits."""
-        try:
-            leaders = self.leaderboard()
-            profiles = []
-            leader_decisions = []
-            for row in leaders:
-                wallet = str(row.get("address") or "").lower()
-                label = str(row.get("displayName") or row.get("name") or wallet or "نامشخص")
-                if not wallet:
-                    leader_decisions.append({"name": label, "wallet": "", "decision": "REJECTED_WALLET_MISSING"})
-                    continue
-                source_error = None
-                data_source = "HYPERLIQUID_OFFICIAL_INFO"
-                try:
-                    data = self.official_trader_profile(wallet, row)
-                except Exception as official_exc:
-                    source_error = self._http_error_detail(official_exc)
-                    data_source = "COPYTOP_FALLBACK"
-                    try:
-                        data = self.trader_profile(wallet)
-                    except Exception as fallback_exc:
-                        # A missing profile is not evidence that the leader exited.
-                        # Hold the last known mirror state and do not process any exits.
-                        return {
-                            "status": "SAFE_HOLD_ON_DATA_ERROR",
-                            "error": "LEADER_PROFILE_UNAVAILABLE",
-                            "wallet": wallet,
-                            "official_error": source_error,
-                            "fallback_error": self._http_error_detail(fallback_exc),
-                            "selected_wallet": self._active_wallet(),
-                            "orders_submitted": 0,
-                        }
-                profile = data.get("profile") or {}
-                label = str(profile.get("displayName") or label)
-                self._upsert_leader(wallet, data)
-                fill_result = self._record_fills(wallet, (data.get("live") or {}).get("fills") or [])
-                reason = self._eligibility_reason(row, data)
-                if (self._leader_state(wallet) or {}).get("status") == "FIRED":
-                    reason = "REJECTED_FIRED_AFTER_TWO_CONSECUTIVE_LOSSES"
-                decision = {"name": label, "wallet": wallet, "decision": reason,
-                            "source": data_source}
-                if source_error:
-                    decision["official_api_error"] = source_error
-                leader_decisions.append(decision)
-                if reason == "ELIGIBLE":
-                    profiles.append((row, data, fill_result))
-            self._save_leader_decisions(leader_decisions)
-            if not profiles:
-                close_results = self._close_all_mirrored_positions()
-                if all(x.get("status") == "CLOSED" for x in close_results):
-                    self._set_active_wallet("")
-                    self._set_mirror_armed_wallet("")
-                return {"status": "NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT",
-                        "leaders_seen": len(leaders), "selected_wallet": "",
-                        "leader_decisions": leader_decisions,
-                        "close_results": close_results, "orders_submitted": 0}
-            profiles.sort(key=lambda x: (
-                -float(_decimal((x[1].get("profile") or {}).get("metrics", {}).get("score"))),
-                -float(_decimal((x[1].get("profile") or {}).get("metrics", {}).get("profitFactor"))),
-                float(_decimal((x[1].get("profile") or {}).get("metrics", {}).get("maxDd30dPct"))),
-            ))
-            previous_wallet = self._active_wallet()
-            previous_state = self._leader_state(previous_wallet) if previous_wallet else None
-            current_wallet = previous_wallet if not (previous_state and previous_state.get("status") == "FIRED") else ""
-            eligible_wallets = [str(x[0].get("address")).lower() for x in profiles
-                                if (self._leader_state(str(x[0].get("address")).lower()) or {}).get("status") != "FIRED"]
-            selected = current_wallet if current_wallet in eligible_wallets else (eligible_wallets[0] if eligible_wallets else "")
-            if not selected:
-                if previous_wallet:
-                    close_results = self._close_wallet_positions(previous_wallet)
-                    if all(x.get("status") == "CLOSED" for x in close_results):
-                        self._set_active_wallet("")
-                    return {"status": "FIRED_LEADER_CLOSE" if previous_state and previous_state.get("status") == "FIRED" else "NO_ELIGIBLE_HYPERLIQUID_TRADER",
-                            "leaders_seen": len(leaders), "selected_wallet": "",
-                            "previous_wallet": previous_wallet, "close_results": close_results,
-                            "orders_submitted": 0}
-            if previous_wallet and selected != previous_wallet:
-                close_results = self._close_wallet_positions(previous_wallet)
-                if any(x.get("status") not in {"CLOSED"} for x in close_results):
-                    return {"status": "LEADER_ROTATION_CLOSE_PENDING", "previous_wallet": previous_wallet,
-                            "close_results": close_results, "selected_wallet": previous_wallet}
-                self._set_active_wallet("")
-            selected_tuple = next(x for x in profiles if str(x[0].get("address")).lower() == selected)
-            row, profile_data, fill_result = selected_tuple
-            live = profile_data.get("live") or {}
-            source_positions = self._profile_positions(profile_data)
-            with self.db() as c:
-                initialized = c.execute("SELECT 1 FROM hl_mirror_meta WHERE key=? AND value='1'",
-                                        (f"baseline:{selected}",)).fetchone()
-            if not initialized:
-                self._baseline_positions(selected, source_positions)
-                self._set_mirror_armed_wallet(selected if self.execute_enabled else "")
-                self._set_active_wallet(selected)
-                return {"status": "BASELINE_RECORDED_NO_CHASE", "leaders_seen": len(leaders),
-                        "selected_wallet": selected, "selected_name": (profile_data.get("profile") or {}).get("displayName") or selected,
-                        "leader_decisions": leader_decisions, "source_positions": len(source_positions),
-                        "fill_result": fill_result, "orders_submitted": 0}
-            # Any lock->armed transition (or leader change) creates a fresh snapshot.
-            # Positions already open at that instant are baseline, never entry signals.
-            armed_wallet = self._mirror_armed_wallet()
-            if not self.execute_enabled:
-                self._set_mirror_armed_wallet("")
-            elif armed_wallet != selected:
-                self._baseline_positions(selected, source_positions)
-                self._set_mirror_armed_wallet(selected)
-                self._set_active_wallet(selected)
-                return {"status": "MIRROR_ARMED_BASELINE_RECORDED_NO_CHASE",
-                        "leaders_seen": len(leaders), "selected_wallet": selected,
-                        "selected_name": (profile_data.get("profile") or {}).get("displayName") or selected,
-                        "leader_decisions": leader_decisions, "source_positions": len(source_positions), "fill_result": fill_result,
-                        "orders_submitted": 0, "execution_enabled": True}
-            self._set_active_wallet(selected)
-            coins = set(source_positions)
-            with self.db() as c:
-                previous = [str(r["coin"]) for r in c.execute(
-                    "SELECT coin FROM hl_source_positions WHERE wallet=?", (selected,)
-                )]
-            coins.update(previous)
-            results = []
-            for coin in sorted(coins):
-                current = source_positions.get(coin)
-                old_size, new_size, armed = self._source_delta(selected, coin, current)
-                if not armed:
-                    continue
-                results.append(self._sync_deribit_position(selected, coin, current))
-            return {
-                "status": "MIRROR_CYCLE_COMPLETE" if self.execute_enabled else "READ_ONLY_CHANGE_DETECTED",
-                "leaders_seen": len(leaders), "eligible_leaders": len(profiles),
-                "selected_wallet": selected, "selected_name": (profile_data.get("profile") or {}).get("displayName") or selected,
-                "leader_decisions": leader_decisions, "source_positions": len(source_positions),
-                "position_changes": results, "fill_result": fill_result,
-                "orders_submitted": sum(bool(x.get("order_submitted")) for x in results),
-                "execution_enabled": self.execute_enabled,
-                "execution_gate_error": self.execution_gate_error,
-            }
-        except Exception as exc:
-            # Network/API uncertainty must never be interpreted as a source exit.
-            # Preserve the last confirmed mirror state and submit no orders.
-            return {
-                "status": "SAFE_HOLD_ON_DATA_ERROR",
-                "error": type(exc).__name__,
-                "selected_wallet": self._active_wallet(),
-                "orders_submitted": 0,
-            }
+        """Run the isolated Stage 2 five-leader virtual allocation basket."""
+        if not hasattr(self, "_stage2_basket"):
+            self._stage2_basket = DeribitLeaderBasket(self)
+        return self._stage2_basket.cycle()
 
     def dashboard_html(self):
         summary = self.summary()

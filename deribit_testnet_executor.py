@@ -329,6 +329,31 @@ class DeribitTestnetExecutor:
             raise RuntimeError("DERIBIT_AMOUNT_ROUNDED_ABOVE_USD_CAP")
         return amount
 
+    def order_notional_usd(self, instrument_name, amount):
+        """Validate one order's USD notional independently of the margin check."""
+        self._require_allowlisted_instrument(instrument_name)
+        spec = self.instrument_details(instrument_name)
+        quote = self.ticker(instrument_name)
+        if not isinstance(spec, dict) or not isinstance(quote, dict):
+            raise RuntimeError("DERIBIT_ORDER_MARK_UNAVAILABLE")
+        mark = self._decimal(quote.get("mark_price") or quote.get("last_price"), "order_mark_price")
+        qty = self._decimal(amount, "amount")
+        if mark <= 0 or qty <= 0:
+            raise RuntimeError("DERIBIT_ORDER_MARK_UNAVAILABLE")
+        kind = str(spec.get("instrument_type") or "").lower()
+        if kind == "reversed":
+            notional = qty
+        elif kind == "linear":
+            settlement = str(spec.get("settlement_currency") or "").upper()
+            if not settlement:
+                raise RuntimeError("DERIBIT_ORDER_SETTLEMENT_CURRENCY_MISSING")
+            notional = qty * mark * self._currency_usd_rate(settlement)
+        else:
+            raise RuntimeError("DERIBIT_ORDER_CONTRACT_TYPE_UNSUPPORTED")
+        if notional > self.max_order_usd:
+            raise RuntimeError("DERIBIT_ORDER_USD_CAP_EXCEEDED")
+        return notional
+
     def submit_order(self, *args, instrument_name=None, side=None, amount=None, label=None, reduce_only=False):
         """Submit a market order only when the explicit Testnet runtime gate is enabled."""
         if not self.orders_enabled:
@@ -349,6 +374,7 @@ class DeribitTestnetExecutor:
         amount = self._decimal(amount, "amount")
         if amount <= 0 or not label or len(str(label)) > 64:
             raise ValueError("invalid order amount or label")
+        self.order_notional_usd(instrument_name, amount)
         if not reduce_only:
             self._enforce_effective_leverage_cap(instrument_name, amount)
         return self._rpc(f"private/{side}", {

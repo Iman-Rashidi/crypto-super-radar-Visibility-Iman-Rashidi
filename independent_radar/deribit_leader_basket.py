@@ -1,0 +1,280 @@
+"""Independent five-leader Deribit netting ledger with transactional migration."""
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from decimal import Decimal
+
+ZERO = Decimal("0")
+EPSILON = Decimal("0.00000001")
+MAX_ORDER_USD = Decimal("50")
+MAX_LEADERS = 5
+
+
+def dec(value):
+    try:
+        result = Decimal(str(value if value is not None else "0"))
+        return result if result.is_finite() else ZERO
+    except Exception:
+        return ZERO
+
+
+def sign(value):
+    return 1 if value > ZERO else (-1 if value < ZERO else 0)
+
+
+class DeribitLeaderBasket:
+    MIGRATION_KEY = "stage2_hl_deribit_allocations_v1"
+
+    def __init__(self, mirror):
+        self.mirror = mirror
+        self.init_db()
+
+    def init_db(self):
+        # DDL, migration rows and marker commit or roll back as one transaction.
+        with self.mirror.db() as conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_leader_allocations(
+                wallet TEXT NOT NULL, coin TEXT NOT NULL, instrument_name TEXT NOT NULL,
+                side TEXT NOT NULL, target_amount TEXT NOT NULL,
+                source_size TEXT NOT NULL DEFAULT '0', updated_at TEXT NOT NULL,
+                PRIMARY KEY(wallet,coin,instrument_name))""")
+            conn.execute("""CREATE INDEX IF NOT EXISTS idx_hl_deribit_allocations_instrument
+                ON hl_deribit_leader_allocations(instrument_name)""")
+            marker = conn.execute("SELECT value FROM hl_mirror_meta WHERE key=?",
+                                  (self.MIGRATION_KEY,)).fetchone()
+            if not marker:
+                legacy = conn.execute("SELECT wallet,coin,instrument_name,side,target_amount,updated_at "
+                                      "FROM hl_deribit_positions").fetchall()
+                for row in legacy:
+                    conn.execute("""INSERT OR IGNORE INTO hl_deribit_leader_allocations
+                        (wallet,coin,instrument_name,side,target_amount,source_size,updated_at)
+                        VALUES(?,?,?,?,?,'0',?)""",
+                        (row["wallet"], row["coin"], row["instrument_name"],
+                         row["side"], row["target_amount"], row["updated_at"]))
+                conn.execute("""INSERT INTO hl_mirror_meta(key,value) VALUES(?,?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                    (self.MIGRATION_KEY, json.dumps({"status":"COMPLETED","rows":len(legacy)})))
+
+    def allocations(self):
+        with self.mirror.db() as conn:
+            rows = conn.execute("SELECT * FROM hl_deribit_leader_allocations ORDER BY wallet,coin").fetchall()
+        return [dict(row) for row in rows]
+
+    @staticmethod
+    def signed(row):
+        amount = abs(dec(row.get("target_amount")))
+        return amount if str(row.get("side","")).upper() == "LONG" else -amount
+
+    @staticmethod
+    def rank_eligible(profiles, limit=MAX_LEADERS):
+        ranked = sorted(profiles, key=lambda item: (
+            -dec((item[1].get("profile") or {}).get("metrics",{}).get("score")),
+            -dec((item[1].get("profile") or {}).get("metrics",{}).get("profitFactor")),
+            dec((item[1].get("profile") or {}).get("metrics",{}).get("maxDd30dPct")),
+            str(item[0].get("address") or "").lower()))
+        return ranked[:max(1,min(int(limit),MAX_LEADERS))]
+
+    def safe_hold(self, reason, **details):
+        return {"status":"SAFE_HOLD","reason":reason,"orders_submitted":0,
+                "execution_enabled":bool(self.mirror.execute_enabled),**details}
+
+    def reconcile(self, updates=None, remove_wallets=None):
+        updates = updates or {}
+        removed = {str(w).lower() for w in (remove_wallets or [])}
+        current_rows = self.allocations()
+        current = {}
+        for row in current_rows:
+            key = (str(row["wallet"]).lower(),str(row["coin"]).upper())
+            current[key] = {**row,"signed":self.signed(row)}
+        proposed = {k:dict(v) for k,v in current.items()}
+
+        for key,row in proposed.items():
+            if key[0] in removed:
+                row["signed"] = ZERO
+        for key,value in updates.items():
+            wallet,coin = str(key[0]).lower(),str(key[1]).upper()
+            amount = dec(value.get("signed_amount"))
+            if not value.get("instrument_name"):
+                return self.safe_hold("INSTRUMENT_MAPPING_MISSING",wallet=wallet,coin=coin)
+            proposed[(wallet,coin)] = {
+                "wallet":wallet,"coin":coin,"instrument_name":str(value["instrument_name"]),
+                "side":"LONG" if amount > ZERO else "SHORT",
+                "target_amount":str(abs(amount)),"source_size":str(value.get("source_size","0")),
+                "updated_at":"","signed":amount}
+
+        instruments = sorted({r["instrument_name"] for r in list(current.values())+list(proposed.values())})
+        old_net, new_net = {}, {}
+        for instrument in instruments:
+            old_net[instrument] = sum((r["signed"] for r in current.values()
+                                       if r["instrument_name"] == instrument),ZERO)
+            new_net[instrument] = sum((r["signed"] for r in proposed.values()
+                                       if r["instrument_name"] == instrument),ZERO)
+            for key,old in current.items():
+                if old["instrument_name"] != instrument:
+                    continue
+                new = proposed.get(key)
+                new_signed = new["signed"] if new else ZERO
+                old_signed = old["signed"]
+                if abs(new_signed) < abs(old_signed) or sign(new_signed) != sign(old_signed):
+                    after = old_net[instrument] - old_signed + new_signed
+                    if abs(after) > abs(old_net[instrument]) + EPSILON:
+                        return self.safe_hold("DIRECTION_CONFLICT_NET_EXPOSURE_WOULD_INCREASE",
+                            instrument=instrument,wallet=key[0],net_before=str(old_net[instrument]),
+                            net_after=str(after))
+                    if new_signed and sign(new_signed) != sign(old_signed):
+                        return self.safe_hold("VIRTUAL_ALLOCATION_DIRECTION_FLIP",instrument=instrument)
+            if old_net[instrument] and new_net[instrument] and sign(old_net[instrument]) != sign(new_net[instrument]):
+                return self.safe_hold("NET_DIRECTION_FLIP_REQUIRES_MANUAL_RECONCILIATION",
+                                      instrument=instrument)
+
+        if not self.mirror.execute_enabled:
+            return {"status":"READ_ONLY_CHANGE_DETECTED","orders_submitted":0,
+                    "proposed_allocations":len(proposed),"execution_enabled":False}
+
+        try:
+            for instrument in instruments:
+                actual = dec(self.mirror.executor.get_position(instrument).get("size"))
+                if abs(actual-old_net[instrument]) > EPSILON:
+                    return self.safe_hold("EXCHANGE_POSITION_MISMATCH",instrument=instrument,
+                                          expected=str(old_net[instrument]),actual=str(actual))
+        except Exception as exc:
+            return self.safe_hold("EXCHANGE_POSITION_UNAVAILABLE",error=type(exc).__name__)
+
+        submitted = 0
+        for instrument in instruments:
+            before,after = old_net[instrument],new_net[instrument]
+            delta = after-before
+            if abs(delta) <= EPSILON:
+                continue
+            reduce_only = (before != ZERO and sign(before)==sign(after) and abs(after)<abs(before)) or after==ZERO
+            side = ("sell" if before>ZERO else "buy") if reduce_only else ("buy" if delta>ZERO else "sell")
+            try:
+                if hasattr(self.mirror.executor,"order_notional_usd"):
+                    notional = dec(self.mirror.executor.order_notional_usd(instrument,abs(delta)))
+                    if notional > MAX_ORDER_USD:
+                        return self.safe_hold("ORDER_USD_CAP_EXCEEDED",instrument=instrument,
+                                              proposed_notional_usd=str(notional))
+                elif not reduce_only and hasattr(self.mirror.executor,"_enforce_effective_leverage_cap"):
+                    self.mirror.executor._enforce_effective_leverage_cap(instrument,abs(delta))
+                key = hashlib.sha256(f"basket|{instrument}|{before}|{after}".encode()).hexdigest()
+                result = self.mirror._place(instrument,side,abs(delta),reduce_only=reduce_only,
+                    label="hl-basket-"+key[:20],wallet="stage2-basket",coin=instrument)
+                if result.get("status") != "FILLED":
+                    return self.safe_hold("PARTIAL_OR_UNCONFIRMED_FILL",instrument=instrument,
+                                          order_result=result)
+                actual_after = dec(self.mirror.executor.get_position(instrument).get("size"))
+                if abs(actual_after-after) > EPSILON:
+                    return self.safe_hold("POST_FILL_POSITION_MISMATCH",instrument=instrument,
+                                          expected=str(after),actual=str(actual_after))
+                submitted += 1
+            except Exception as exc:
+                return self.safe_hold("ORDER_OR_MARGIN_VALIDATION_FAILED",
+                                      instrument=instrument,error=type(exc).__name__)
+
+        stamp = datetime.now(timezone.utc).isoformat()
+        with self.mirror.db() as conn:
+            conn.execute("DELETE FROM hl_deribit_leader_allocations")
+            conn.execute("DELETE FROM hl_deribit_positions")
+            for key,row in proposed.items():
+                amount = row["signed"]
+                if abs(amount) <= EPSILON:
+                    continue
+                side = "LONG" if amount>ZERO else "SHORT"
+                conn.execute("""INSERT INTO hl_deribit_leader_allocations
+                    (wallet,coin,instrument_name,side,target_amount,source_size,updated_at)
+                    VALUES(?,?,?,?,?,?,?)""",
+                    (key[0],key[1],row["instrument_name"],side,str(abs(amount)),
+                     str(row.get("source_size") or "0"),stamp))
+                conn.execute("""INSERT INTO hl_deribit_positions
+                    (wallet,coin,instrument_name,side,target_amount,updated_at)
+                    VALUES(?,?,?,?,?,?)""",
+                    (key[0],key[1],row["instrument_name"],side,str(abs(amount)),stamp))
+        return {"status":"MIRROR_CYCLE_COMPLETE","orders_submitted":submitted,
+                "allocations":sum(1 for r in proposed.values() if abs(r["signed"])>EPSILON),
+                "net_positions":{k:str(v) for k,v in new_net.items()},
+                "execution_enabled":True}
+
+    def cycle(self):
+        try:
+            leaders = self.mirror.leaderboard()
+            profiles, decisions = [], []
+            for row in leaders[:10]:
+                wallet = str(row.get("address") or "").lower()
+                if not wallet:
+                    decisions.append({"wallet":"","decision":"REJECTED_WALLET_MISSING"})
+                    continue
+                data = self.mirror.official_trader_profile(wallet,row)
+                if not isinstance(data,dict) or (data.get("live") or {}).get("degraded") is True:
+                    return self.safe_hold("LEADER_PROFILE_UNAVAILABLE",wallet=wallet)
+                self.mirror._upsert_leader(wallet,data)
+                fill_result = self.mirror._record_fills(wallet,(data.get("live") or {}).get("fills") or [])
+                reason = self.mirror._eligibility_reason(row,data)
+                if (self.mirror._leader_state(wallet) or {}).get("status") == "FIRED":
+                    reason = "REJECTED_FIRED_AFTER_TWO_CONSECUTIVE_LOSSES"
+                decisions.append({"wallet":wallet,"name":(data.get("profile") or {}).get("displayName",wallet),
+                                  "decision":reason,"source":"HYPERLIQUID_OFFICIAL_INFO"})
+                if reason == "ELIGIBLE":
+                    profiles.append((row,data,fill_result))
+            selected = self.rank_eligible(profiles,MAX_LEADERS)
+            selected_wallets = {str(x[0].get("address") or "").lower() for x in selected}
+            existing = self.allocations()
+            remove_wallets = {str(x["wallet"]).lower() for x in existing} - selected_wallets
+            updates, source_updates, baselined = {}, [], []
+            for row,data,_fill_result in selected:
+                wallet = str(row.get("address") or "").lower()
+                live_positions = self.mirror._profile_positions(data)
+                with self.mirror.db() as conn:
+                    initialized = conn.execute("SELECT 1 FROM hl_mirror_meta WHERE key=? AND value='1'",
+                                               (f"baseline:{wallet}",)).fetchone()
+                    old_rows = [dict(x) for x in conn.execute(
+                        "SELECT * FROM hl_source_positions WHERE wallet=?",(wallet,))]
+                if not initialized:
+                    self.mirror._baseline_positions(wallet,live_positions)
+                    baselined.append(wallet)
+                    continue
+                old = {str(x["coin"]).upper():x for x in old_rows}
+                for coin in sorted(set(old)|set(live_positions)):
+                    prior = old.get(coin) or {}
+                    now = live_positions.get(coin)
+                    new_size = dec(now.get("size")) if now else ZERO
+                    old_size = dec(prior.get("source_size"))
+                    armed = bool(prior.get("mirror_armed")) or new_size != old_size
+                    source_updates.append((wallet,coin,now,armed))
+                    if not armed:
+                        continue
+                    instrument = self.mirror._instrument(coin)
+                    if not instrument:
+                        return self.safe_hold("INSTRUMENT_MAPPING_MISSING",wallet=wallet,coin=coin)
+                    amount = self.mirror._target_amount(coin,now) if now else ZERO
+                    signed_amount = amount if new_size>ZERO else (-amount if new_size<ZERO else ZERO)
+                    updates[(wallet,coin)] = {"instrument_name":instrument,
+                        "signed_amount":signed_amount,"source_size":str(new_size)}
+            self.mirror._save_leader_decisions(decisions)
+            if not self.mirror.execute_enabled:
+                return {"status":"READ_ONLY_CHANGE_DETECTED","leaders_seen":len(leaders),
+                        "eligible_leaders":len(profiles),"selected_wallets":sorted(selected_wallets),
+                        "leader_decisions":decisions,"baselined_wallets":baselined,
+                        "orders_submitted":0,"execution_enabled":False}
+            result = self.reconcile(updates,remove_wallets)
+            if result.get("status") != "MIRROR_CYCLE_COMPLETE":
+                return {**result,"leaders_seen":len(leaders),"eligible_leaders":len(profiles),
+                        "selected_wallets":sorted(selected_wallets),"leader_decisions":decisions,
+                        "baselined_wallets":baselined}
+            stamp = datetime.now(timezone.utc).isoformat()
+            with self.mirror.db() as conn:
+                for wallet,coin,now,armed in source_updates:
+                    conn.execute("""INSERT INTO hl_source_positions
+                        (wallet,coin,source_size,source_value_usd,dex,mirror_armed,updated_at)
+                        VALUES(?,?,?,?,?,?,?) ON CONFLICT(wallet,coin) DO UPDATE SET
+                        source_size=excluded.source_size,source_value_usd=excluded.source_value_usd,
+                        dex=excluded.dex,mirror_armed=excluded.mirror_armed,updated_at=excluded.updated_at""",
+                        (wallet,coin,str(now["size"] if now else ZERO),
+                         str(now["value_usd"] if now else ZERO),str(now["dex"] if now else ""),
+                         int(armed),stamp))
+            self.mirror._set_active_wallet(",".join(sorted(selected_wallets)))
+            return {**result,"leaders_seen":len(leaders),"eligible_leaders":len(profiles),
+                    "selected_wallets":sorted(selected_wallets),"leader_decisions":decisions,
+                    "baselined_wallets":baselined}
+        except Exception as exc:
+            return self.safe_hold("CYCLE_DATA_OR_NETWORK_ERROR",error=type(exc).__name__)
