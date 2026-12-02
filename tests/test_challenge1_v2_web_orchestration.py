@@ -535,7 +535,7 @@ class Challenge1V2WebOrchestrationTests(unittest.TestCase):
 
         job = web_app.BLOFIN_EXECUTION_JOBS[self.job_id]
         result = job["result"]
-        self.assertEqual(job["stage"], "V2_SINGLE_SHOT_POST_FILL_VERIFIED")
+        self.assertEqual(job["stage"], "V2_SINGLE_SHOT_POST_FILL_VERIFIED", msg=job.get("result"))
         self.assertEqual(result["status"], "FILLED")
         self.assertTrue(result["orders_submitted"])
         self.assertTrue(result["trade_executed"])
