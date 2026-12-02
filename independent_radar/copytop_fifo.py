@@ -150,7 +150,7 @@ class CopyTopFIFO:
 
     def record_verified_fill(self, wallet, tx_hash, log_index, chain, token, side,
                              quantity, execution_price, executed_at, fee_usd=0):
-        """Import a confirmed fill; SELL is matched against earlier BUY lots in FIFO order."""
+        """Import operator-verified receipt data; this function does not query chain RPC itself."""
         wallet, tx_hash = str(wallet or "").strip(), str(tx_hash or "").strip()
         log_index, chain, token = str(log_index if log_index is not None else "").strip(), str(chain or "").lower().strip(), str(token or "").strip()
         side, executed_at = str(side or "").lower().strip(), str(executed_at or "").strip()
@@ -212,6 +212,10 @@ class CopyTopFIFO:
                 cost_basis_usd,proceeds_usd,realized_pnl_usd,realized_return_pct,outcome)
                 VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                 (wallet,fill_id,chain,token,executed_at,str(qty),str(cost),str(proceeds),str(pnl),str(ret),outcome))
+            # Feed verified realized closes into the existing weekly ranker / FIRE dashboard.
+            c.execute("""INSERT INTO closes(wallet,trade_id,closed_at,outcome,return_pct,
+                source_notional,entry,stop) VALUES(?,?,?,?,?,?,?,0)""",
+                (wallet,fill_id,executed_at,outcome,float(ret),float(cost),float(cost/qty)))
             status=trader["status"]
             streak=int(trader["loss_streak"])
             if status == "ACTIVE":
