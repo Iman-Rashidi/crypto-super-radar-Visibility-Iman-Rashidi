@@ -1,6 +1,11 @@
 name: Independent Radar Hugging Face Keep-Alive
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/independent-radar-hf-keepalive.yml"
   schedule:
     - cron: "*/20 * * * *"
   workflow_dispatch:
