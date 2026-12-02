@@ -22,9 +22,14 @@ class DeribitTestnetExecutor:
         self.ws_connect = ws_connect
         self.client_id = client_id if client_id is not None else os.getenv("DERIBIT_TESTNET_CLIENT_ID", "")
         self.client_secret = client_secret if client_secret is not None else os.getenv("DERIBIT_TESTNET_CLIENT_SECRET", "")
-        self.instrument_map = instrument_map if instrument_map is not None else json.loads(
-            os.getenv("DERIBIT_TESTNET_INSTRUMENT_MAP_JSON", "{}")
-        )
+        default_map = {
+            "BTC": "BTC-PERPETUAL",
+            "ETH": "ETH-PERPETUAL",
+            "SOL": "SOL_USDC-PERPETUAL",
+            "XRP": "XRP_USDC-PERPETUAL",
+        }
+        configured_map = json.loads(os.getenv("DERIBIT_TESTNET_INSTRUMENT_MAP_JSON", "{}"))
+        self.instrument_map = instrument_map if instrument_map is not None else {**default_map, **configured_map}
         self.max_order_usd = self._decimal(max_order_usd, "max_order_usd")
         self.copy_multiplier = self._decimal(copy_multiplier, "copy_multiplier")
         if self.max_order_usd <= 0 or self.copy_multiplier <= 0 or self.copy_multiplier > 1:
@@ -156,7 +161,34 @@ class DeribitTestnetExecutor:
             raise ValueError("order_id is required")
         return self._rpc("private/get_order_state", {"order_id": str(order_id)}, authenticated=True)
 
-    def submit_order(self, *args, instrument_name=None, side=None, amount=None, label=None):
+    def amount_for_usd(self, symbol, notional_usd):
+        """Convert a USD cap into the instrument's native amount without rounding up."""
+        key = str(symbol or "").upper()
+        instrument = str(self.instrument_map.get(key, "")).strip()
+        self._require_allowlisted_instrument(instrument)
+        details = self.instrument_details(instrument)
+        if details.get("state") != "open" or details.get("is_active") is not True:
+            raise RuntimeError("DERIBIT_INSTRUMENT_NOT_TRADABLE")
+        amount_type = str(details.get("instrument_type") or details.get("future_type") or "").lower()
+        contract_size = self._decimal(details.get("contract_size"), "contract_size")
+        minimum = self._decimal(details.get("min_trade_amount"), "min_trade_amount")
+        if amount_type not in {"reversed", "linear"} or contract_size <= 0 or minimum <= 0:
+            raise RuntimeError("DERIBIT_CONTRACT_METADATA_UNSUPPORTED")
+        quote = self.ticker(instrument)
+        price = self._decimal(quote.get("mark_price") or quote.get("last_price"), "mark_price")
+        notional = self._decimal(notional_usd, "notional_usd")
+        if price <= 0 or notional <= 0:
+            raise ValueError("positive price and notional are required")
+        raw = notional if amount_type == "reversed" else notional / price
+        amount = (raw / contract_size).to_integral_value(rounding=__import__("decimal").ROUND_DOWN) * contract_size
+        if amount < minimum:
+            raise ValueError("DERIBIT_ORDER_BELOW_MINIMUM")
+        actual_usd = amount if amount_type == "reversed" else amount * price
+        if actual_usd > notional:
+            raise RuntimeError("DERIBIT_AMOUNT_ROUNDED_ABOVE_USD_CAP")
+        return amount
+
+    def submit_order(self, *args, instrument_name=None, side=None, amount=None, label=None, reduce_only=False):
         """Submit a market order only when the explicit Testnet runtime gate is enabled."""
         if not self.orders_enabled:
             raise RuntimeError("ORDER_SUBMISSION_LOCKED: set DERIBIT_TESTNET_ORDERS_ENABLED=true for an explicitly approved Testnet run")
@@ -168,6 +200,7 @@ class DeribitTestnetExecutor:
             side = order.get("side", side)
             amount = order.get("amount", amount)
             label = order.get("label", label)
+            reduce_only = order.get("reduce_only", reduce_only)
         self._require_allowlisted_instrument(instrument_name)
         side = str(side).lower()
         if side not in {"buy", "sell"}:
@@ -180,6 +213,7 @@ class DeribitTestnetExecutor:
             "amount": float(amount),
             "type": "market",
             "label": str(label),
+            **({"reduce_only": True} if reduce_only else {}),
         }, authenticated=True)
 
     def cancel_order(self, order_id):
