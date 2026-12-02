@@ -488,13 +488,15 @@ class BloFinDemoOrderPlanTests(unittest.TestCase):
         self.assertEqual(policy.risk_per_trade_pct, 0.005)
         self.assertEqual(policy.max_position_notional_usdt, 5000.0)
 
-    def test_final_order_quality_gate_rejects_notional_above_cap(self):
+    def test_final_order_quality_gate_keeps_notional_within_cap(self):
         policy = BloFinDemoRiskPolicy(max_position_notional_usdt=0.05)
-        with self.assertRaises(BloFinDemoExecutionBlocked):
-            build_demo_order_plan(
-                signal_record(), instrument_record(), inst_id="BTC-USDT",
-                equity_usdt=1000, leverage=3, policy=policy,
-            )
+        plan = build_demo_order_plan(
+            signal_record(), instrument_record(), inst_id="BTC-USDT",
+            equity_usdt=1000, leverage=3, policy=policy,
+        )
+        self.assertLessEqual(plan["notional_usdt"], policy.max_position_notional_usdt)
+        self.assertEqual(plan["order_quality_gate"]["status"], "PASS")
+        self.assertTrue(plan["order_quality_gate"]["checks"]["notional_within_cap"])
 
     def test_four_concurrent_positions_is_supported_but_five_is_rejected(self):
         self.assertEqual(BloFinDemoRiskPolicy().max_concurrent_positions, 1)
@@ -1171,13 +1173,16 @@ class BloFinDemoEventStoreTests(unittest.TestCase):
         self.assertFalse(self.store.reserve_order(second, max_concurrent_positions=1))
 
     def test_list_unresolved_orders_returns_every_supported_state(self):
+        test_policy = BloFinDemoRiskPolicy(risk_per_trade_pct=0.0025)
         first = build_demo_order_plan(
             signal_record(bar_offset_minutes=10),
             instrument_record(), inst_id="BTC-USDT", equity_usdt=1000, leverage=3,
+            policy=test_policy,
         )
         second = build_demo_order_plan(
             signal_record(bar_offset_minutes=15),
             instrument_record(), inst_id="BTC-USDT", equity_usdt=1000, leverage=3,
+            policy=test_policy,
         )
         self.assertTrue(self.store.reserve_order(first, max_concurrent_positions=3))
         self.assertTrue(self.store.reserve_order(second, max_concurrent_positions=3))
@@ -1230,10 +1235,12 @@ class BloFinDemoEventStoreTests(unittest.TestCase):
         )
 
     def test_aggregate_exposure_budget_blocks_third_risk_reservation_atomically(self):
+        test_policy = BloFinDemoRiskPolicy(risk_per_trade_pct=0.0025)
         plans = [
             build_demo_order_plan(
                 signal_record(bar_offset_minutes=index * 5),
                 instrument_record(), inst_id="BTC-USDT", equity_usdt=1000, leverage=3,
+                policy=test_policy,
             )
             for index in range(3)
         ]
@@ -2690,10 +2697,12 @@ class BloFinDemoExecutorTests(unittest.TestCase):
             "TURSO_AUTH_TOKEN": "",
         }):
             store = BloFinDemoEventStore(":memory:")
+        test_policy = BloFinDemoRiskPolicy(risk_per_trade_pct=0.0025)
         plans = [
             build_demo_order_plan(
                 signal_record(bar_offset_minutes=index * 5),
                 instrument_record(), inst_id="BTC-USDT", equity_usdt=1000, leverage=3,
+                policy=test_policy,
             )
             for index in range(2)
         ]
