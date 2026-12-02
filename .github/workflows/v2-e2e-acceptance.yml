@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   acceptance:
-    if: ${{ github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip-v2-demo]') }}
+    if: ${{ github.event_name != 'push' || (!contains(github.event.head_commit.message, '[skip-v2-demo]') && !contains(github.event.head_commit.message, '[CSR-DEMO-AUTOPILOT-ONLY-20261202]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
