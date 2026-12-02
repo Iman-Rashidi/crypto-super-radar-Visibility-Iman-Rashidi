@@ -119,6 +119,25 @@ def start_background_scanner():
     if not _SCANNER_STARTED:
         _SCANNER_STARTED=True
         threading.Thread(target=_background_scan_loop,name="independent-radar-scan",daemon=True).start()
+    start_background_copy_mirror()
+
+def _background_copy_mirror_loop():
+    global _LAST_COPY_MIRROR_STATUS
+    while True:
+        try:
+            with _COPY_MIRROR_LOCK:
+                result=HYPERLIQUID_DERIBIT_MIRROR.cycle()
+                _LAST_COPY_MIRROR_STATUS=json.dumps(result,ensure_ascii=False,sort_keys=True)
+        except Exception as exc:
+            _LAST_COPY_MIRROR_STATUS="ERROR:"+type(exc).__name__
+            _LOGGER.exception("Hyperliquid -> Deribit mirror cycle failed")
+        time.sleep(60)
+
+def start_background_copy_mirror():
+    global _COPY_MIRROR_STARTED
+    if not _COPY_MIRROR_STARTED:
+        _COPY_MIRROR_STARTED=True
+        threading.Thread(target=_background_copy_mirror_loop,name="hyperliquid-deribit-mirror",daemon=True).start()
 
 CSS="""
 @import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap');
@@ -313,24 +332,22 @@ def dashboard_html(engine=ENGINE):
  <div class="table-wrap"><table><thead><tr><th>رویداد و منبع</th><th>اولویت</th><th>جهت و امتیازها</th><th>دارایی‌های مرتبط</th><th>تحلیلگر</th><th>لینک</th></tr></thead><tbody>{news_rows_html}</tbody></table></div>
  <div class="section-title">واچ‌لیست شخصی</div><div class="table-wrap"><table><thead><tr><th>نام</th><th>نماد / قرارداد</th><th>شبکه</th><th>قیمت USD</th><th>وضعیت</th></tr></thead><tbody>{watch_html}</tbody></table></div>
  {SIGNAL_VALIDATOR.dashboard_html()}
- {PAPER_MIRROR.dashboard_html()}
- <div class="notice" style="margin-top:18px">این موتور فقط داده عمومی را غربال می‌کند. امتیاز، ممیزی امنیت قرارداد نیست و هیچ تضمینی برای رشد یا امکان فروش نمی‌دهد. هیچ کیف پول، API صرافی یا مسیر سفارش‌گذاری در این نسخه وجود ندارد.</div>
+ {HYPERLIQUID_DERIBIT_MIRROR.dashboard_html()}
+ <div class="muted" style="margin-top:8px">آخرین چرخه Hyperliquid → Deribit: {esc(_LAST_COPY_MIRROR_STATUS)}</div>
+ <div class="notice" style="margin-top:18px">موتور کپی فقط منبع عمومی Hyperliquid را می‌خواند و در صورت فعال‌بودن قفل‌های صریح، به Deribit Testnet متصل می‌شود. هیچ مسیر Production یا سفارش Mainnet در این ماژول وجود ندارد.</div>
  <div class="muted" style="margin-top:10px">آخرین رندر داشبورد: {stamp} · منبع داده: DexScreener و CoinGecko · {esc(market_error)}</div>
  <div id="ir-status" style="margin-top:8px">وضعیت اسکن خودکار: {esc(_LAST_SCAN_STATUS)}</div>
 </div>"""
 
 def sync_copytop_view():
     try:
-        with _SCANNER_LOCK:
-            result=PAPER_MIRROR.cycle()
-        monitor=result.get("price_monitor",{})
-        status=("چرخه PAPER_MIRROR اجرا شد · تریدرهای رتبه‌بندی‌شده: {} · رویدادهای پردازش‌شده: {} · پوزیشن‌های قیمت‌سنجی‌شده: {} · خروج خودکار: {}.").format(
-            result.get("copytop",{}).get("leaders_seen",0),result.get("events_processed",0),
-            monitor.get("checked",0),monitor.get("closed",0))
+        with _COPY_MIRROR_LOCK:
+            result=HYPERLIQUID_DERIBIT_MIRROR.cycle()
+        status="چرخه Hyperliquid → Deribit: "+json.dumps(result,ensure_ascii=False)
         return status,dashboard_html()
     except Exception as exc:
-        _LOGGER.warning("PAPER_MIRROR cycle failed: %s",type(exc).__name__)
-        return "چرخه PAPER_MIRROR ناموفق بود: "+type(exc).__name__,dashboard_html()
+        _LOGGER.warning("Hyperliquid -> Deribit mirror cycle failed: %s",type(exc).__name__)
+        return "چرخه کپی Hyperliquid ناموفق بود: "+type(exc).__name__,dashboard_html()
 
 def record_verified_fill_view(wallet,tx_hash,log_index,chain,token,side,quantity,price,at,fee):
     try:
@@ -481,9 +498,9 @@ def render_independent_radar_tab():
             address=gr.Textbox(label="آدرس قرارداد",placeholder="Token contract address")
             add_btn=gr.Button("افزودن به واچ‌لیست")
         with gr.Group(elem_id="paper-mirror-controls"):
-            gr.Markdown("### Smart Wallet & Trader Mirror · PAPER_MIRROR خودکار")
-            gr.Markdown("سرمایه پایه: **1,000 USDT** · Copy Multiplier: **0.25x** · سقف هر پوزیشن: **50 USDT** · ریسک مجاز: **حداکثر 1%** · SL: **-15%** · TP: **+45%** · FIRE AT **2 L** · اسکن و مدیریت موقعیت‌ها هر **۵ دقیقه**. ورود/خروج فقط شبیه‌سازی‌شده بر مبنای رویداد Copy.top و قیمت DexScreener است؛ هیچ سفارش واقعی یا تراکنش زنجیره‌ای ارسال نمی‌شود.")
-            copytop_sync_btn=gr.Button("اجرای چرخه PAPER_MIRROR اکنون",variant="primary")
+            gr.Markdown("### Hyperliquid → Deribit Testnet · Copy Mirror")
+            gr.Markdown("منبع: Copy.top Hyperliquid · یک تریدر منتخب در هر لحظه برای جلوگیری از تداخل پوزیشن‌های Netting · Copy **0.25x** · سقف هر پوزیشن **50 USD** · FIRE AT **2 L** · Poll هر **۶۰ ثانیه**. پوزیشن‌های موجود در اولین Snapshot فقط Baseline می‌شوند و تعقیب نمی‌شوند؛ تغییرات بعدی با قرارداد دقیق Deribit همگام می‌شوند. بدون SL/TP مستقل؛ خروج تابع کاهش/بسته‌شدن پوزیشن اصلی است. ارسال سفارش فقط با هر دو قفل صریح DERIBIT_TESTNET_COPY_ENABLED=true و DERIBIT_TESTNET_ORDERS_ENABLED=true و کلیدهای Testnet امکان‌پذیر است.")
+            copytop_sync_btn=gr.Button("اجرای چرخه Hyperliquid → Deribit اکنون",variant="primary")
         dashboard=gr.HTML(dashboard_html(),elem_id="ir-dashboard")
         copytop_sync_btn.click(sync_copytop_view,outputs=[status,dashboard])
         search_btn.click(do_search,inputs=query,outputs=[status,dashboard])
