@@ -11,10 +11,10 @@ CRYPTO_TERMS=re.compile(r"\b(bitcoin|btc|ethereum|eth|crypto|cryptocurrency|bloc
 CASHTAG_RE=re.compile(r"(?<![A-Za-z0-9])\$([A-Za-z][A-Za-z0-9]{1,14})\b")
 SYMBOL_RE=re.compile(r"\b(BTC|ETH|SOL|XRP|BNB|DOGE|ADA|AVAX|LINK|SUI|PEPE|WIF|BONK)\b",re.I)
 DEX_BASE="https://api.dexscreener.com"
-DEFAULT_NITTER_HOSTS=("https://nitter.poast.org","https://nitter.privacydev.net","https://nitter.net")
+DEFAULT_NITTER_HOSTS=("https://nitter.poast.org","https://nitter.privacydev.net")
 MIN_LIQUIDITY_USD=float(os.getenv("X_VIRAL_MIN_LIQUIDITY_USD","25000"))
 MIN_VOLUME_24H_USD=float(os.getenv("X_VIRAL_MIN_VOLUME_24H_USD","10000"))
-REQUEST_TIMEOUT=(4,10)
+REQUEST_TIMEOUT=(2,4)
 
 def detect_vip(author="",url="",feed_title=""):
     candidates=[]
@@ -62,7 +62,9 @@ class XViralRadar:
         configured=[x.strip() for x in os.getenv("INDEPENDENT_RADAR_X_RSS_URLS","").split(";") if x.strip()]
         if configured:return [("configured_rss",u) for u in configured]
         hosts=[x.strip().rstrip("/") for x in os.getenv("INDEPENDENT_RADAR_NITTER_HOSTS",";".join(DEFAULT_NITTER_HOSTS)).split(";") if x.strip()]
-        return [(handle,f"{host}/{handle}/rss") for host in hosts for handle in VIP_ACCOUNTS]
+        feeds=[(handle,f"{host}/{handle}/rss") for host in hosts for handle in VIP_ACCOUNTS]
+        feeds.append(("public_x_index","https://news.google.com/rss/search?q=site%3Ax.com%20(bitcoin%20OR%20crypto%20OR%20ethereum%20OR%20solana)&hl=en-US&gl=US&ceid=US:en"))
+        return feeds
 
     def _json(self,url):
         r=self.session.get(url,timeout=REQUEST_TIMEOUT);r.raise_for_status();return r.json()
@@ -88,7 +90,8 @@ class XViralRadar:
         out=[];seen=set()
         for kind,url in (("boost",DEX_BASE+"/token-boosts/latest/v1"),("profile",DEX_BASE+"/token-profiles/latest/v1")):
             try:
-                for row in self._json(url):
+                payload=self._json(url)
+                for row in (payload[:8] if isinstance(payload,list) else []):
                     chain=str(row.get("chainId") or "").lower();address=str(row.get("tokenAddress") or "")
                     key=(chain,address.lower())
                     if not chain or not address or key in seen:continue

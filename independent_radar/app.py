@@ -109,8 +109,14 @@ def _background_scan_loop():
                 capture_validation_snapshots(discovery.get("items",[]))
                 news=ENGINE.news.scan_and_notify(send_alerts=False)
                 digest=_deliver_cycle_digest(discovery,news)
-                viral_items=X_VIRAL_RADAR.scan()
-                viral_telegram=X_VIRAL_RADAR.send_telegram_alerts(viral_items, os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN", "").strip(), os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID", "").strip())
+                try:
+                    viral_items=X_VIRAL_RADAR.scan()
+                    viral_telegram=X_VIRAL_RADAR.send_telegram_alerts(viral_items, os.getenv("INDEPENDENT_RADAR_TELEGRAM_BOT_TOKEN", "").strip(), os.getenv("INDEPENDENT_RADAR_TELEGRAM_CHAT_ID", "").strip())
+                except Exception as viral_exc:
+                    # The optional social radar must never block PAPER_MIRROR or the main scan cycle.
+                    viral_items=[]
+                    viral_telegram={"status":"ERROR"}
+                    _LOGGER.warning("VIP/X radar failed safely: %s", type(viral_exc).__name__)
                 paper=PAPER_MIRROR.cycle()
                 try:
                     notion_report=flush_notion_mirror_outbox(PAPER_MIRROR)
