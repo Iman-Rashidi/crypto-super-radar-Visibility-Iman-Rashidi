@@ -80,5 +80,50 @@ class AcceptancePermanentLockTests(unittest.TestCase):
         self.assertEqual(count, 0)
 
 
+class GroqTransportAcceptanceTests(unittest.TestCase):
+    def test_verified_live_groq_transport_does_not_require_synthetic_strategy_approval(self):
+        payload = {
+            "test_passed": False,
+            "ai_consensus": {"status": "NOT_APPROVED"},
+            "ai_reviews": [{
+                "reviewer_id": "second_ai",
+                "review": {
+                    "provider": "Groq",
+                    "status": "APPROVED",
+                    "http_status": 200,
+                    "request_attempted": True,
+                    "response_source": "LIVE_API",
+                    "response_validated": True,
+                    "model_verified": True,
+                    "model": "openai/gpt-oss-20b",
+                    "returned_model": "openai/gpt-oss-20b",
+                },
+            }],
+        }
+        review = acceptance.verified_groq_transport_review(payload)
+        self.assertEqual(review["provider"], "Groq")
+        self.assertTrue(review["model_verified"])
+        self.assertEqual(payload["ai_consensus"]["status"], "NOT_APPROVED")
+
+    def test_unverified_groq_transport_stays_blocked(self):
+        payload = {
+            "ai_reviews": [{
+                "reviewer_id": "second_ai",
+                "review": {
+                    "provider": "Groq",
+                    "http_status": 200,
+                    "request_attempted": True,
+                    "response_source": "LIVE_API",
+                    "response_validated": True,
+                    "model_verified": False,
+                    "model": "openai/gpt-oss-20b",
+                    "returned_model": "some-other-model",
+                },
+            }],
+        }
+        with self.assertRaises(RuntimeError):
+            acceptance.verified_groq_transport_review(payload)
+
+
 if __name__ == "__main__":
     unittest.main()
