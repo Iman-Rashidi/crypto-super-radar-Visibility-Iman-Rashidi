@@ -373,7 +373,7 @@ class HyperliquidMirrorTests(unittest.TestCase):
             mirror = CopyTopHyperliquidMirror(
                 self.db_path, session=FakeSession({WALLET_A: profile(WALLET_A)}),
                 executor=self.executor, execute_enabled=True,
-            require_durable_storage=False,
+                require_durable_storage=True,
                 now_fn=lambda: self.now, sleeper=lambda _: None,
             )
         self.assertFalse(mirror.execute_enabled)
