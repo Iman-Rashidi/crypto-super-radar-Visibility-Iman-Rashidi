@@ -76,7 +76,7 @@ class CopyTopHyperliquidMirror:
         max_position_usd=MAX_POSITION_USD, max_leaders=MAX_LEADERS,
         now_fn=None, sleeper=None, hyperliquid_url=HYPERLIQUID_INFO_URL,
         api_request_interval=HYPERLIQUID_REQUEST_INTERVAL_SECONDS,
-        require_durable_storage=False,
+        require_durable_storage=True,
     ):
         self.path = str(db_path)
         self.storage_backend = storage_backend()
