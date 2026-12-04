@@ -244,6 +244,35 @@ class BasketTests(unittest.TestCase):
         allocations={row["coin"]:Decimal(row["target_amount"]) for row in restarted.allocations()}
         self.assertEqual(allocations,{"BTC":Decimal("20"),"ETH":Decimal("20")})
 
+    def test_unsupported_amount_step_is_journaled_and_never_submitted(self):
+        ex=FakeExecutor()
+        def unsupported(instrument, amount):
+            raise RuntimeError("UNSUPPORTED_AMOUNT_STEP")
+        ex.normalize_order_amount=unsupported
+        basket=self.make(ex)
+        result=basket.reconcile({
+            ("leader-a","BTC"): {
+                "instrument_name":"BTC-PERPETUAL",
+                "signed_amount":"0.5",
+                "source_size":"1",
+            }
+        })
+        self.assertEqual(result["status"],"UNSUPPORTED_AMOUNT_STEP")
+        self.assertEqual(result["reason"],"UNSUPPORTED_AMOUNT_STEP")
+        self.assertEqual(ex.orders,[])
+        with basket.mirror.db() as conn:
+            intent=conn.execute(
+                "SELECT status,error_code,error_detail FROM hl_deribit_execution_intents WHERE intent_id=?",
+                (result["intent_id"],),
+            ).fetchone()
+            order_count=conn.execute(
+                "SELECT COUNT(*) AS n FROM hl_deribit_execution_orders"
+            ).fetchone()["n"]
+        self.assertEqual(intent["status"],"UNSUPPORTED_AMOUNT_STEP")
+        self.assertEqual(intent["error_code"],"UNSUPPORTED_AMOUNT_STEP")
+        self.assertIn("UNSUPPORTED_AMOUNT_STEP",intent["error_detail"])
+        self.assertEqual(order_count,0)
+
     def test_basket_quantizes_each_virtual_target_to_contract_increment(self):
         executor=FakeExecutor(0)
         executor.normalize_order_amount = lambda instrument, amount: (
