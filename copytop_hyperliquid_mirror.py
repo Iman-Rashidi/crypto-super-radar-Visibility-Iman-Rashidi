@@ -105,6 +105,7 @@ class CopyTopHyperliquidMirror:
         self.sleeper = sleeper or time.sleep
         self.hyperliquid_url = str(hyperliquid_url).rstrip("/")
         self.api_request_interval = max(0.0, float(api_request_interval))
+        self._one_shot_lock_token = ""
         self._last_hyperliquid_request_at = None
         if self.copy_multiplier <= 0 or self.copy_multiplier > 1 or self.max_position_usd <= 0:
             raise ValueError("invalid copy sizing configuration")
@@ -705,6 +706,11 @@ class CopyTopHyperliquidMirror:
 
     def cycle(self):
         """Run the isolated Stage 2 five-leader virtual allocation basket."""
+        with self.db() as conn:
+            test_lock = conn.execute("SELECT value FROM hl_mirror_meta WHERE key='stage2_copy_test_lock'").fetchone()
+        if test_lock and test_lock["value"] and test_lock["value"] != self._one_shot_lock_token:
+            return {"status":"SAFE_HOLD","reason":"COPYTOP_ONE_SHOT_TEST_LOCKED",
+                    "orders_submitted":0,"execution_enabled":bool(self.execute_enabled)}
         if not hasattr(self, "_stage2_basket"):
             self._stage2_basket = DeribitLeaderBasket(self)
         return self._stage2_basket.cycle()
