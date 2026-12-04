@@ -274,6 +274,7 @@ TERMINAL_EXECUTION_INTENT_STATUSES = (
     "COMPLETE",
     "COMPLETE_RECOVERED",
     "FAILED_NO_EXCHANGE_ORDER",
+    "SKIPPED_BELOW_MIN",
 )
 
 def has_unresolved_execution_intents(conn):
