@@ -1,4 +1,5 @@
 name: Independent Radar — CopyTop Testnet Turso diagnostic
+# Read-only diagnostic marker for the active one-shot run.
 on:
   push:
     branches:
