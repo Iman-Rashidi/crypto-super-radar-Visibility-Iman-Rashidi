@@ -128,10 +128,10 @@ class Tests(unittest.TestCase):
             },
         )
         specs = {
-            "BTC-PERPETUAL":{"instrument_type":"reversed","contract_size":10,"min_trade_amount":10,"state":"open","is_active":True},
-            "ETH-PERPETUAL":{"instrument_type":"reversed","contract_size":1,"min_trade_amount":1,"state":"open","is_active":True},
-            "SOL_USDC-PERPETUAL":{"instrument_type":"linear","contract_size":0.001,"min_trade_amount":0.001,"state":"open","is_active":True},
-            "XRP_USDC-PERPETUAL":{"instrument_type":"linear","contract_size":1,"min_trade_amount":1,"state":"open","is_active":True},
+            "BTC-PERPETUAL":{"instrument_type":"reversed","settlement_currency":"BTC","contract_size":10,"min_trade_amount":10,"state":"open","is_active":True},
+            "ETH-PERPETUAL":{"instrument_type":"reversed","settlement_currency":"ETH","contract_size":1,"min_trade_amount":1,"state":"open","is_active":True},
+            "SOL_USDC-PERPETUAL":{"instrument_type":"linear","settlement_currency":"USDC","contract_size":0.001,"min_trade_amount":0.001,"state":"open","is_active":True},
+            "XRP_USDC-PERPETUAL":{"instrument_type":"linear","settlement_currency":"USDC","contract_size":1,"min_trade_amount":1,"state":"open","is_active":True},
         }
         e.instrument_details = lambda instrument: specs[instrument]
         e.ticker = lambda instrument: {"mark_price":0.5 if instrument.startswith("XRP") else 100}
@@ -140,6 +140,64 @@ class Tests(unittest.TestCase):
         self.assertEqual(e.amount_for_usd("SOL",50),Decimal("0.5"))
         self.assertEqual(e.amount_for_usd("XRP",50),Decimal("100"))
 
+
+
+    def test_linear_usdt_sizing_uses_usd_fx_and_contract_increment(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"ADA":"ADA_USDT-PERPETUAL"})
+        e.instrument_details = lambda instrument: {
+            "instrument_type":"linear","settlement_currency":"USDT",
+            "contract_size":"0.1","min_trade_amount":"0.1",
+            "state":"open","is_active":True,
+        }
+        e.ticker = lambda instrument: {"mark_price":"2"}
+        e._currency_usd_rate = lambda currency: Decimal("1") if currency == "USDT" else self.fail(currency)
+        self.assertEqual(e.amount_for_usd("ADA", "50"), Decimal("25.0"))
+
+    def test_dynamic_discovery_selects_active_supported_linear_market(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret")
+        def rpc(method, params, authenticated=False):
+            if method == "public/get_instruments":
+                if params["currency"] == "USDC":
+                    return [{"instrument_name":"SOL_USDC-PERPETUAL","base_currency":"SOL",
+                             "settlement_currency":"USDC","instrument_type":"linear",
+                             "kind":"future","state":"open","is_active":True}]
+                return []
+            raise AssertionError(method)
+        e._rpc = rpc
+        instrument = e.resolve_instrument("SOL")
+        self.assertEqual(instrument, "SOL_USDC-PERPETUAL")
+        self.assertIn(instrument, e._dynamic_instruments)
+        self.assertEqual(e.resolve_instrument("SOL"), instrument)
+
+    def test_non_cross_settlement_snapshot_supports_eth_inverse_and_usdt_linear(self):
+        for instrument, settlement, kind, amount, mark, rate, expected in (
+            ("ETH-PERPETUAL","ETH","reversed","10","3000", "3000", "10"),
+            ("SOL_USDT-PERPETUAL","USDT","linear","0.1","100","1","10"),
+        ):
+            with self.subTest(instrument=instrument):
+                e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+                    instrument_map={"TEST":instrument})
+                e.account_summaries = lambda: [
+                    {"currency":settlement,"equity":"1" if settlement=="ETH" else "100",
+                     "margin_balance":"1" if settlement=="ETH" else "100",
+                     "available_funds":"1" if settlement=="ETH" else "100",
+                     "initial_margin":"0","cross_collateral_enabled":False},
+                    {"currency":"SOL","equity":"999999","margin_balance":"999999",
+                     "available_funds":"999999","initial_margin":"0",
+                     "cross_collateral_enabled":False},
+                ]
+                e._currency_usd_rate = lambda currency: Decimal(rate) if currency == settlement else self.fail(currency)
+                e.get_positions = lambda currency, kind: []
+                def rpc(method, params, authenticated=False):
+                    if method == "public/get_instrument":
+                        return {"instrument_type":kind,"settlement_currency":settlement}
+                    if method == "public/ticker":
+                        return {"mark_price":mark}
+                    raise AssertionError(method)
+                e._rpc = rpc
+                snapshot = e.effective_leverage_snapshot(instrument, amount)
+                self.assertEqual(snapshot["proposed_order_notional_usd"], Decimal(expected))
 
     def test_reduce_only_market_order_is_explicitly_flagged(self):
         class QueueWS:
