@@ -5,8 +5,6 @@ on:
     - cron: "*/10 * * * *"
   workflow_dispatch:
   pull_request:
-    branches:
-      - independent-radar/stage2-evidence-journal-2026-12-01
     paths:
       - "bybit_demo_executor.py"
       - "chain_receipt_verifier.py"
