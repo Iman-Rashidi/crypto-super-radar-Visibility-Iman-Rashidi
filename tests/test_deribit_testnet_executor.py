@@ -222,22 +222,17 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "BELOW_MIN_TRADE_AMOUNT"):
             e.normalize_order_amount("BTC-PERPETUAL", "0.05")
 
-    def test_explicit_amount_step_rounds_down_without_rounding_up(self):
+    def test_inverse_amount_preserves_fractional_quantity_without_invented_step(self):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
             instrument_map={"BTC":"BTC-PERPETUAL"})
         e.instrument_details = lambda instrument: {
             "instrument_type":"reversed","contract_size":"10",
-            "min_trade_amount":"0.1","amount_step":"0.1",
+            "min_trade_amount":"0.1",
             "state":"open","is_active":True,
         }
-        self.assertEqual(e.normalize_order_amount("BTC-PERPETUAL", "0.29"), Decimal("0.2"))
-        e.instrument_details = lambda instrument: {
-            "instrument_type":"reversed","contract_size":"10",
-            "min_trade_amount":"0.1","amount_step":"0",
-            "state":"open","is_active":True,
-        }
-        with self.assertRaisesRegex(RuntimeError, "UNSUPPORTED_AMOUNT_STEP"):
-            e.normalize_order_amount("BTC-PERPETUAL", "0.29")
+        self.assertEqual(
+            e.normalize_order_amount("BTC-PERPETUAL", "0.29"), Decimal("0.29")
+        )
 
     def test_stablecoin_usd_rate_uses_live_deribit_index(self):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret")
