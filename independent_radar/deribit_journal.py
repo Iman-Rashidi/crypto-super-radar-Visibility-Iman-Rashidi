@@ -44,7 +44,7 @@ def release_lock(conn, lock_key, owner_id):
     conn.execute("DELETE FROM hl_mirror_meta WHERE key=? AND value=?", (lock_key, owner_id))
     conn.execute("DELETE FROM hl_deribit_lock_leases WHERE lock_key=? AND owner_id=?", (lock_key, owner_id))
 
-def recover_stale_locks(conn, *, account_flat, worker_inactive, now=None):
+def recover_stale_locks(conn, *, account_flat, worker_inactive, allow_legacy=False, now=None):
     now = now or datetime.now(timezone.utc)
     if not account_flat or not worker_inactive:
         return {"status":"SAFE_HOLD","cleared":[],"reason":"ACCOUNT_OR_WORKER_NOT_VERIFIED_SAFE"}
@@ -63,7 +63,7 @@ def recover_stale_locks(conn, *, account_flat, worker_inactive, now=None):
                 expired = datetime.fromisoformat(lease["expires_at_utc"]) <= now
             except (TypeError, ValueError):
                 expired = False
-        elif "hl_copy_test_runs" in {r["name"] for r in conn.execute(
+        elif allow_legacy and "hl_copy_test_runs" in {r["name"] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}:
             # Legacy locks have no lease timestamp. Use the oldest RUNNING record
             # as a conservative age witness; never guess when no witness exists.
