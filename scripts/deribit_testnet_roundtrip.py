@@ -61,9 +61,18 @@ def main():
         if auth.get("status") != "AUTHENTICATED_TESTNET":
             raise RuntimeError("TESTNET_AUTH_NOT_CONFIRMED")
 
-        # Never adopt or overwrite an existing user position.
+        # Never adopt or overwrite an existing user position or open order.
         if position_size(executor) != 0:
             raise RuntimeError("PREEXISTING_POSITION_DETECTED_ABORTED")
+        open_orders = executor._rpc(
+            "private/get_open_orders_by_currency",
+            {"currency": CURRENCY, "kind": "future"},
+            authenticated=True,
+        )
+        if not isinstance(open_orders, list):
+            raise RuntimeError("OPEN_ORDERS_RESPONSE_INVALID")
+        if any(row.get("instrument_name") == INSTRUMENT for row in open_orders):
+            raise RuntimeError("PREEXISTING_OPEN_ORDER_DETECTED_ABORTED")
 
         account = executor.account_summary(CURRENCY)
         available = dec(account.get("available_funds"))
@@ -80,6 +89,9 @@ def main():
         amount = dec(spec.get("min_trade_amount"))
         if amount <= 0:
             raise RuntimeError("INVALID_MINIMUM_ORDER_AMOUNT")
+        entry_notional_usd = executor.order_notional_usd(INSTRUMENT, amount)
+        if entry_notional_usd > Decimal("50"):
+            raise RuntimeError("ENTRY_ORDER_USD_CAP_EXCEEDED")
 
         label = "csr-smoke-" + uuid.uuid4().hex[:16]
         # From this point onward, the script owns any newly observed position and
@@ -113,16 +125,28 @@ def main():
         close_result = executor.close_position(INSTRUMENT)
         close_order = close_result.get("order", close_result)
         close_id = close_order.get("order_id")
-        if close_id:
-            print(f"CLOSE_ORDER_ID={close_id}")
-            close_state = wait_order(executor, close_id)
-            if dec(close_state.get("filled_amount")) <= 0:
-                raise RuntimeError("CLOSE_NOT_FILLED")
+        if not close_id:
+            raise RuntimeError("CLOSE_ORDER_ID_MISSING")
+        print(f"CLOSE_ORDER_ID={close_id}")
+        close_state = wait_order(executor, close_id)
+        if (str(close_state.get("order_state", "")).lower() != "filled"
+                or dec(close_state.get("filled_amount")) <= 0):
+            raise RuntimeError("CLOSE_NOT_FILLED")
 
         deadline = time.time() + 20
         while time.time() < deadline:
             if position_size(executor) == 0:
+                remaining = executor._rpc(
+                    "private/get_open_orders_by_currency",
+                    {"currency": CURRENCY, "kind": "future"},
+                    authenticated=True,
+                )
+                if not isinstance(remaining, list):
+                    raise RuntimeError("POST_CLOSE_OPEN_ORDERS_RESPONSE_INVALID")
+                if any(row.get("instrument_name") == INSTRUMENT for row in remaining):
+                    raise RuntimeError("POST_CLOSE_OPEN_ORDER_REMAINS")
                 print("POSITION=FLAT_CONFIRMED")
+                print("OPEN_ORDERS=ZERO_CONFIRMED")
                 print("ROUNDTRIP=SUCCESS_TESTNET_ONLY")
                 return 0
             time.sleep(1)
