@@ -102,3 +102,5 @@ jobs:
         run: python scripts/deribit_testnet_roundtrip.py
 
 # [COPYTOP-TESTNET-ONE-SHOT-20261204-R3] Testnet-only roundtrip remains behind successful safety reconciliation.
+
+# [ISSUE-115-STALE-HEARTBEAT-VALIDATION] Validate the 15-minute Turso activity gate before R3 execution.
