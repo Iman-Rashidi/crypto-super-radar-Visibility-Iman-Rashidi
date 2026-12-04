@@ -2,7 +2,7 @@
 import sqlite3
 import unittest
 from datetime import datetime, timedelta, timezone
-from independent_radar.deribit_journal import ensure_journal_tables, acquire_lock, recover_stale_locks, worker_activity_snapshot, has_unresolved_execution_intents
+from independent_radar.deribit_journal import ensure_journal_tables, acquire_lock, recover_stale_locks, worker_activity_snapshot, has_unresolved_execution_intents, reconcile_known_pre_submit_intent_and_release_test_lock
 
 class JournalLeaseTests(unittest.TestCase):
     def setUp(self):
@@ -31,6 +31,74 @@ class JournalLeaseTests(unittest.TestCase):
             ("pending", "SAFE_HOLD", "{}", "{}", self.now.isoformat(), self.now.isoformat(), ""),
         )
         self.assertTrue(has_unresolved_execution_intents(self.db))
+
+
+    def _insert_pre_submit_fixture(self, *, expiry=None):
+        intent_id = "f57b15d5ed5575ede98d3eae49c2878b22376a2e734c7840b8d932c030f45ff8"
+        owner = "one-shot-copytop-47384898992-2"
+        created = self.now - timedelta(minutes=20)
+        self.db.execute("""INSERT INTO hl_deribit_execution_intents
+            (intent_id,status,plan_json,proposed_json,created_at,updated_at,error_code,error_detail)
+            VALUES(?,?,?,?,?,?,?,?)""",
+            (intent_id,"SAFE_HOLD","{}","{}",created.isoformat(),created.isoformat(),
+             "DERIBIT_MARGIN_CURRENCY_UNSUPPORTED",""))
+        self.db.execute("""INSERT INTO hl_deribit_execution_orders
+            (intent_id,instrument_name,client_label,order_id,status,before_size,target_size,
+             side,amount,reduce_only,filled_amount,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (intent_id,"BTC-PERPETUAL","test-label","","SUBMITTING","0","1",
+             "buy","10",0,"0",created.isoformat()))
+        self.db.execute("INSERT INTO hl_mirror_meta VALUES('stage2_copy_test_lock',?)",(owner,))
+        expiry = expiry or self.now - timedelta(minutes=1)
+        self.db.execute("INSERT INTO hl_deribit_lock_leases VALUES(?,?,?,?,?)",
+            ("stage2_copy_test_lock",owner,created.isoformat(),expiry.isoformat(),created.isoformat()))
+        return intent_id, owner
+
+    def test_exact_expired_pre_submit_intent_reconciles_and_releases_only_test_lock(self):
+        intent_id, owner = self._insert_pre_submit_fixture()
+        result = reconcile_known_pre_submit_intent_and_release_test_lock(
+            self.db, intent_id=intent_id,
+            expected_error_code="DERIBIT_MARGIN_CURRENCY_UNSUPPORTED",
+            expected_owner_id=owner, account_flat=True,
+            history_complete=True, history_empty=True, now=self.now)
+        self.assertEqual(result["status"],"SAFE")
+        self.assertEqual(result["cleared"],["stage2_copy_test_lock"])
+        intent = self.db.execute("SELECT status,error_code FROM hl_deribit_execution_intents WHERE intent_id=?",
+                                 (intent_id,)).fetchone()
+        order = self.db.execute("SELECT status FROM hl_deribit_execution_orders WHERE intent_id=?",
+                                (intent_id,)).fetchone()
+        self.assertEqual(intent["status"],"FAILED_NO_EXCHANGE_ORDER")
+        self.assertEqual(intent["error_code"],"DERIBIT_HISTORY_CONFIRMED_NO_ORDER")
+        self.assertEqual(order["status"],"FAILED_NO_EXCHANGE_ORDER")
+        self.assertIsNone(self.db.execute("SELECT value FROM hl_mirror_meta WHERE key='stage2_copy_test_lock'").fetchone())
+        event = self.db.execute("SELECT event FROM hl_deribit_lock_events").fetchone()
+        self.assertEqual(event["event"],"EXPIRED_PRE_SUBMIT_LOCK_RECONCILED")
+
+    def test_pre_submit_reconciliation_fails_closed_for_incomplete_history_or_active_cycle(self):
+        intent_id, owner = self._insert_pre_submit_fixture()
+        blocked = reconcile_known_pre_submit_intent_and_release_test_lock(
+            self.db, intent_id=intent_id,
+            expected_error_code="DERIBIT_MARGIN_CURRENCY_UNSUPPORTED",
+            expected_owner_id=owner, account_flat=True,
+            history_complete=False, history_empty=True, now=self.now)
+        self.assertEqual(blocked["status"],"SAFE_HOLD")
+        self.db.execute("INSERT INTO hl_mirror_meta VALUES('stage2_copy_cycle_lock','active-cycle')")
+        blocked = reconcile_known_pre_submit_intent_and_release_test_lock(
+            self.db, intent_id=intent_id,
+            expected_error_code="DERIBIT_MARGIN_CURRENCY_UNSUPPORTED",
+            expected_owner_id=owner, account_flat=True,
+            history_complete=True, history_empty=True, now=self.now)
+        self.assertEqual(blocked["reason"],"ACTIVE_COPY_CYCLE_LOCK")
+
+    def test_pre_submit_reconciliation_requires_expired_exact_owner_lease(self):
+        expiry = self.now + timedelta(minutes=1)
+        intent_id, owner = self._insert_pre_submit_fixture(expiry=expiry)
+        blocked = reconcile_known_pre_submit_intent_and_release_test_lock(
+            self.db, intent_id=intent_id,
+            expected_error_code="DERIBIT_MARGIN_CURRENCY_UNSUPPORTED",
+            expected_owner_id=owner, account_flat=True,
+            history_complete=True, history_empty=True, now=self.now)
+        self.assertEqual(blocked["reason"],"TEST_LOCK_NOT_EXPIRED")
 
     def test_schema_bootstrap_is_idempotent(self):
         ensure_journal_tables(self.db)
