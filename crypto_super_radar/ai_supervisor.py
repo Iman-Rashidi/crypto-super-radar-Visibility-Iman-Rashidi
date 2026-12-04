@@ -1150,3 +1150,4 @@ def run_ai_supervisor(result: Any, asset: Any = None, *,
         "orders_submitted": False,
         "trade_executed": False,
     }
+# Staging-only one-cycle verification marker; no execution or risk logic changes.
