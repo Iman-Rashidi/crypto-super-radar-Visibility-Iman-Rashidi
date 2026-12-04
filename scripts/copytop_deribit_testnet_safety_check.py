@@ -10,17 +10,25 @@ from independent_radar.deribit_journal import ensure_journal_tables, recover_sta
 
 HF_RUNTIME_URL = "https://huggingface.co/api/spaces/Iman121/crypto-super-radar-dashboard/runtime"
 
-def hf_worker_inactive():
-    """Only explicit STOPPED/PAUSED runtime states count as inactive; unknown is unsafe."""
+def hf_worker_state():
+    """Return sanitized HF runtime state; unknown remains unsafe."""
     try:
         response = requests.get(HF_RUNTIME_URL, timeout=10)
         response.raise_for_status()
         payload = response.json()
         runtime = payload.get("runtime") if isinstance(payload.get("runtime"), dict) else payload
         stage = str(runtime.get("stage") or payload.get("stage") or "").upper()
-        return stage in {"STOPPED", "PAUSED", "SCALED_TO_ZERO"}
-    except Exception:
-        return False
+        status = str(runtime.get("status") or payload.get("status") or "").upper()
+        return {
+            "inactive": stage in {"STOPPED", "PAUSED", "SCALED_TO_ZERO"},
+            "stage": stage or "MISSING",
+            "status": status or "MISSING",
+            "http_status": response.status_code,
+            "state_keys": sorted(k for k in runtime.keys() if k in {"stage", "status", "hardware", "requested_hardware", "replicas"}),
+        }
+    except Exception as exc:
+        return {"inactive": False, "stage": "UNKNOWN", "status": "UNKNOWN",
+                "error_type": type(exc).__name__}
 
 def progress(stage, **details):
     print(json.dumps({"stage": stage, **details}, ensure_ascii=False, sort_keys=True), flush=True)
@@ -62,8 +70,9 @@ def main():
 
         progress("DERIBIT_READONLY_SNAPSHOT_OK", positions=len(positions), open_orders=len(open_orders))
         progress("HF_RUNTIME_CHECK_START")
-        inactive = hf_worker_inactive()
-        progress("HF_RUNTIME_CHECK_DONE", worker_inactive=inactive)
+        hf_state = hf_worker_state()
+        inactive = hf_state["inactive"]
+        progress("HF_RUNTIME_CHECK_DONE", worker_inactive=inactive, **hf_state)
         progress("TURSO_RECONNECT_START")
         conn = connect_database()
         progress("TURSO_RECONNECT_OK")
@@ -99,7 +108,7 @@ def main():
                 "deribit_open_orders":open_orders,"turso_tables_present":sorted(tables),
                 "execution_journal_table_present":"hl_deribit_execution_intents" in tables,
                 "execution_orders_table_present":"hl_deribit_execution_orders" in tables,
-                "turso_locks":meta,"lock_recovery":recovery,"hf_worker_inactive":inactive,"legacy_lock_recovery_enabled":os.getenv("ALLOW_LEGACY_LOCK_RECOVERY") == "1",
+                "turso_locks":meta,"lock_recovery":recovery,"hf_worker_inactive":inactive,"hf_runtime_state":hf_state,"legacy_lock_recovery_enabled":os.getenv("ALLOW_LEGACY_LOCK_RECOVERY") == "1",
                 "unresolved_execution_intents":unresolved,"unresolved_order_rows":order_rows,
                 "recent_copy_test_runs":recent_runs,"order_submission_enabled":False}
             progress("SAFETY_RESULT", status=result["status"], hf_worker_inactive=inactive, locks=meta)
