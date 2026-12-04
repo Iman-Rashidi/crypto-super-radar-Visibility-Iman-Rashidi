@@ -1,5 +1,5 @@
 ---
-title: CRYPTO SUPER RADAR — Read-Only Dashboard
+title: CRYPTO SUPER RADAR — Research Dashboard + Testnet Copy Mirror
 emoji: 📡
 colorFrom: blue
 colorTo: purple
@@ -14,6 +14,8 @@ pinned: false
 **Quantitative Crypto Intelligence Platform — Persian-first, zero-cost public-data prototype**
 
 CRYPTO SUPER RADAR is a modular Python research engine for swing-trading (days to weeks). It does not search for a single “best coin”. It screens measurable market conditions, validates independent data sources, evaluates a fixed strategy out of sample, and issues a paper-only `LONG`, `SHORT`, or `NO TRADE` decision.
+
+**Execution-scope clarification:** the research scanner remains paper/research-only, but the separate Hyperliquid → Deribit Testnet Copy Mirror can submit **Testnet-only** orders when both `DERIBIT_TESTNET_COPY_ENABLED=true` and `DERIBIT_TESTNET_ORDERS_ENABLED=true` are set and Testnet credentials are available. The mirror is not covered by the scanner's `NO_TRADE` label. It is hard-pinned to Deribit Testnet; this repository path does not authorize Mainnet or Production trading. The dashboard displays whether both execution gates are open.
 
 > **Safety rule / قانون اصلی:** all twelve mandatory gates must be `PASS`. Any `FAIL` or `UNKNOWN` means `NO TRADE`. A high score can never override a failed or unknown gate.
 
