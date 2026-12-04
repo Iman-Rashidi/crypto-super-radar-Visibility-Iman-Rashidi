@@ -135,6 +135,7 @@ class Tests(unittest.TestCase):
         }
         e.instrument_details = lambda instrument: specs[instrument]
         e.ticker = lambda instrument: {"mark_price":0.5 if instrument.startswith("XRP") else 100}
+        e._currency_usd_rate = lambda currency: Decimal("1") if currency in {"USDC","USDT"} else self.fail(currency)
         self.assertEqual(e.amount_for_usd("BTC",50),Decimal("50"))
         self.assertEqual(e.amount_for_usd("ETH",50),Decimal("50"))
         self.assertEqual(e.amount_for_usd("SOL",50),Decimal("0.5"))
