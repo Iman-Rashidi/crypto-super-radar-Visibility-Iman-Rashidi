@@ -30,7 +30,7 @@ from independent_radar.deribit_journal import ensure_journal_tables, acquire_loc
 COPYTOP_BASE_URL = "https://copy.top/v1"
 HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
 HYPERLIQUID_REQUEST_INTERVAL_SECONDS = 0.2
-SUPPORTED_SYMBOLS = None  # Deribit-supported futures are discovered dynamically per source coin.
+SUPPORTED_SYMBOLS = {"BTC", "ETH", "SOL", "XRP"}  # Legacy display/risk compatibility; execution discovers additional futures.
 POLL_SECONDS = 60
 MAX_LEADERS = 10
 MAX_SOURCE_LEVERAGE = Decimal("25")
@@ -252,8 +252,7 @@ class CopyTopHyperliquidMirror:
         supplied_leverage = supplied.get("leverageUsual", row.get("leverageUsual"))
         current_leverage = max((
             _decimal(x.get("leverage")) for x in positions
-            if str(x.get("coin") or "").upper() in SUPPORTED_SYMBOLS
-            and not str(x.get("dex") or "")
+            if not str(x.get("dex") or "")
             and _decimal(x.get("size")) != 0
         ), default=Decimal("0"))
         return {
