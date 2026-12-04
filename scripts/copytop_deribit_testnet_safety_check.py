@@ -69,6 +69,45 @@ def main():
                     "order_state":r.get("order_state"),"amount":r.get("amount"),
                     "direction":r.get("direction")} for r in rows)
 
+        # Reconcile the ambiguous Run #101 submission using Deribit Testnet history.
+        # Run #101 attempted its entry between 2026-12-04 16:47:05.556 UTC and
+        # 16:47:38.827 UTC; query a padded window and retain only sanitized evidence.
+        history_start_ms = 1796402825556
+        history_end_ms = 1796402888827
+        instrument = "BTC-PERPETUAL"
+        progress("DERIBIT_RUN101_HISTORY_START", instrument=instrument,
+                 start_timestamp_ms=history_start_ms, end_timestamp_ms=history_end_ms)
+        trade_payload = ex._rpc("private/get_user_trades_by_instrument_and_time", {
+            "instrument_name": instrument, "start_timestamp": history_start_ms,
+            "end_timestamp": history_end_ms, "count": 100, "sorting": "asc"
+        }, authenticated=True)
+        trades = trade_payload.get("trades", []) if isinstance(trade_payload, dict) else []
+        order_payload = ex._rpc("private/get_order_history_by_instrument", {
+            "instrument_name": instrument, "count": 100, "include_old": True,
+            "include_unfilled": True
+        }, authenticated=True)
+        historical_orders = order_payload.get("orders", []) if isinstance(order_payload, dict) else []
+        def in_run_window(row):
+            stamp = row.get("creation_timestamp") or row.get("last_update_timestamp") or row.get("timestamp")
+            try:
+                return stamp is not None and history_start_ms <= int(stamp) <= history_end_ms
+            except (TypeError, ValueError):
+                return False
+        run101_orders = [row for row in historical_orders if in_run_window(row)]
+        safe_trades = [{k: row.get(k) for k in ("trade_id", "order_id", "instrument_name",
+                       "direction", "amount", "price", "timestamp", "liquidity")}
+                       for row in trades if isinstance(row, dict)]
+        safe_orders = [{k: row.get(k) for k in ("order_id", "instrument_name", "order_state",
+                       "direction", "amount", "creation_timestamp", "last_update_timestamp",
+                       "label", "order_type")}
+                       for row in run101_orders if isinstance(row, dict)]
+        history_complete = (isinstance(trade_payload, dict) and isinstance(trade_payload.get("trades"), list)
+                            and isinstance(order_payload, dict) and isinstance(order_payload.get("orders"), list)
+                            and len(historical_orders) < 100)
+        progress("DERIBIT_RUN101_HISTORY_DONE", history_complete=history_complete,
+                 trades_in_window=len(safe_trades), orders_in_window=len(safe_orders),
+                 order_history_rows_returned=len(historical_orders),
+                 trades=safe_trades, orders=safe_orders)
         progress("DERIBIT_READONLY_SNAPSHOT_OK", positions=len(positions), open_orders=len(open_orders))
         progress("HF_RUNTIME_CHECK_START")
         hf_state = hf_worker_state()
