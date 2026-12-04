@@ -86,7 +86,11 @@ def main():
             "instrument_name": instrument, "count": 100, "include_old": True,
             "include_unfilled": True
         }, authenticated=True)
-        historical_orders = order_payload.get("orders", []) if isinstance(order_payload, dict) else []
+        # Deribit order history may be returned as a result array; trade history
+        # is an object containing a trades array. Unknown shapes remain unsafe.
+        historical_orders = (order_payload if isinstance(order_payload, list)
+                             else order_payload.get("orders", [])
+                             if isinstance(order_payload, dict) else [])
         def in_run_window(row):
             stamp = row.get("creation_timestamp") or row.get("last_update_timestamp") or row.get("timestamp")
             try:
@@ -101,9 +105,11 @@ def main():
                        "direction", "amount", "creation_timestamp", "last_update_timestamp",
                        "label", "order_type")}
                        for row in run101_orders if isinstance(row, dict)]
+        order_rows_valid = (isinstance(order_payload, list)
+                            or (isinstance(order_payload, dict) and isinstance(order_payload.get("orders"), list)))
         history_complete = (isinstance(trade_payload, dict) and isinstance(trade_payload.get("trades"), list)
-                            and isinstance(order_payload, dict) and isinstance(order_payload.get("orders"), list)
-                            and len(historical_orders) < 100)
+                            and order_rows_valid and len(historical_orders) < 100
+                            and isinstance(trades, list))
         progress("DERIBIT_RUN101_HISTORY_DONE", history_complete=history_complete,
                  trades_in_window=len(safe_trades), orders_in_window=len(safe_orders),
                  order_history_rows_returned=len(historical_orders),
