@@ -215,6 +215,30 @@ class BasketTests(unittest.TestCase):
         allocations={row["coin"]:Decimal(row["target_amount"]) for row in restarted.allocations()}
         self.assertEqual(allocations,{"BTC":Decimal("20"),"ETH":Decimal("20")})
 
+    def test_failed_no_exchange_order_intent_is_terminal_and_not_recovered(self):
+        executor=FakeExecutor(0)
+        basket=self.make(executor)
+        basket._init_execution_journal()
+        plan='[{"instrument_name":"BTC-PERPETUAL","before_size":"0","target_size":"10","side":"buy","amount":"10","reduce_only":false}]'
+        with basket.mirror.db() as conn:
+            conn.execute("""INSERT INTO hl_deribit_execution_intents
+                (intent_id,status,plan_json,proposed_json,created_at,updated_at,error_code)
+                VALUES(?,?,?,?,?,?,?)""",
+                ("confirmed-no-order","FAILED_NO_EXCHANGE_ORDER",plan,"[]","t0","t0","DERIBIT_HISTORY_CONFIRMED_NO_ORDER"))
+            conn.execute("""INSERT INTO hl_deribit_execution_orders
+                (intent_id,instrument_name,client_label,status,before_size,target_size,side,amount,
+                 reduce_only,filled_amount,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                ("confirmed-no-order","BTC-PERPETUAL","test-label","FAILED_NO_EXCHANGE_ORDER",
+                 "0","10","buy","10",0,"0","t0"))
+        recovered=basket.recover_inflight()
+        self.assertIsNone(recovered)
+        self.assertEqual(executor.orders,[])
+        with basket.mirror.db() as conn:
+            status=conn.execute("SELECT status FROM hl_deribit_execution_intents WHERE intent_id=?",
+                                ("confirmed-no-order",)).fetchone()["status"]
+        self.assertEqual(status,"FAILED_NO_EXCHANGE_ORDER")
+
     def test_completed_intent_is_not_replayed(self):
         executor=FakeExecutor(10)
         basket=self.make(executor)
