@@ -16,7 +16,7 @@ class JournalLeaseTests(unittest.TestCase):
     def tearDown(self):
         self.db.close()
     def test_failed_no_exchange_order_is_terminal_but_safe_hold_is_unresolved(self):
-        for status in ("COMPLETE", "COMPLETE_RECOVERED", "FAILED_NO_EXCHANGE_ORDER"):
+        for status in ("COMPLETE", "COMPLETE_RECOVERED", "FAILED_NO_EXCHANGE_ORDER", "SKIPPED_BELOW_MIN"):
             self.db.execute(
                 "INSERT INTO hl_deribit_execution_intents "
                 "(intent_id,status,plan_json,proposed_json,created_at,updated_at,error_code) "
