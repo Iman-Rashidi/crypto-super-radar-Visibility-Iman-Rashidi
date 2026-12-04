@@ -190,9 +190,10 @@ class DeribitLeaderBasket:
                 "target_amount":str(abs(amount)),"source_size":str(value.get("source_size","0")),
                 "updated_at":"","signed":amount}
 
-        # Quantize every virtual target using the live contract metadata. This
-        # keeps each leader allocation and the netted basket aligned to exchange
-        # contract increments before any order intent is journaled.
+        # Validate each virtual target against Deribit's live minimum quantity.
+        # The exchange documents min_trade_amount as the accepted minimum and
+        # permits fractional contracts below contract_size; no lot-step rounding
+        # is inferred. Preserve the exact Decimal quantity before journaling.
         normalizer = getattr(self.mirror.executor, "normalize_order_amount", None)
         if callable(normalizer):
             try:
@@ -200,12 +201,12 @@ class DeribitLeaderBasket:
                     raw = abs(dec(row["signed"]))
                     if raw == ZERO:
                         continue
-                    rounded = dec(normalizer(row["instrument_name"], raw))
-                    if rounded <= ZERO or rounded > raw:
+                    normalized = dec(normalizer(row["instrument_name"], raw))
+                    if normalized <= ZERO or normalized != raw:
                         return self.safe_hold("CONTRACT_AMOUNT_NORMALIZATION_INVALID",
                                               instrument=row["instrument_name"])
-                    row["signed"] = rounded if dec(row["signed"]) > ZERO else -rounded
-                    row["target_amount"] = str(rounded)
+                    row["signed"] = normalized if dec(row["signed"]) > ZERO else -normalized
+                    row["target_amount"] = str(normalized)
             except Exception as exc:
                 error_text = str(exc)
                 if ("BELOW_MIN_TRADE_AMOUNT" in error_text
