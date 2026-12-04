@@ -143,6 +143,17 @@ class Tests(unittest.TestCase):
 
 
 
+    def test_contract_amount_normalization_rounds_down_and_enforces_minimum(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"})
+        e.instrument_details = lambda instrument: {
+            "instrument_type":"reversed","contract_size":"10",
+            "min_trade_amount":"10","state":"open","is_active":True,
+        }
+        self.assertEqual(e.normalize_order_amount("BTC-PERPETUAL", "29"), Decimal("20"))
+        with self.assertRaisesRegex(RuntimeError, "ORDER_BELOW_MINIMUM"):
+            e.normalize_order_amount("BTC-PERPETUAL", "9")
+
     def test_linear_usdt_sizing_uses_usd_fx_and_contract_increment(self):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
             instrument_map={"ADA":"ADA_USDT-PERPETUAL"})
