@@ -28,6 +28,7 @@ def utc_now() -> str:
 
 
 def acquire_permanent_lock() -> bool:
+    """Atomically claim the permanent one-shot key; every prior claim is a safe skip."""
     if storage_backend() != "TURSO_CLOUD_SQLITE":
         raise RuntimeError("Turso Cloud is required; local SQLite is not an acceptable idempotency boundary.")
     db = connect_database()
@@ -41,39 +42,68 @@ def acquire_permanent_lock() -> bool:
                 report_json TEXT
             )
         """)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS csr_acceptance_claim_guard (
+                lock_key TEXT PRIMARY KEY,
+                claimed_at TEXT NOT NULL
+            )
+        """)
         db.commit()
+
+        # A previous attempt consumes this one-shot key regardless of whether it
+        # completed, failed, or was interrupted. Never reset it or repeat a trade.
+        prior = db.execute(
+            "SELECT status FROM csr_acceptance_idempotency WHERE lock_key=?", (LOCK_KEY,)
+        ).fetchone()
+        prior_guard = db.execute(
+            "SELECT claimed_at FROM csr_acceptance_claim_guard WHERE lock_key=?", (LOCK_KEY,)
+        ).fetchone()
+        if prior is not None or prior_guard is not None:
+            prior_status = str(prior[0]) if prior is not None else "CLAIM_GUARD_ONLY"
+            print(json.dumps({
+                "status": "DUPLICATE_SKIPPED",
+                "acceptance_key": LOCK_KEY,
+                "prior_status": prior_status,
+                "external_actions_repeated": False,
+            }), flush=True)
+            return False
+
+        # The unique claim-guard insert is the cross-run atomic winner election.
+        # A unique token avoids relying on DB-adapter-specific cursor.rowcount.
+        claim_token = utc_now() + ":" + uuid.uuid4().hex
+        db.execute(
+            "INSERT OR IGNORE INTO csr_acceptance_claim_guard(lock_key,claimed_at) VALUES(?,?)",
+            (LOCK_KEY, claim_token),
+        )
+        db.commit()
+        guard = db.execute(
+            "SELECT claimed_at FROM csr_acceptance_claim_guard WHERE lock_key=?", (LOCK_KEY,)
+        ).fetchone()
+        if guard is None or str(guard[0]) != claim_token:
+            print(json.dumps({
+                "status": "DUPLICATE_SKIPPED",
+                "acceptance_key": LOCK_KEY,
+                "prior_status": "CLAIMED_BY_ANOTHER_RUN",
+                "external_actions_repeated": False,
+            }), flush=True)
+            return False
+
+        started = utc_now()
         db.execute(
             "INSERT OR IGNORE INTO csr_acceptance_idempotency(lock_key,status,started_at,updated_at) VALUES(?,?,?,?)",
-            (LOCK_KEY, "IN_PROGRESS", utc_now(), utc_now()),
+            (LOCK_KEY, "IN_PROGRESS", started, started),
         )
         db.commit()
         row = db.execute(
-            "SELECT status FROM csr_acceptance_idempotency WHERE lock_key=?", (LOCK_KEY,)
+            "SELECT status,started_at FROM csr_acceptance_idempotency WHERE lock_key=?", (LOCK_KEY,)
         ).fetchone()
-        if row is None or str(row[0]) != "IN_PROGRESS":
-            raise RuntimeError("Acceptance idempotency lock could not be claimed.")
-        # INSERT OR IGNORE's rowcount differs across DB adapters. A second read
-        # of started_at plus the unique primary key provides the race-safe claim:
-        # only this transaction may proceed when the row was just inserted.
-        claimed = db.execute(
-            "SELECT COUNT(*) FROM csr_acceptance_idempotency WHERE lock_key=? AND status='IN_PROGRESS'",
-            (LOCK_KEY,),
-        ).fetchone()
-        if not claimed or int(claimed[0]) != 1:
-            raise RuntimeError("Acceptance idempotency lock is unavailable.")
-        # An existing IN_PROGRESS record is also a consumed one-shot claim.
-        # The runner below uses a second atomic marker to distinguish the creator.
-        marker = db.execute(
-            "CREATE TABLE IF NOT EXISTS csr_acceptance_claim_guard (lock_key TEXT PRIMARY KEY, claimed_at TEXT NOT NULL)"
-        )
-        del marker
-        guard = db.execute(
-            "INSERT OR IGNORE INTO csr_acceptance_claim_guard(lock_key,claimed_at) VALUES(?,?)",
-            (LOCK_KEY, utc_now()),
-        )
-        db.commit()
-        if int(getattr(guard, "rowcount", 0) or 0) != 1:
-            print(json.dumps({"status": "DUPLICATE_SKIPPED", "acceptance_key": LOCK_KEY}), flush=True)
+        if row is None or str(row[0]) != "IN_PROGRESS" or str(row[1]) != started:
+            print(json.dumps({
+                "status": "DUPLICATE_SKIPPED",
+                "acceptance_key": LOCK_KEY,
+                "prior_status": "CLAIM_RECORD_NOT_OWNED",
+                "external_actions_repeated": False,
+            }), flush=True)
             return False
         return True
     finally:
