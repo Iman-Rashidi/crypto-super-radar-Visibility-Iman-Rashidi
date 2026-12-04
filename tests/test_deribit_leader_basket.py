@@ -204,8 +204,10 @@ class BasketTests(unittest.TestCase):
             ("leader-a","ETH"):{"instrument_name":"ETH-PERPETUAL","signed_amount":Decimal("20")},
         }
         basket.reconcile(updates)
-        # Simulate the second fill being confirmed at the exchange before process restart.
+        # Simulate the second fill and its durable order confirmation before process restart.
         executor.positions["ETH-PERPETUAL"]=Decimal("20")
+        with self.mirror.db() as conn:
+            conn.execute("UPDATE hl_deribit_execution_orders SET order_id='recovered-eth',status='FILLED',filled_amount='10' WHERE instrument_name='ETH-PERPETUAL'")
         restarted=DeribitLeaderBasket(self.mirror)
         recovered=restarted.recover_inflight()
         self.assertEqual(recovered["status"],"IN_FLIGHT_RECOVERED_COMMITTED")
