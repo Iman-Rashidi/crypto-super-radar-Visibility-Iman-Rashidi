@@ -73,7 +73,7 @@ def main():
         # Run #101 attempted its entry between 2026-12-04 16:47:05.556 UTC and
         # 16:47:38.827 UTC; query a padded window and retain only sanitized evidence.
         history_start_ms = 1796402825556
-        history_end_ms = 1796402888827
+        history_end_ms = 1796402858827
         instrument = "BTC-PERPETUAL"
         progress("DERIBIT_RUN101_HISTORY_START", instrument=instrument,
                  start_timestamp_ms=history_start_ms, end_timestamp_ms=history_end_ms)
