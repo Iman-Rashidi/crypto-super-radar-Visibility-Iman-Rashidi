@@ -23,6 +23,8 @@ on:
       - "tests/test_deribit_leader_basket.py"
       - "scripts/copytop_deribit_testnet_one_shot.py"
       - "scripts/copytop_deribit_testnet_dry_run.py"
+      - "scripts/copytop_deribit_testnet_stage8_audit.py"
+      - ".github/workflows/copytop-deribit-testnet-one-shot.yml"
       - "independent_radar/deribit_journal.py"
       - "tests/test_deribit_journal.py"
       - "scripts/copytop_deribit_testnet_safety_check.py"
@@ -93,6 +95,23 @@ jobs:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           PYTHONPATH: .
         run: python scripts/copytop_deribit_testnet_dry_run.py
+      - name: Independent Stage 8 Turso dry-run journal audit (read-only)
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          PYTHONPATH: .
+        run: python scripts/copytop_deribit_testnet_stage8_audit.py
+      - name: Post dry-run Deribit account and Turso Safety verification (read-only)
+        timeout-minutes: 4
+        env:
+          DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
+          DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
+          DERIBIT_TESTNET_ORDERS_ENABLED: "false"
+          ALLOW_LEGACY_LOCK_RECOVERY: "1"
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          PYTHONPATH: .
+        run: python scripts/copytop_deribit_testnet_safety_check.py
       # Push and pull_request events are never authorized to submit orders.
       # Stage 9 requires an explicit manual dispatch on this exact isolated branch.
       - name: One-off minimum-size Testnet order and immediate close
