@@ -378,10 +378,15 @@ class DeribitLeaderBasket:
                         error_code=?,error_detail=?,updated_at=? WHERE intent_id=?""",
                         (error_code,error_detail,datetime.now(timezone.utc).isoformat(),intent_id))
                 normalized_detail = detail.upper()
-                if "DERIBIT_EFFECTIVE_LEVERAGE_LIMIT_EXCEEDED" in normalized_detail:
+                if ("DERIBIT_EFFECTIVE_LEVERAGE_LIMIT_EXCEEDED" in normalized_detail
+                        or "EFFECTIVE LEVERAGE EXCEEDS" in normalized_detail):
                     reason = "LEVERAGE_LIMIT_EXCEEDED"
-                elif "DERIBIT_AVAILABLE_MARGIN_INSUFFICIENT" in normalized_detail:
+                elif ("DERIBIT_AVAILABLE_MARGIN_INSUFFICIENT" in normalized_detail
+                        or "INSUFFICIENT AVAILABLE MARGIN" in normalized_detail):
                     reason = "INSUFFICIENT_MARGIN"
+                elif ("DERIBIT_ORDER_USD_CAP_EXCEEDED" in normalized_detail
+                        or "USD 50 ORDER CAP" in normalized_detail):
+                    reason = "ORDER_USD_CAP_EXCEEDED"
                 elif "DERIBIT_API_REJECTED_" in normalized_detail:
                     reason = "EXCHANGE_ORDER_REJECTED"
                 else:
