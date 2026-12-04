@@ -190,6 +190,26 @@ class DeribitLeaderBasket:
                 "target_amount":str(abs(amount)),"source_size":str(value.get("source_size","0")),
                 "updated_at":"","signed":amount}
 
+        # Quantize every virtual target using the live contract metadata. This
+        # keeps each leader allocation and the netted basket aligned to exchange
+        # contract increments before any order intent is journaled.
+        normalizer = getattr(self.mirror.executor, "normalize_order_amount", None)
+        if callable(normalizer):
+            try:
+                for row in proposed.values():
+                    raw = abs(dec(row["signed"]))
+                    if raw == ZERO:
+                        continue
+                    rounded = dec(normalizer(row["instrument_name"], raw))
+                    if rounded <= ZERO or rounded > raw:
+                        return self.safe_hold("CONTRACT_AMOUNT_NORMALIZATION_INVALID",
+                                              instrument=row["instrument_name"])
+                    row["signed"] = rounded if dec(row["signed"]) > ZERO else -rounded
+                    row["target_amount"] = str(rounded)
+            except Exception as exc:
+                return self.safe_hold("CONTRACT_AMOUNT_METADATA_OR_MINIMUM_INVALID",
+                                      error_type=type(exc).__name__)
+
         instruments = sorted({r["instrument_name"] for r in list(current.values())+list(proposed.values())})
         old_net, new_net = {}, {}
         for instrument in instruments:
