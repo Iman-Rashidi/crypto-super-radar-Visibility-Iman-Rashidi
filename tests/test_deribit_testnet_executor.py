@@ -167,7 +167,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(e.amount_for_usd("ADA", "50"), Decimal("25.0"))
 
     def test_dynamic_discovery_selects_active_supported_linear_market(self):
-        e = DeribitTestnetExecutor(client_id="id", client_secret="secret")
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret", instrument_map={})
+        e.instrument_map = {}
         def rpc(method, params, authenticated=False):
             if method == "public/get_instruments":
                 if params["currency"] == "USDC":
