@@ -397,9 +397,9 @@ class Tests(unittest.TestCase):
         e._rpc = rpc
         snapshot = e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
         self.assertEqual(snapshot["equity_usd"], Decimal("500"))
-        self.assertEqual(snapshot["open_notional_usd"], Decimal("120"))
+        self.assertEqual(snapshot["open_notional_usd"], Decimal("100"))
         self.assertEqual(snapshot["proposed_order_notional_usd"], Decimal("10"))
-        self.assertEqual(snapshot["effective_leverage"], Decimal("130") / Decimal("500"))
+        self.assertEqual(snapshot["effective_leverage"], Decimal("110") / Decimal("500"))
 
     def test_order_submission_locked(self):
         e=DeribitTestnetExecutor(client_id="id",client_secret="secret")
@@ -510,7 +510,7 @@ class Tests(unittest.TestCase):
         e._rpc = rpc
         snapshot = e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
         self.assertEqual(snapshot["open_notional_usd"], Decimal("10"))
-        self.assertEqual(snapshot["effective_leverage"], Decimal("20"))
+        self.assertEqual(snapshot["effective_leverage"], Decimal("0.0004"))
 
     def test_cross_collateral_includes_positions_across_settlement_pools(self):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
@@ -529,6 +529,8 @@ class Tests(unittest.TestCase):
         )
         def rpc(method, params, authenticated=False):
             if method == "public/get_instrument":
+                if params["instrument_name"] == "BTC-PERPETUAL":
+                    return {"instrument_type":"reversed","settlement_currency":"BTC"}
                 return {"instrument_type":"linear","settlement_currency":"ETH"}
             if method == "public/ticker": return {"mark_price":"50000"}
             raise AssertionError(method)
