@@ -1,0 +1,58 @@
+name: Independent Radar Deribit Copy-Trader CI
+
+on:
+  pull_request:
+    branches:
+      - independent-radar/telegram-digest-2026-12-01
+      - independent-radar/deribit-copytrader-clean-2026-12-04
+    paths:
+      - copytop_hyperliquid_mirror.py
+      - deribit_testnet_executor.py
+      - independent_radar/deribit_journal.py
+      - independent_radar/deribit_leader_basket.py
+      - tests/test_copytop_hyperliquid_mirror.py
+      - tests/test_deribit_testnet_executor.py
+      - tests/test_deribit_journal.py
+      - tests/test_deribit_leader_basket.py
+      - scripts/deribit_testnet_roundtrip.py
+      - tests/test_deribit_testnet_roundtrip_journal.py
+      - .github/workflows/deribit-copytrader-ci.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install --disable-pip-version-check "websockets>=12.0" "requests>=2.31" turso_serverless
+      - name: Compile isolated Deribit modules
+        run: python -m py_compile copytop_hyperliquid_mirror.py deribit_testnet_executor.py independent_radar/deribit_journal.py independent_radar/deribit_leader_basket.py
+      - name: Test Deribit Testnet executor
+        run: python -m unittest discover -s tests -p "test_deribit_testnet_executor.py" -v
+      - name: Test Hyperliquid copy mirror
+        run: python -m unittest discover -s tests -p "test_copytop_hyperliquid_mirror.py" -v
+      - name: Test Deribit leader basket
+        run: python -m unittest discover -s tests -p "test_deribit_leader_basket.py" -v
+      - name: Test durable journal
+        run: python -m unittest discover -s tests -p "test_deribit_journal.py" -v
+      - name: Compile Stage 9 Testnet round-trip
+        run: |
+          if [ -f scripts/deribit_testnet_roundtrip.py ]; then
+            python -m py_compile scripts/deribit_testnet_roundtrip.py
+          else
+            echo "Stage 9 script is introduced by the stacked PR; compile deferred to that PR."
+          fi
+      - name: Test Stage 9 Turso evidence journal
+        run: |
+          if [ -f scripts/deribit_testnet_roundtrip.py ]; then
+            python -m unittest discover -s tests -p "test_deribit_testnet_roundtrip_journal.py" -v
+          else
+            echo "Stage 9 journal tests are introduced by the stacked PR; test deferred to that PR."
+          fi
