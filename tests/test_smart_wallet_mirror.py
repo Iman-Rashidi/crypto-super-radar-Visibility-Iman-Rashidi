@@ -1,4 +1,5 @@
 import os,tempfile,unittest
+from unittest.mock import patch
 from datetime import datetime,timezone
 from independent_radar.smart_wallet_mirror import SmartWalletMirror,copy_size
 class MirrorTests(unittest.TestCase):
@@ -6,6 +7,10 @@ class MirrorTests(unittest.TestCase):
   self.tmp=tempfile.TemporaryDirectory(); self.m=SmartWalletMirror(os.path.join(self.tmp.name,"mirror.sqlite3")); self.m.register("wallet-A","Trader A",10000)
  def tearDown(self): self.tmp.cleanup()
  def close(self,tid,outcome,ret): return self.m.record_close("wallet-A",tid,outcome,ret,1000,100,95,2000,1,1)
+ def test_hosted_mirror_can_require_turso_storage(self):
+  with patch("independent_radar.smart_wallet_mirror.storage_backend",return_value="LOCAL_SQLITE"):
+   with self.assertRaisesRegex(RuntimeError,"DURABLE_TURSO_STORAGE_REQUIRED"):
+    SmartWalletMirror(os.path.join(self.tmp.name,"mirror.sqlite3"),require_turso=True)
  def test_fire_at_two_losses_and_block_next_copy(self):
   self.assertEqual(self.close("1","LOSS",-1)["wallet_status"],"ACTIVE")
   second=self.close("2","LOSS",-1); self.assertEqual(second["wallet_status"],"FIRED"); self.assertTrue(second["copied"])
