@@ -22,21 +22,31 @@ def hf_worker_inactive():
     except Exception:
         return False
 
+def progress(stage, **details):
+    print(json.dumps({"stage": stage, **details}, ensure_ascii=False, sort_keys=True), flush=True)
+
 def main():
+    progress("SAFETY_START")
     if storage_backend() != "TURSO_CLOUD_SQLITE":
         raise RuntimeError("DURABLE_TURSO_STORAGE_REQUIRED")
+    progress("TURSO_CONNECT_INITIAL_START")
     conn = connect_database()
+    progress("TURSO_CONNECT_INITIAL_OK")
     try:
         ensure_journal_tables(conn)
+        progress("JOURNAL_SCHEMA_READY")
     finally:
         conn.close()
 
     ex = DeribitTestnetExecutor(orders_enabled=False)
     try:
+        progress("DERIBIT_AUTH_START")
         ex.authenticate()
+        progress("DERIBIT_AUTH_OK")
         currencies = ("BTC", "ETH", "USDC", "USDT")
         positions, open_orders = [], []
         for currency in currencies:
+            progress("DERIBIT_CURRENCY_START", currency=currency)
             for kind in ("future", "option"):
                 for p in ex.get_positions(currency, kind):
                     size = Decimal(str(p.get("size") or "0"))
@@ -50,12 +60,19 @@ def main():
                     "order_state":r.get("order_state"),"amount":r.get("amount"),
                     "direction":r.get("direction")} for r in rows)
 
+        progress("DERIBIT_READONLY_SNAPSHOT_OK", positions=len(positions), open_orders=len(open_orders))
+        progress("HF_RUNTIME_CHECK_START")
         inactive = hf_worker_inactive()
+        progress("HF_RUNTIME_CHECK_DONE", worker_inactive=inactive)
+        progress("TURSO_RECONNECT_START")
         conn = connect_database()
+        progress("TURSO_RECONNECT_OK")
         try:
+            progress("TURSO_LOCK_RECOVERY_START")
             recovery = recover_stale_locks(conn, account_flat=not positions and not open_orders,
                                            worker_inactive=inactive,
                                            allow_legacy=os.getenv("ALLOW_LEGACY_LOCK_RECOVERY") == "1")
+            progress("TURSO_LOCK_RECOVERY_DONE", recovery=recovery)
             tables = {r["name"] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             meta = {r["key"]:r["value"] for r in conn.execute(
@@ -74,6 +91,7 @@ def main():
                 recent_runs = [dict(r) for r in conn.execute(
                     "SELECT run_key,status,updated_at FROM hl_copy_test_runs "
                     "ORDER BY created_at DESC LIMIT 10").fetchall()]
+            progress("TURSO_READBACK_DONE", table_count=len(tables), unresolved_intents=len(unresolved), recent_runs=len(recent_runs))
             safe = (not positions and not open_orders and not any(meta.values()) and not unresolved
                     and not any(r.get("status")=="RUNNING" for r in recent_runs))
             result = {"status":"SAFE" if safe else "SAFE_HOLD",
@@ -84,7 +102,7 @@ def main():
                 "turso_locks":meta,"lock_recovery":recovery,"hf_worker_inactive":inactive,"legacy_lock_recovery_enabled":os.getenv("ALLOW_LEGACY_LOCK_RECOVERY") == "1",
                 "unresolved_execution_intents":unresolved,"unresolved_order_rows":order_rows,
                 "recent_copy_test_runs":recent_runs,"order_submission_enabled":False}
-            print(json.dumps(result,ensure_ascii=False,sort_keys=True),flush=True)
+            progress("SAFETY_RESULT", status=result["status"], hf_worker_inactive=inactive, locks=meta)
             if result["status"]!="SAFE":
                 raise RuntimeError("POST_CANCELLATION_STATE_REQUIRES_MANUAL_RECONCILIATION")
         finally:
