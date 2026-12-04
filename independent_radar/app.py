@@ -292,6 +292,17 @@ def render_viral_section():
 def dashboard_html(engine=ENGINE):
     discoveries=engine.get_discoveries()
     watchlist=engine.get_watchlist()
+    copy_execution_armed = bool(HYPERLIQUID_DERIBIT_MIRROR.execute_enabled)
+    copy_execution_label = (
+        "قفل‌های اجرای سفارش باز هستند · فقط Deribit Testnet"
+        if copy_execution_armed else
+        "قفل اجرای سفارش بسته است · حالت فقط خواندنی"
+    )
+    copy_execution_badge = (
+        "● TESTNET COPY EXECUTION ARMED"
+        if copy_execution_armed else
+        "● COPY MIRROR READ-ONLY · ORDERS LOCKED"
+    )
     try:
         markets=engine.market_snapshot()
         market_error=""
@@ -369,8 +380,9 @@ def dashboard_html(engine=ENGINE):
    <path d="M28 34L31 28L34 34L43 39L43 42L34 40L33 48L30 48L30 40L21 42L21 39Z" fill="#f8fafc" transform="rotate(-35 32 38)"/>
    <circle cx="32" cy="32" r="2.5" fill="#34d399"/>
   </svg></div>
-  <div><h1>INDEPENDENT RADAR</h1><div class="subtitle">موتور مستقل کشف رمزارز · جست‌وجوی دستی و خودکار · هشدار تلگرام · بدون سفارش‌گذاری</div>
-  <div style="margin-top:10px"><span class="pill">● موتور پژوهشی مستقل · NO_TRADE</span></div></div>
+  <div><h1>INDEPENDENT RADAR</h1><div class="subtitle">موتور پژوهشی کشف رمزارز · هشدار تلگرام · کپی‌ترید Hyperliquid → Deribit Testnet</div>
+  <div style="margin-top:10px"><span class="pill">{esc(copy_execution_badge)}</span></div>
+  <div class="muted" style="margin-top:6px">{esc(copy_execution_label)}</div></div>
  </div>
  <div class="section-title">نمای کلی رادار</div><div class="cards">
   <div class="card"><div class="metric-label">دارایی‌های کشف‌شده</div><div class="metric-value">{len(discoveries)}</div></div>
