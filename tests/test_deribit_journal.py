@@ -68,7 +68,7 @@ class JournalLeaseTests(unittest.TestCase):
 
     def test_legacy_lock_without_timestamp_is_recovered_only_when_safe(self):
         self.db.execute("INSERT INTO hl_mirror_meta VALUES('stage2_copy_cycle_lock','old-token')")
-        old=(self.now-timedelta(minutes=11)).isoformat()
+        old=(self.now-timedelta(minutes=16)).isoformat()
         self.db.execute("INSERT INTO hl_copy_test_runs VALUES(?,?,?,?,?)",
                         ("old-run","RUNNING",old,old,"{}"))
         blocked=recover_stale_locks(self.db,account_flat=False,worker_inactive=True,now=self.now)
