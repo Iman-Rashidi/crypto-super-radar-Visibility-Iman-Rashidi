@@ -182,6 +182,93 @@ def recover_stale_locks(conn, *, account_flat, worker_inactive, allow_legacy=Fal
     return {"status":"SAFE_HOLD" if held else "SAFE","cleared":cleared,"held":held}
 
 
+def reconcile_known_pre_submit_intent_and_release_test_lock(
+    conn, *, intent_id, expected_error_code, expected_owner_id,
+    account_flat, history_complete, history_empty, now=None
+):
+    """Terminalize one known pre-RPC failure and release only its expired one-shot lock.
+
+    This narrow recovery does not require the whole HF worker to be paused: it
+    requires complete empty exchange history, a flat account, the exact intent
+    and lock owner, an expired lease, and no active cycle lease.
+    """
+    now = now or datetime.now(timezone.utc)
+    if not account_flat or not history_complete or not history_empty:
+        return {"status": "SAFE_HOLD", "reason": "EXCHANGE_STATE_NOT_PROVEN_EMPTY"}
+    cycle = conn.execute(
+        "SELECT value FROM hl_mirror_meta WHERE key='stage2_copy_cycle_lock'"
+    ).fetchone()
+    if cycle and cycle["value"]:
+        return {"status": "SAFE_HOLD", "reason": "ACTIVE_COPY_CYCLE_LOCK"}
+
+    intent = conn.execute(
+        "SELECT status,error_code FROM hl_deribit_execution_intents WHERE intent_id=?",
+        (intent_id,),
+    ).fetchone()
+    if not intent or intent["status"] != "SAFE_HOLD" or intent["error_code"] != expected_error_code:
+        return {"status": "SAFE_HOLD", "reason": "TARGET_INTENT_NOT_IN_EXPECTED_STATE"}
+
+    rows = conn.execute(
+        "SELECT order_id,status,filled_amount FROM hl_deribit_execution_orders WHERE intent_id=?",
+        (intent_id,),
+    ).fetchall()
+    if len(rows) != 1:
+        return {"status": "SAFE_HOLD", "reason": "TARGET_ORDER_ROW_COUNT_UNEXPECTED"}
+    order = rows[0]
+    if order["order_id"] or order["status"] != "SUBMITTING" or Decimal(str(order["filled_amount"] or "0")) != 0:
+        return {"status": "SAFE_HOLD", "reason": "TARGET_ORDER_ROW_NOT_PROVABLY_UNSUBMITTED"}
+
+    meta = conn.execute(
+        "SELECT value FROM hl_mirror_meta WHERE key='stage2_copy_test_lock'"
+    ).fetchone()
+    lease = conn.execute(
+        "SELECT owner_id,expires_at_utc FROM hl_deribit_lock_leases WHERE lock_key='stage2_copy_test_lock'"
+    ).fetchone()
+    if not meta or meta["value"] != expected_owner_id or not lease or lease["owner_id"] != expected_owner_id:
+        return {"status": "SAFE_HOLD", "reason": "EXPECTED_TEST_LOCK_NOT_FOUND"}
+    try:
+        expiry = datetime.fromisoformat(lease["expires_at_utc"].replace("Z", "+00:00"))
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return {"status": "SAFE_HOLD", "reason": "TEST_LOCK_EXPIRY_INVALID"}
+    if expiry > now:
+        return {"status": "SAFE_HOLD", "reason": "TEST_LOCK_NOT_EXPIRED"}
+
+    stamp = now.isoformat()
+    conn.execute(
+        "UPDATE hl_deribit_execution_orders SET status='FAILED_NO_EXCHANGE_ORDER',updated_at=? "
+        "WHERE intent_id=? AND order_id='' AND status='SUBMITTING' AND CAST(filled_amount AS REAL)=0",
+        (stamp, intent_id),
+    )
+    conn.execute(
+        "UPDATE hl_deribit_execution_intents SET status='FAILED_NO_EXCHANGE_ORDER',"
+        "error_code='DERIBIT_HISTORY_CONFIRMED_NO_ORDER',"
+        "error_detail='Complete Deribit Testnet history confirmed no exchange order',updated_at=? "
+        "WHERE intent_id=? AND status='SAFE_HOLD' AND error_code=?",
+        (stamp, intent_id, expected_error_code),
+    )
+    conn.execute(
+        "DELETE FROM hl_mirror_meta WHERE key='stage2_copy_test_lock' AND value=?",
+        (expected_owner_id,),
+    )
+    conn.execute(
+        "DELETE FROM hl_deribit_lock_leases WHERE lock_key='stage2_copy_test_lock' AND owner_id=?",
+        (expected_owner_id,),
+    )
+    conn.execute(
+        """INSERT INTO hl_deribit_lock_events(lock_key,owner_id,event,details_json,created_at_utc)
+           VALUES(?,?,?,?,?)""",
+        ("stage2_copy_test_lock", expected_owner_id, "EXPIRED_PRE_SUBMIT_LOCK_RECONCILED",
+         json.dumps({"intent_id": intent_id, "account_flat": True,
+                     "history_complete": True, "history_empty": True,
+                     "lease_expired": True, "cycle_lock_absent": True}),
+         stamp),
+    )
+    return {"status": "SAFE", "reason": "EXPIRED_PRE_SUBMIT_INTENT_RECONCILED",
+            "intent_id": intent_id, "cleared": ["stage2_copy_test_lock"]}
+
+
 TERMINAL_EXECUTION_INTENT_STATUSES = (
     "COMPLETE",
     "COMPLETE_RECOVERED",
