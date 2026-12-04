@@ -155,7 +155,8 @@ def start_background_scanner():
     if not _SCANNER_STARTED:
         _SCANNER_STARTED=True
         threading.Thread(target=_background_scan_loop,name="independent-radar-scan",daemon=True).start()
-    start_background_copy_mirror()
+    # CopyTop execution is intentionally not started as an always-on worker.
+    # Stage 7 uses a separate explicit dry-run; Stage 9 uses its gated workflow.
 
 def _background_copy_mirror_loop():
     global _LAST_COPY_MIRROR_STATUS
