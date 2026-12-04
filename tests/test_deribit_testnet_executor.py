@@ -18,6 +18,19 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "ORDER_SUBMISSION_LOCKED"):
             executor.submit_order({"instrument_name": "BTC-PERPETUAL"})
 
+    def test_rpc_preserves_deribit_error_code_and_bounded_message(self):
+        class ErrorWS:
+            def send(self, value): self.sent = json.loads(value)
+            def recv(self, timeout=None):
+                return json.dumps({"jsonrpc":"2.0","id":1,
+                    "error":{"code":-32602,"message":"invalid amount: contract size mismatch"}})
+            def close(self): pass
+        e=DeribitTestnetExecutor(ws_connect=lambda url, **kwargs: ErrorWS(),
+            client_id="id",client_secret="secret")
+        with self.assertRaisesRegex(RuntimeError,
+                r"DERIBIT_API_REJECTED_-32602:invalid amount: contract size mismatch"):
+            e._rpc("public/test", {})
+
     def test_auth_uses_testnet_and_never_logs_secret(self):
         captured={}
         def connect(url, **kwargs):
