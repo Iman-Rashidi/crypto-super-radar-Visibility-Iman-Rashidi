@@ -50,6 +50,8 @@ jobs:
               exit 1
             fi
           done
+      - name: Test permanent one-shot idempotency guard offline
+        run: python -m unittest discover -s tests -p 'test_v2_e2e_acceptance.py' -v
       - name: Execute one-shot live component acceptance
         run: python -m scripts.v2_e2e_acceptance
       - name: Upload non-secret acceptance evidence
