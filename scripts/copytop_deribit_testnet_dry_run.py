@@ -291,7 +291,7 @@ def main():
 
         print("COPYTOP_DERIBIT_DRY_RUN=" + json.dumps({
             "run_id": run_id, **summary,
-            "journal_rows": len(readback),
+            "journal_rows": readback,
             "turso_readback": "VERIFIED",
             "orders_submitted": 0,
         }, ensure_ascii=False, sort_keys=True), flush=True)
