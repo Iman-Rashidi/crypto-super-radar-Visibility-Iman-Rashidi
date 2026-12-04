@@ -82,8 +82,10 @@ jobs:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           PYTHONPATH: .
         run: python scripts/copytop_deribit_testnet_safety_check.py
+      # Push and pull_request events are never authorized to submit orders.
+      # Stage 9 requires an explicit manual dispatch on this exact isolated branch.
       - name: One-off minimum-size Testnet order and immediate close
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm_testnet_order == true }}
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/independent-radar/stage2-evidence-journal-2026-12-01' && inputs.confirm_testnet_order == true }}
         env:
           DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
           DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
