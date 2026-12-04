@@ -130,6 +130,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ ! -s "${{ runner.temp }}/challenge1-v2-cycle.json" ]]; then
+            echo "::notice::Skipping Turso read-back because the V2 cycle report was not produced by an earlier successful worker step."
+            exit 0
+          fi
           python - <<'PY'
           import json
           from crypto_super_radar.database import connect_database, storage_backend
