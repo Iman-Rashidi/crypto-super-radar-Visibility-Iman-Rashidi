@@ -217,7 +217,7 @@ class DeribitTestnetExecutor:
                     }
                     if all(value == 0 for value in values.values()):
                         continue
-                    raise RuntimeError("DERIBIT_MARGIN_CURRENCY_UNSUPPORTED")
+                    raise RuntimeError(f"DERIBIT_MARGIN_CURRENCY_UNSUPPORTED:{currency or 'UNKNOWN'}")
                 rate = self._currency_usd_rate(currency)
                 equity_usd += self._decimal(summary["equity"], "account_equity") * rate
                 margin_balance_usd += self._decimal(summary["margin_balance"], "margin_balance") * rate
