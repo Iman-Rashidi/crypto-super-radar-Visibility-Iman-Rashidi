@@ -116,7 +116,7 @@ def main():
     lock_token = "one-shot-" + run_key
     started_at = datetime.now(timezone.utc).isoformat()
     lock_acquired = False
-    completed = False
+    orders_started = False
 
     def save_run(status, payload):
         with mirror.db() as conn:
@@ -207,6 +207,7 @@ def main():
             raise RuntimeError("SYNTHETIC_LEADER_BASELINE_FAILED:" + str(baseline.get("status")))
 
         mirror.session.position_value_usd = source_value
+        orders_started = True
         opened = mirror.cycle()
         if opened.get("status") != "MIRROR_CYCLE_COMPLETE" or opened.get("orders_submitted") != 1:
             raise RuntimeError("SYNTHETIC_COPY_ENTRY_FAILED:" + str(opened.get("reason") or opened.get("status")))
@@ -289,9 +290,29 @@ def main():
         emit(result)
         return 0
     except Exception as exc:
+        lock_retained = bool(lock_acquired)
+        if lock_acquired and not orders_started:
+            # No exchange submission was attempted: restore normal mirror service after preflight failure.
+            try:
+                with mirror.db() as conn:
+                    conn.execute("DELETE FROM hl_source_positions WHERE wallet=?", (wallet,))
+                    conn.execute("DELETE FROM hl_mirror_leaders WHERE wallet=?", (wallet,))
+                    conn.execute("DELETE FROM hl_mirror_fills WHERE wallet=?", (wallet,))
+                    conn.execute("DELETE FROM hl_mirror_meta WHERE key=?", ("baseline:" + wallet,))
+                    for meta_key, meta_value in previous_meta.items():
+                        if meta_value is None:
+                            conn.execute("DELETE FROM hl_mirror_meta WHERE key=?", (meta_key,))
+                        else:
+                            conn.execute("""INSERT INTO hl_mirror_meta(key,value) VALUES(?,?)
+                                ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (meta_key,meta_value))
+                    conn.execute("DELETE FROM hl_mirror_meta WHERE key='stage2_copy_test_lock' AND value=?",
+                                 (lock_token,))
+                lock_retained = False
+            except Exception:
+                lock_retained = True
         payload = {"status": "SAFE_HOLD", "run_key": run_key,
                    "error_code": str(exc).split(":")[0][:100],
-                   "lock_retained": bool(lock_acquired)}
+                   "lock_retained": lock_retained}
         try:
             save_run("SAFE_HOLD", payload)
         except Exception:
