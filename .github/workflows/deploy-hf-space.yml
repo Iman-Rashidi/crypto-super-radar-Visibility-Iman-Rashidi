@@ -151,6 +151,11 @@ jobs:
               api.add_space_variable(repo_id=repo_id, key=key, value="false")
           api.add_space_variable(repo_id=repo_id, key="BLOFIN_DEMO_AUTOPILOT_ROLE", value="READ_ONLY")
 
+          # Motor 2 is explicitly authorized for Deribit Testnet copy execution.
+          # Keep these two flags enabled across every dashboard deployment.
+          api.add_space_variable(repo_id=repo_id, key="DERIBIT_TESTNET_COPY_ENABLED", value="true")
+          api.add_space_variable(repo_id=repo_id, key="DERIBIT_TESTNET_ORDERS_ENABLED", value="true")
+
           synced = []
           for key in ("TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN"):
               value = os.environ.get(key, "")
@@ -164,7 +169,7 @@ jobs:
               print("Optional Notion reporting credential configured in Space (value redacted).")
           else:
               print("No GitHub Notion token supplied; any existing Space NOTION_TOKEN is preserved.")
-          print("Safety variables enforced; synchronized secret names: " + ", ".join(synced))
+          print("Safety variables enforced; Deribit Testnet copy/order flags enabled; synchronized secret names: " + ", ".join(synced))
 
           # Remove the obsolete Docker entrypoint from the Space repository.
           try:
