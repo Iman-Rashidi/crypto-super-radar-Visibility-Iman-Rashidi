@@ -8,6 +8,7 @@ import sqlite3
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 from contextlib import contextmanager
+from crypto_super_radar.database import connect_database
 from pathlib import Path
 import requests
 
@@ -25,15 +26,15 @@ def _d(value, field, allow_zero=False):
 class CopyTopFIFO:
     def __init__(self, db_path, session=None, base_url="https://copy.top/v1"):
         self.path = str(db_path)
-        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        if not (os.getenv("TURSO_DATABASE_URL") and os.getenv("TURSO_AUTH_TOKEN")): Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.session = session or requests.Session()
         self.base_url = base_url.rstrip("/")
         self.init_db()
 
     @contextmanager
     def db(self):
-        c = sqlite3.connect(self.path, timeout=20)
-        c.row_factory = sqlite3.Row
+        c = connect_database(self.path)
+        if hasattr(c, "row_factory"): c.row_factory = sqlite3.Row
         try:
             yield c
             c.commit()
@@ -45,7 +46,6 @@ class CopyTopFIFO:
 
     def init_db(self):
         with self.db() as c:
-            c.execute("PRAGMA journal_mode=WAL")
             c.execute("""CREATE TABLE IF NOT EXISTS copytop_events(
                 event_key TEXT PRIMARY KEY, handle TEXT NOT NULL, name TEXT,
                 event_at TEXT NOT NULL, side TEXT NOT NULL, chain TEXT NOT NULL,
