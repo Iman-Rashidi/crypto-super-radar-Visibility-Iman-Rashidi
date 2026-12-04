@@ -31,6 +31,13 @@ else:
 
 SYMBOLS = ("BTC", "ETH", "SOL", "XRP", "LINK")
 MAX_ROWS_PER_TABLE = 500
+# The dashboard renderers consume only these table families. Avoid scanning
+# unrelated strategy, execution, and telemetry tables on every page refresh.
+SNAPSHOT_TABLE_KEYWORDS = (
+    "cycle", "run", "autopilot", "heartbeat", "worker", "audit", "outbox",
+    "signal", "analysis", "market", "decision", "scan",
+    "gem", "hunter", "watchlist", "airdrop", "discovery",
+)
 
 
 def _safe_name(value: str) -> str:
@@ -65,7 +72,7 @@ def _load_database_snapshot(connection) -> dict[str, list[dict[str, Any]]]:
     snapshot = {}
     for item in tables:
         name = str(item.get("name", ""))
-        if not name:
+        if not name or not any(keyword in name.lower() for keyword in SNAPSHOT_TABLE_KEYWORDS):
             continue
         rows = _rows(connection, f"SELECT * FROM {_safe_name(name)} LIMIT ?", (MAX_ROWS_PER_TABLE,))
         if rows:
