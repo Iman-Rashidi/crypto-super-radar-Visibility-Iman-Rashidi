@@ -21,13 +21,9 @@ MIRROR=SmartWalletMirror(require_turso=True)
 COPYTOP_FIFO=CopyTopFIFO(MIRROR.path)
 PAPER_MIRROR=PaperMirrorEngine(MIRROR.path,copytop=COPYTOP_FIFO)
 HYPERLIQUID_DERIBIT_MIRROR=CopyTopHyperliquidMirror(MIRROR.path,require_durable_storage=True)
-# Audit hard lock: the always-on HF worker and its UI button stay read-only
-# until the separately approved Stage 9 Testnet roundtrip.
-HYPERLIQUID_DERIBIT_MIRROR.execute_enabled=False
-HYPERLIQUID_DERIBIT_MIRROR.executor.orders_enabled=False
-HYPERLIQUID_DERIBIT_MIRROR.execution_gate_error="AUDIT_READ_ONLY_UNTIL_STAGE_9"
-if HYPERLIQUID_DERIBIT_MIRROR.execute_enabled or HYPERLIQUID_DERIBIT_MIRROR.executor.orders_enabled:
-    raise RuntimeError("COPYTOP_AUDIT_ORDER_LOCK_FAILED")
+# Execution is armed only by both explicit Deribit Testnet environment gates.
+# CopyTopHyperliquidMirror and DeribitTestnetExecutor read these flags at init;
+# durable Turso storage and the executor's Testnet-only endpoint remain mandatory.
 X_VIRAL_RADAR=XViralRadar()
 _SCANNER_STARTED=False
 _SCANNER_LOCK=threading.Lock()
