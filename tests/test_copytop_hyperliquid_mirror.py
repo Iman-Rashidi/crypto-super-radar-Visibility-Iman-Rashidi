@@ -234,6 +234,7 @@ class HyperliquidMirrorTests(unittest.TestCase):
         mirror = CopyTopHyperliquidMirror(
             self.db_path, session=session, executor=self.executor,
             execute_enabled=True,
+            require_durable_storage=False,
             require_durable_storage=False, now_fn=lambda: self.now, sleeper=lambda _: None,
         )
         mirror.cycle()  # empty baseline
@@ -266,7 +267,8 @@ class HyperliquidMirrorTests(unittest.TestCase):
 
         armed = CopyTopHyperliquidMirror(
             self.db_path, session=session, executor=self.executor,
-            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None,
+            execute_enabled=True,
+            require_durable_storage=False, now_fn=lambda: self.now, sleeper=lambda _: None,
         )
         rearm = armed.cycle()
         self.assertEqual(rearm["status"], "MIRROR_ARMED_BASELINE_RECORDED_NO_CHASE")
@@ -297,7 +299,8 @@ class HyperliquidMirrorTests(unittest.TestCase):
         session = FakeSession({WALLET_A: p})
         mirror = CopyTopHyperliquidMirror(
             self.db_path, session=session, executor=self.executor,
-            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None,
+            execute_enabled=True,
+            require_durable_storage=False, now_fn=lambda: self.now, sleeper=lambda _: None,
         )
         mirror.cycle()
         p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
@@ -314,7 +317,8 @@ class HyperliquidMirrorTests(unittest.TestCase):
         session = FakeSession({WALLET_A: p})
         mirror = CopyTopHyperliquidMirror(
             self.db_path, session=session, executor=self.executor,
-            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None,
+            execute_enabled=True,
+            require_durable_storage=False, now_fn=lambda: self.now, sleeper=lambda _: None,
         )
         mirror.cycle()
         p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
@@ -370,8 +374,8 @@ class HyperliquidMirrorTests(unittest.TestCase):
             mirror = CopyTopHyperliquidMirror(
                 self.db_path, session=FakeSession({WALLET_A: profile(WALLET_A)}),
                 executor=self.executor, execute_enabled=True,
+            require_durable_storage=False,
                 now_fn=lambda: self.now, sleeper=lambda _: None,
-                require_durable_storage=True,
             )
         self.assertFalse(mirror.execute_enabled)
         self.assertEqual(mirror.execution_gate_error, "DURABLE_TURSO_STORAGE_REQUIRED")
@@ -382,6 +386,7 @@ class HyperliquidMirrorTests(unittest.TestCase):
             self.db_path, session=FakeSession({WALLET_A: profile(WALLET_A)}),
             executor=type("LockedExecutor", (), {"orders_enabled": False})(),
             execute_enabled=True,
+            require_durable_storage=False,
         )
         self.assertFalse(mirror.execute_enabled)
         self.assertEqual(mirror.execution_gate_error, "DERIBIT_TESTNET_ORDER_GATE_CLOSED")
@@ -420,7 +425,8 @@ class HyperliquidMirrorTests(unittest.TestCase):
         p = profile(WALLET_A)
         session = FakeSession({WALLET_A: p})
         mirror = CopyTopHyperliquidMirror(self.db_path, session=session, executor=self.executor,
-            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None)
+            execute_enabled=True,
+            require_durable_storage=False, now_fn=lambda: self.now, sleeper=lambda _: None)
         mirror.cycle()
         p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
         mirror.cycle()
@@ -435,7 +441,8 @@ class HyperliquidMirrorTests(unittest.TestCase):
         session = FakeSession({WALLET_A: p})
         mirror = CopyTopHyperliquidMirror(
             self.db_path, session=session, executor=self.executor,
-            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None,
+            execute_enabled=True,
+            require_durable_storage=False, now_fn=lambda: self.now, sleeper=lambda _: None,
             api_request_interval=0,
         )
         mirror.cycle()  # initial baseline
