@@ -24,6 +24,7 @@ HYPERLIQUID_DERIBIT_MIRROR=CopyTopHyperliquidMirror(MIRROR.path,require_durable_
 # Execution is armed only by both explicit Deribit Testnet environment gates.
 # CopyTopHyperliquidMirror and DeribitTestnetExecutor read these flags at init;
 # durable Turso storage and the executor's Testnet-only endpoint remain mandatory.
+# If either environment gate is absent, constructor-level fail-closed behavior applies.
 X_VIRAL_RADAR=XViralRadar()
 _SCANNER_STARTED=False
 _SCANNER_LOCK=threading.Lock()
