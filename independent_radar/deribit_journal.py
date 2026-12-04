@@ -108,8 +108,9 @@ def recover_stale_locks(conn, *, account_flat, worker_inactive, allow_legacy=Fal
         "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
     legacy_witness_expired = False
     if allow_legacy and "hl_copy_test_runs" in tables:
-        witness = conn.execute("SELECT MIN(updated_at) AS stamp FROM hl_copy_test_runs "
-                               "WHERE status='RUNNING'").fetchone()
+        # created_at is immutable; updated_at may be rewritten when another
+        # stale lock is recovered earlier in this same or a prior pass.
+        witness = conn.execute("SELECT MAX(created_at) AS stamp FROM hl_copy_test_runs").fetchone()
         try:
             legacy_witness_expired = bool(witness and witness["stamp"] and
                 datetime.fromisoformat(witness["stamp"]) <= now - timedelta(minutes=15))
