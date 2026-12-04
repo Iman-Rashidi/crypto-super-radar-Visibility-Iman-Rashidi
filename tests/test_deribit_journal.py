@@ -10,6 +10,8 @@ class JournalLeaseTests(unittest.TestCase):
         self.db.row_factory=sqlite3.Row
         self.db.execute("CREATE TABLE hl_mirror_meta(key TEXT PRIMARY KEY,value TEXT)")
         ensure_journal_tables(self.db)
+        self.db.execute("""CREATE TABLE hl_copy_test_runs(
+            run_key TEXT PRIMARY KEY,status TEXT,updated_at TEXT,created_at TEXT,result_json TEXT)""")
         self.now=datetime(2026,12,4,16,0,tzinfo=timezone.utc)
     def tearDown(self):
         self.db.close()
@@ -41,6 +43,9 @@ class JournalLeaseTests(unittest.TestCase):
         self.assertEqual(event["event"],"STALE_LOCK_CLEARED")
     def test_legacy_lock_without_timestamp_is_recovered_only_when_safe(self):
         self.db.execute("INSERT INTO hl_mirror_meta VALUES('stage2_copy_cycle_lock','old-token')")
+        old=(self.now-timedelta(minutes=11)).isoformat()
+        self.db.execute("INSERT INTO hl_copy_test_runs VALUES(?,?,?,?,?)",
+                        ("old-run","RUNNING",old,old,"{}"))
         blocked=recover_stale_locks(self.db,account_flat=False,worker_inactive=True,now=self.now)
         self.assertEqual(blocked["status"],"SAFE_HOLD")
         result=recover_stale_locks(self.db,account_flat=True,worker_inactive=True,now=self.now)
