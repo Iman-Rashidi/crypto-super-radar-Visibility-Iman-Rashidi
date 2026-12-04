@@ -207,6 +207,34 @@ class DeribitLeaderBasket:
                     row["signed"] = rounded if dec(row["signed"]) > ZERO else -rounded
                     row["target_amount"] = str(rounded)
             except Exception as exc:
+                if "BELOW_MIN_TRADE_AMOUNT" in str(exc):
+                    stamp = datetime.now(timezone.utc).isoformat()
+                    detail = str(exc)[:500]
+                    instrument = str(row.get("instrument_name") or "")
+                    requested = str(raw)
+                    intent_id = hashlib.sha256(
+                        (stamp + "|" + instrument + "|" + requested + "|" + detail).encode()
+                    ).hexdigest()
+                    self._init_execution_journal()
+                    with self.mirror.db() as conn:
+                        conn.execute("""INSERT INTO hl_deribit_execution_intents
+                            (intent_id,status,plan_json,proposed_json,created_at,updated_at,
+                             error_code,error_detail)
+                            VALUES(?, 'SKIPPED_BELOW_MIN', '[]', ?, ?, ?,
+                                   'BELOW_MIN_TRADE_AMOUNT', ?)""",
+                            (intent_id, json.dumps([{
+                                "instrument_name": instrument,
+                                "requested_amount": requested,
+                            }], sort_keys=True), stamp, stamp, detail))
+                    return {
+                        "status": "SKIPPED_BELOW_MIN",
+                        "reason": "BELOW_MIN_TRADE_AMOUNT",
+                        "intent_id": intent_id,
+                        "instrument": instrument,
+                        "requested_amount": requested,
+                        "orders_submitted": 0,
+                        "execution_enabled": bool(self.mirror.execute_enabled),
+                    }
                 return self.safe_hold("CONTRACT_AMOUNT_METADATA_OR_MINIMUM_INVALID",
                                       error_type=type(exc).__name__)
 
