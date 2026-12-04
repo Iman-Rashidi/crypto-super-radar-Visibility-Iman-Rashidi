@@ -234,7 +234,6 @@ class HyperliquidMirrorTests(unittest.TestCase):
         mirror = CopyTopHyperliquidMirror(
             self.db_path, session=session, executor=self.executor,
             execute_enabled=True,
-            require_durable_storage=False,
             require_durable_storage=False, now_fn=lambda: self.now, sleeper=lambda _: None,
         )
         mirror.cycle()  # empty baseline
