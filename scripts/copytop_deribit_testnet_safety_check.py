@@ -77,8 +77,16 @@ def main():
         progress("TURSO_RECONNECT_OK")
         try:
             activity = worker_activity_snapshot(conn)
-            inactive = bool(activity["inactive"])
-            progress("WORKER_ACTIVITY_CHECK_DONE", worker_inactive=inactive, last_activity_at=activity.get("last_activity_at"), age_seconds=activity.get("age_seconds"), stale_after_seconds=activity.get("stale_after_seconds"), sources=activity.get("sources"), reason=activity.get("reason"))
+            turso_inactive = bool(activity["inactive"])
+            hf_inactive = bool(hf_state.get("inactive"))
+            # A stale Turso heartbeat alone is insufficient while HF reports RUNNING.
+            inactive = turso_inactive and hf_inactive
+            progress("WORKER_ACTIVITY_CHECK_DONE", worker_inactive=inactive,
+                     turso_worker_inactive=turso_inactive, hf_worker_inactive=hf_inactive,
+                     last_activity_at=activity.get("last_activity_at"),
+                     age_seconds=activity.get("age_seconds"),
+                     stale_after_seconds=activity.get("stale_after_seconds"),
+                     sources=activity.get("sources"), reason=activity.get("reason"))
             progress("TURSO_LOCK_RECOVERY_START")
             recovery = recover_stale_locks(conn, account_flat=not positions and not open_orders,
                                            worker_inactive=inactive,
