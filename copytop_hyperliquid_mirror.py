@@ -1,9 +1,10 @@
 """Copy.top Hyperliquid leader mirror to Deribit Testnet.
 
-Read-only public source feed; order execution is opt-in and hard-pinned to the
-Deribit Testnet adapter. One leader is mirrored at a time because Deribit
-positions are netted per instrument and cannot safely isolate multiple leaders.
-Existing source positions are baselined, not chased on first observation.
+The public source feed is read-only. When both explicit execution gates are
+open, up to five eligible leaders are tracked through virtual allocations and
+reconciled into netted Deribit Testnet positions. Exchange positions are not
+isolated per leader. Existing source positions are baselined, not chased on
+first observation.
 """
 from __future__ import annotations
 
