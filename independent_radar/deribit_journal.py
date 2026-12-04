@@ -56,17 +56,32 @@ def recover_stale_locks(conn, *, account_flat, worker_inactive, now=None):
         lease = conn.execute("SELECT * FROM hl_deribit_lock_leases WHERE lock_key=?", (key,)).fetchone()
         legacy = lease is None
         owner = str(row["value"])
-        expired = legacy
+        expired = False
         if lease:
             owner = lease["owner_id"]
             try:
                 expired = datetime.fromisoformat(lease["expires_at_utc"]) <= now
             except (TypeError, ValueError):
-                expired = True
+                expired = False
+        elif "hl_copy_test_runs" in {r["name"] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}:
+            # Legacy locks have no lease timestamp. Use the oldest RUNNING record
+            # as a conservative age witness; never guess when no witness exists.
+            witness = conn.execute("SELECT MIN(updated_at) AS stamp FROM hl_copy_test_runs "
+                                   "WHERE status='RUNNING'").fetchone()
+            try:
+                expired = bool(witness and witness["stamp"] and
+                    datetime.fromisoformat(witness["stamp"]) <= now - timedelta(minutes=10))
+            except (TypeError, ValueError):
+                expired = False
         if not expired:
             continue
         conn.execute("DELETE FROM hl_mirror_meta WHERE key=? AND value=?", (key, row["value"]))
         conn.execute("DELETE FROM hl_deribit_lock_leases WHERE lock_key=?", (key,))
+        if key == "stage2_copy_test_lock":
+            conn.execute("UPDATE hl_copy_test_runs SET status='EXPIRED_RECOVERED',updated_at=? "
+                         "WHERE status='RUNNING' AND updated_at<=?",
+                         (now.isoformat(), (now - timedelta(minutes=10)).isoformat()))
         conn.execute("""INSERT INTO hl_deribit_lock_events(lock_key,owner_id,event,details_json,created_at_utc)
             VALUES(?,?,?,?,?)""", (key, owner, "STALE_LOCK_CLEARED",
             json.dumps({"legacy_without_timestamp":legacy,"account_flat":True,"worker_inactive":True}),
