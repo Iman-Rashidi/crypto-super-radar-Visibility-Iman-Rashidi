@@ -72,7 +72,7 @@ def main():
         progress("HF_RUNTIME_CHECK_START")
         hf_state = hf_worker_state()
         inactive = hf_state["inactive"]
-        progress("HF_RUNTIME_CHECK_DONE", worker_inactive=inactive, **hf_state)
+        progress("HF_RUNTIME_CHECK_DONE", worker_inactive=inactive, runtime_stage=hf_state.get("stage"), runtime_status=hf_state.get("status"), http_status=hf_state.get("http_status"), error_type=hf_state.get("error_type"), state_keys=hf_state.get("state_keys"))
         progress("TURSO_RECONNECT_START")
         conn = connect_database()
         progress("TURSO_RECONNECT_OK")
