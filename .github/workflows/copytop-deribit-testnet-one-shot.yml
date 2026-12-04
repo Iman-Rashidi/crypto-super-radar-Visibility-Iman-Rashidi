@@ -1,4 +1,5 @@
 name: Independent Radar — CopyTop to Deribit Testnet one-shot
+# Authorized one-off test marker: 2026-12-04; permanent run-key idempotency is enforced in Turso.
 on:
   push:
     branches:
