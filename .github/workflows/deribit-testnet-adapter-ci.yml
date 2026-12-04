@@ -18,6 +18,7 @@ on:
       - "tests/test_copytop_hyperliquid_mirror.py"
       - "independent_radar/deribit_leader_basket.py"
       - "tests/test_deribit_leader_basket.py"
+      - "scripts/copytop_deribit_testnet_one_shot.py"
       - ".github/workflows/deribit-testnet-adapter-ci.yml"
       - "scripts/deribit_testnet_readonly_smoke.py"
       - "scripts/deribit_testnet_roundtrip.py"
@@ -46,7 +47,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install "websockets>=12.0" "requests>=2.31"
-      - run: python -m py_compile deribit_testnet_executor.py copytop_hyperliquid_mirror.py independent_radar/app.py scripts/deribit_testnet_readonly_smoke.py scripts/deribit_testnet_roundtrip.py
+      - run: python -m py_compile deribit_testnet_executor.py copytop_hyperliquid_mirror.py independent_radar/app.py scripts/deribit_testnet_readonly_smoke.py scripts/deribit_testnet_roundtrip.py scripts/copytop_deribit_testnet_one_shot.py
       - run: python -m unittest discover -s tests -p "test_deribit_testnet_executor.py" -v
       - run: python -m unittest discover -s tests -p "test_copytop_hyperliquid_mirror.py" -v
       - run: python -m unittest discover -s tests -p "test_deribit_leader_basket.py" -v
