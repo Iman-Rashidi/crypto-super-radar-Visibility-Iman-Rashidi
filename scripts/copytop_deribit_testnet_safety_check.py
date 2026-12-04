@@ -1,6 +1,7 @@
 """Deribit Testnet and Turso reconciliation; stale locks require verified HF inactivity."""
 from __future__ import annotations
 import json
+import os
 from decimal import Decimal
 import requests
 from crypto_super_radar.database import connect_database, storage_backend
@@ -53,7 +54,8 @@ def main():
         conn = connect_database()
         try:
             recovery = recover_stale_locks(conn, account_flat=not positions and not open_orders,
-                                           worker_inactive=inactive)
+                                           worker_inactive=inactive,
+                                           allow_legacy=os.getenv("ALLOW_LEGACY_LOCK_RECOVERY") == "1")
             tables = {r["name"] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             meta = {r["key"]:r["value"] for r in conn.execute(
@@ -79,7 +81,7 @@ def main():
                 "deribit_open_orders":open_orders,"turso_tables_present":sorted(tables),
                 "execution_journal_table_present":"hl_deribit_execution_intents" in tables,
                 "execution_orders_table_present":"hl_deribit_execution_orders" in tables,
-                "turso_locks":meta,"lock_recovery":recovery,"hf_worker_inactive":inactive,
+                "turso_locks":meta,"lock_recovery":recovery,"hf_worker_inactive":inactive,"legacy_lock_recovery_enabled":os.getenv("ALLOW_LEGACY_LOCK_RECOVERY") == "1",
                 "unresolved_execution_intents":unresolved,"unresolved_order_rows":order_rows,
                 "recent_copy_test_runs":recent_runs,"order_submission_enabled":False}
             print(json.dumps(result,ensure_ascii=False,sort_keys=True),flush=True)
