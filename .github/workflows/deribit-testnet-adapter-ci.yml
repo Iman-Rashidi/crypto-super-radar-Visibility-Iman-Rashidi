@@ -43,6 +43,9 @@ on:
       - "scripts/copytop_deribit_testnet_safety_check.py"
       - ".github/workflows/deribit-testnet-adapter-ci.yml"
       - "scripts/deribit_testnet_roundtrip.py"
+concurrency:
+  group: independent-radar-deribit-testnet-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
