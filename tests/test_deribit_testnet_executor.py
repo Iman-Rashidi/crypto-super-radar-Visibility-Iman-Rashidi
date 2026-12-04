@@ -232,4 +232,51 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"ORDER_SUBMISSION_LOCKED"):
             e.submit_order({})
 
+
+    def test_zero_exposure_unsupported_currency_summary_is_ignored(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"})
+        summaries = [
+            {"currency":"EUR", "equity":"0", "margin_balance":"0",
+             "available_funds":"0", "initial_margin":"0",
+             "cross_collateral_enabled":False},
+            {"currency":"BTC", "equity":"0.01", "margin_balance":"0.01",
+             "available_funds":"0.01", "initial_margin":"0",
+             "cross_collateral_enabled":False},
+        ]
+        e.account_summaries = lambda: summaries
+        e._currency_usd_rate = lambda currency: Decimal("50000")
+        e.get_positions = lambda currency, kind: []
+        def rpc(method, params, authenticated=False):
+            if method == "public/get_instrument":
+                return {"instrument_type":"reversed", "settlement_currency":"BTC"}
+            if method == "public/ticker":
+                return {"mark_price":"50000"}
+            raise AssertionError(method)
+        e._rpc = rpc
+        snapshot = e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
+        self.assertEqual(snapshot["equity_usd"], Decimal("500"))
+        self.assertEqual(snapshot["margin_balance_usd"], Decimal("500"))
+
+    def test_nonzero_unsupported_currency_exposure_blocks_entry(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"})
+        e.account_summaries = lambda: [
+            {"currency":"EUR", "equity":"1", "margin_balance":"1",
+             "available_funds":"1", "initial_margin":"0",
+             "cross_collateral_enabled":False}
+        ]
+        with self.assertRaisesRegex(RuntimeError, "DERIBIT_MARGIN_CURRENCY_UNSUPPORTED"):
+            e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
+
+    def test_unsupported_currency_missing_margin_field_still_blocks(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"})
+        e.account_summaries = lambda: [
+            {"currency":"EUR", "equity":"0", "margin_balance":"0",
+             "available_funds":"0", "cross_collateral_enabled":False}
+        ]
+        with self.assertRaisesRegex(RuntimeError, "DERIBIT_MARGIN_FIELDS_MISSING"):
+            e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
+
 if __name__ == "__main__": unittest.main()

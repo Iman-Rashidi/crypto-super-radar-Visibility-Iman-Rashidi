@@ -174,10 +174,20 @@ class DeribitTestnetExecutor:
                 if not isinstance(summary, dict):
                     raise RuntimeError("DERIBIT_MARGIN_SUMMARY_INVALID")
                 currency = str(summary.get("currency") or "").upper()
-                if currency not in currencies:
-                    raise RuntimeError("DERIBIT_MARGIN_CURRENCY_UNSUPPORTED")
-                if any(summary.get(key) is None for key in ("equity", "margin_balance", "available_funds", "initial_margin")):
+                margin_fields = ("equity", "margin_balance", "available_funds", "initial_margin")
+                if any(summary.get(key) is None for key in margin_fields):
                     raise RuntimeError("DERIBIT_MARGIN_FIELDS_MISSING")
+                if currency not in currencies:
+                    # Deribit may return extra currency rows. Ignore only rows whose
+                    # complete margin/equity fields are all exactly zero; any exposure
+                    # in an unsupported currency remains a hard entry block.
+                    values = {
+                        key: self._decimal(summary[key], key)
+                        for key in margin_fields
+                    }
+                    if all(value == 0 for value in values.values()):
+                        continue
+                    raise RuntimeError("DERIBIT_MARGIN_CURRENCY_UNSUPPORTED")
                 rate = self._currency_usd_rate(currency)
                 equity_usd += self._decimal(summary["equity"], "account_equity") * rate
                 margin_balance_usd += self._decimal(summary["margin_balance"], "margin_balance") * rate
