@@ -37,6 +37,18 @@ class JournalLeaseTests(unittest.TestCase):
         names={r["name"] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue({"hl_deribit_execution_intents","hl_deribit_execution_orders",
                          "hl_deribit_lock_leases","hl_deribit_lock_events"} <= names)
+        columns={r["name"] for r in self.db.execute("PRAGMA table_info(hl_deribit_execution_intents)")}
+        self.assertIn("error_detail", columns)
+
+    def test_error_detail_is_persisted_separately_from_exchange_code(self):
+        self.db.execute("""INSERT INTO hl_deribit_execution_intents
+            (intent_id,status,plan_json,proposed_json,created_at,updated_at,error_code,error_detail)
+            VALUES(?,?,?,?,?,?,?,?)""",
+            ("failed","SAFE_HOLD","{}","{}",self.now.isoformat(),self.now.isoformat(),
+             "-32602","invalid amount: contract size mismatch"))
+        row=self.db.execute("SELECT error_code,error_detail FROM hl_deribit_execution_intents WHERE intent_id='failed'").fetchone()
+        self.assertEqual(row["error_code"],"-32602")
+        self.assertEqual(row["error_detail"],"invalid amount: contract size mismatch")
     def test_acquire_records_owner_and_expiry(self):
         acquire_lock(self.db,"stage2_copy_test_lock","run-42",600,self.now)
         row=self.db.execute("SELECT * FROM hl_deribit_lock_leases").fetchone()

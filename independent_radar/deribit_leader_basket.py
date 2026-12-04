@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timezone
 from decimal import Decimal
 import uuid
+from independent_radar.deribit_journal import ensure_journal_tables, sanitize_error_text
 
 ZERO = Decimal("0")
 EPSILON = Decimal("0.00000001")
@@ -64,10 +65,11 @@ class DeribitLeaderBasket:
 
     def _init_execution_journal(self):
         with self.mirror.db() as conn:
+            ensure_journal_tables(conn)
             conn.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_execution_intents(
                 intent_id TEXT PRIMARY KEY, status TEXT NOT NULL, plan_json TEXT NOT NULL,
                 proposed_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-                error_code TEXT NOT NULL DEFAULT '')""")
+                error_code TEXT NOT NULL DEFAULT '', error_detail TEXT NOT NULL DEFAULT '')""")
             conn.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_execution_orders(
                 intent_id TEXT NOT NULL, instrument_name TEXT NOT NULL, client_label TEXT NOT NULL,
                 order_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, before_size TEXT NOT NULL,
@@ -312,18 +314,19 @@ class DeribitLeaderBasket:
             except Exception as exc:
                 # Preserve the actionable, sanitized validation/API error instead of
                 # collapsing every failure into the generic RuntimeError class.
-                detail = str(exc).strip() or type(exc).__name__
-                detail = detail.replace("\\n", " ").replace("\\r", " ")[:180]
-                for marker in ("access_token", "client_secret", "password"):
-                    if marker in detail.lower():
-                        detail = detail[:detail.lower().find(marker)] + marker + "=[REDACTED]"
+                detail = sanitize_error_text(str(exc).strip() or type(exc).__name__, limit=500)
+                if detail.startswith("DERIBIT_API_REJECTED_") and ":" in detail:
+                    error_code, error_detail = detail.split(":", 1)
+                    error_code = error_code.replace("DERIBIT_API_REJECTED_", "", 1)
+                else:
+                    error_code, error_detail = type(exc).__name__, detail
                 with self.mirror.db() as conn:
                     conn.execute("""UPDATE hl_deribit_execution_intents SET status='SAFE_HOLD',
-                        error_code=?,updated_at=? WHERE intent_id=?""",
-                        (detail,datetime.now(timezone.utc).isoformat(),intent_id))
+                        error_code=?,error_detail=?,updated_at=? WHERE intent_id=?""",
+                        (error_code,error_detail,datetime.now(timezone.utc).isoformat(),intent_id))
                 return self.safe_hold("ORDER_OR_MARGIN_VALIDATION_FAILED",intent_id=intent_id,
-                    instrument=instrument,error_type=type(exc).__name__,error_detail=detail,
-                    orders_submitted=submitted)
+                    instrument=instrument,error_type=type(exc).__name__,error_code=error_code,
+                    error_detail=error_detail,orders_submitted=submitted)
         self._commit_proposed_json(json.dumps(proposed_rows,sort_keys=True))
         with self.mirror.db() as conn:
             conn.execute("""UPDATE hl_deribit_execution_intents SET status='COMPLETE',

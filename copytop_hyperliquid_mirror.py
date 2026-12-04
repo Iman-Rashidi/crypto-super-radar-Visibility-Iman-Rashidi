@@ -729,7 +729,17 @@ class CopyTopHyperliquidMirror:
         try:
             if not hasattr(self, "_stage2_basket"):
                 self._stage2_basket = DeribitLeaderBasket(self)
-            return self._stage2_basket.cycle()
+            result = self._stage2_basket.cycle()
+            if result.get("status") in {"SAFE_HOLD", "SAFE_HOLD_ON_DATA_ERROR"}:
+                diagnostic = {key: result.get(key) for key in
+                    ("status", "reason", "intent_id", "instrument", "error_type",
+                     "error_code", "error_detail", "orders_submitted")}
+                if diagnostic.get("error_detail"):
+                    from independent_radar.deribit_journal import sanitize_error_text
+                    diagnostic["error_detail"] = sanitize_error_text(diagnostic["error_detail"])
+                print("COPYTOP_DERIBIT_CYCLE_RESULT:" +
+                      json.dumps(diagnostic, ensure_ascii=False, sort_keys=True), flush=True)
+            return result
         finally:
             with self.db() as conn:
                 release_lock(conn, "stage2_copy_cycle_lock", cycle_token)

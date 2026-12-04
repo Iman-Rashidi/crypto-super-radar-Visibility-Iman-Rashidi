@@ -16,7 +16,7 @@ from copytop_hyperliquid_mirror import CopyTopHyperliquidMirror
 from crypto_super_radar.database import storage_backend
 from deribit_testnet_executor import TESTNET_WS_URL
 from independent_radar.deribit_leader_basket import DeribitLeaderBasket
-from independent_radar.deribit_journal import ensure_journal_tables, acquire_lock, release_lock, has_unresolved_execution_intents
+from independent_radar.deribit_journal import ensure_journal_tables, acquire_lock, release_lock, has_unresolved_execution_intents, sanitize_error_text
 
 
 class FakeResponse:
@@ -214,6 +214,11 @@ def main():
         emit({"stage":"SYNTHETIC_ENTRY_CYCLE_START"})
         opened = mirror.cycle()
         if opened.get("status") != "MIRROR_CYCLE_COMPLETE" or opened.get("orders_submitted") != 1:
+            emit({"stage":"SYNTHETIC_COPY_ENTRY_FAILED",
+                  "reason":opened.get("reason") or opened.get("status"),
+                  "error_code":sanitize_error_text(opened.get("error_code")),
+                  "error_detail":sanitize_error_text(opened.get("error_detail")),
+                  "intent_id":opened.get("intent_id"),"instrument":opened.get("instrument")})
             raise RuntimeError("SYNTHETIC_COPY_ENTRY_FAILED:" + str(opened.get("reason") or opened.get("status")))
         entry_change = (opened.get("position_changes") or [{}])[0]
         entry_order_id = entry_change.get("order_id")
@@ -318,8 +323,23 @@ def main():
                 lock_retained = False
             except Exception:
                 lock_retained = True
+        latest_failure = {}
+        try:
+            with mirror.db() as conn:
+                ensure_journal_tables(conn)
+                row = conn.execute("""SELECT intent_id,status,error_code,error_detail,updated_at
+                    FROM hl_deribit_execution_intents
+                    WHERE updated_at>=? AND error_code<>''
+                    ORDER BY updated_at DESC LIMIT 1""", (started_at,)).fetchone()
+                if row:
+                    latest_failure = dict(row)
+        except Exception:
+            latest_failure = {}
         payload = {"status": "SAFE_HOLD", "run_key": run_key,
-                   "error_code": str(exc).split(":")[0][:100],
+                   "reason": sanitize_error_text(str(exc), limit=500),
+                   "error_code": sanitize_error_text(latest_failure.get("error_code") or str(exc).split(":")[0], limit=120),
+                   "error_detail": sanitize_error_text(latest_failure.get("error_detail") or latest_failure.get("error_code") or ""),
+                   "intent_id": latest_failure.get("intent_id"),
                    "lock_retained": lock_retained}
         try:
             save_run("SAFE_HOLD", payload)

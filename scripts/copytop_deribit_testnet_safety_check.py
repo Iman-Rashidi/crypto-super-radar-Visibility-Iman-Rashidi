@@ -6,7 +6,7 @@ from decimal import Decimal
 import requests
 from crypto_super_radar.database import connect_database, storage_backend
 from deribit_testnet_executor import DeribitTestnetExecutor
-from independent_radar.deribit_journal import ensure_journal_tables, recover_stale_locks, worker_activity_snapshot
+from independent_radar.deribit_journal import ensure_journal_tables, recover_stale_locks, worker_activity_snapshot, sanitize_error_text
 
 HF_RUNTIME_URL = "https://huggingface.co/api/spaces/Iman121/crypto-super-radar-dashboard/runtime"
 
@@ -190,8 +190,19 @@ def main():
                 "SELECT key,value FROM hl_mirror_meta WHERE key IN "
                 "('stage2_copy_test_lock','stage2_copy_cycle_lock')").fetchall()}
             unresolved = [dict(r) for r in conn.execute(
-                "SELECT intent_id,status,error_code,created_at,updated_at FROM hl_deribit_execution_intents "
+                "SELECT intent_id,status,error_code,error_detail,created_at,updated_at FROM hl_deribit_execution_intents "
                 "WHERE status NOT IN ('COMPLETE','COMPLETE_RECOVERED','FAILED_NO_EXCHANGE_ORDER')").fetchall()]
+            for intent in unresolved:
+                intent["error_code"] = sanitize_error_text(intent.get("error_code"), limit=120)
+                intent["error_detail"] = sanitize_error_text(intent.get("error_detail"))
+            latest_failed_row = conn.execute("""SELECT intent_id,status,error_code,error_detail,created_at,updated_at
+                FROM hl_deribit_execution_intents WHERE error_code<>''
+                ORDER BY updated_at DESC LIMIT 1""").fetchone()
+            latest_failed_intent = dict(latest_failed_row) if latest_failed_row else {}
+            if latest_failed_intent:
+                latest_failed_intent["error_code"] = sanitize_error_text(latest_failed_intent.get("error_code"), limit=120)
+                latest_failed_intent["error_detail"] = sanitize_error_text(
+                    latest_failed_intent.get("error_detail") or latest_failed_intent.get("error_code"))
             order_rows = []
             for intent in unresolved:
                 order_rows.extend([dict(r) for r in conn.execute(
@@ -203,7 +214,10 @@ def main():
                     "SELECT run_key,status,updated_at FROM hl_copy_test_runs "
                     "ORDER BY created_at DESC LIMIT 10").fetchall()]
             lock_leases = [dict(r) for r in conn.execute("SELECT lock_key,owner_id,created_at_utc,expires_at_utc,updated_at_utc FROM hl_deribit_lock_leases WHERE lock_key IN (?,?)", ("stage2_copy_test_lock","stage2_copy_cycle_lock")).fetchall()]
-            progress("TURSO_READBACK_DONE", table_count=len(tables), unresolved_intents=unresolved, unresolved_order_rows=order_rows, recent_runs=recent_runs, locks=meta, lock_leases=lock_leases)
+            progress("TURSO_LAST_FAILED_INTENT", latest_failed_intent=latest_failed_intent)
+            progress("TURSO_READBACK_DONE", table_count=len(tables), unresolved_intents=unresolved,
+                     latest_failed_intent=latest_failed_intent, unresolved_order_rows=order_rows,
+                     recent_runs=recent_runs, locks=meta, lock_leases=lock_leases)
             safe = (not positions and not open_orders and not any(meta.values()) and not unresolved
                     and not any(r.get("status")=="RUNNING" for r in recent_runs))
             result = {"status":"SAFE" if safe else "SAFE_HOLD",
@@ -213,6 +227,7 @@ def main():
                 "execution_orders_table_present":"hl_deribit_execution_orders" in tables,
                 "turso_locks":meta,"lock_recovery":recovery,"worker_inactive":inactive,"worker_activity":activity,"hf_runtime_state":hf_state,"legacy_lock_recovery_enabled":os.getenv("ALLOW_LEGACY_LOCK_RECOVERY") == "1",
                 "unresolved_execution_intents":unresolved,"unresolved_order_rows":order_rows,
+                "latest_failed_intent":latest_failed_intent,
                 "recent_copy_test_runs":recent_runs,"order_submission_enabled":False}
             progress("SAFETY_RESULT", status=result["status"], worker_inactive=inactive, last_activity_at=activity.get("last_activity_at"), activity_age_seconds=activity.get("age_seconds"), locks=meta)
             if result["status"]!="SAFE":

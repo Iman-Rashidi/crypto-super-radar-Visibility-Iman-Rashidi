@@ -1,15 +1,29 @@
 """Durable journal schema and conservative lease recovery."""
 from __future__ import annotations
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 LOCK_KEYS = ("stage2_copy_test_lock", "stage2_copy_cycle_lock")
+
+def sanitize_error_text(value, limit=500):
+    """Bound diagnostic text and redact common credential-bearing fields."""
+    text = str(value or "").replace("\\r", " ").replace("\\n", " ")
+    text = re.sub(r"(?i)(access_token|client_secret|password|authorization)\\s*[:=]\\s*[^,;\\s]+",
+                  r"\\1=[REDACTED]", text)
+    text = re.sub(r"(?i)bearer\\s+[A-Za-z0-9._~+/-]+=*", "Bearer [REDACTED]", text)
+    return text[:max(0, int(limit))]
+
 
 def ensure_journal_tables(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_execution_intents(
         intent_id TEXT PRIMARY KEY, status TEXT NOT NULL, plan_json TEXT NOT NULL,
         proposed_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-        error_code TEXT NOT NULL DEFAULT '')""")
+        error_code TEXT NOT NULL DEFAULT '', error_detail TEXT NOT NULL DEFAULT '')""")
+    intent_columns = {row["name"] for row in conn.execute(
+        "PRAGMA table_info(hl_deribit_execution_intents)").fetchall()}
+    if "error_detail" not in intent_columns:
+        conn.execute("ALTER TABLE hl_deribit_execution_intents ADD COLUMN error_detail TEXT NOT NULL DEFAULT ''")
     conn.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_execution_orders(
         intent_id TEXT NOT NULL, instrument_name TEXT NOT NULL, client_label TEXT NOT NULL,
         order_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, before_size TEXT NOT NULL,
