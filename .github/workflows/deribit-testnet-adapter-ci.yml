@@ -66,8 +66,6 @@ jobs:
           DERIBIT_TESTNET_ORDERS_ENABLED: "false"
           PYTHONPATH: .
         run: python scripts/deribit_testnet_readonly_smoke.py
-      - name: Allow the 15-minute Turso heartbeat window to expire
-        run: sleep 120
       - name: Deribit and Turso post-cancellation safety reconciliation (read-only)
         timeout-minutes: 4
         env:
@@ -80,7 +78,7 @@ jobs:
           PYTHONPATH: .
         run: python scripts/copytop_deribit_testnet_safety_check.py
       - name: One-off synthetic CopyTop to Deribit Testnet minimum-size roundtrip
-        if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[COPYTOP-TESTNET-ONE-SHOT-20261204-R3]') }}
+        if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[COPYTOP-TESTNET-ONE-SHOT-20261204-R4]') }}
         env:
           DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
           DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
@@ -103,6 +101,6 @@ jobs:
           PYTHONPATH: .
         run: python scripts/deribit_testnet_roundtrip.py
 
-# [COPYTOP-TESTNET-ONE-SHOT-20261204-R3] Testnet-only roundtrip remains behind successful safety reconciliation. Triggered after heartbeat expiry wait.
+# [COPYTOP-TESTNET-ONE-SHOT-20261204-R3] Testnet-only roundtrip remains behind successful safety reconciliation. Triggered only after successful Safety reconciliation.
 
 # [ISSUE-115-STALE-HEARTBEAT-VALIDATION] Validate the 15-minute Turso activity gate before R3 execution.
