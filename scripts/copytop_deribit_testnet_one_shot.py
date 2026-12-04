@@ -236,6 +236,8 @@ def main():
             raise RuntimeError("TURSO_EXECUTION_INTENT_READBACK_FAILED")
         if len(order_rows) != 2 or any(x["status"] != "FILLED" or not x["order_id"] for x in order_rows):
             raise RuntimeError("TURSO_EXECUTION_JOURNAL_READBACK_FAILED")
+        if any(Decimal(str(x["amount"])) != minimum_amount for x in order_rows):
+            raise RuntimeError("DERIBIT_ORDER_NOT_AT_MINIMUM_CONTRACT_SIZE")
         if sum(int(x["reduce_only"]) for x in order_rows) != 1 or allocations_left != 0 or exchange_ledger_left != 0:
             raise RuntimeError("TURSO_RECONCILIATION_READBACK_FAILED")
         if {x["order_id"] for x in order_rows} != {entry_order_id, close_order_id}:
