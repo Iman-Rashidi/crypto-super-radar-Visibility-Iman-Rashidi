@@ -31,6 +31,9 @@ class JournalLeaseTests(unittest.TestCase):
                                    now=self.now+timedelta(minutes=5))
         self.assertEqual(result["status"],"SAFE_HOLD")
         self.assertEqual(result["cleared"],[])
+        self.assertEqual(result["held"][0]["lock_key"],"stage2_copy_cycle_lock")
+        self.assertTrue(result["held"][0]["lease_present"])
+        self.assertFalse(result["held"][0]["lease_expired"])
     def test_expired_lock_requires_flat_and_inactive(self):
         acquire_lock(self.db,"stage2_copy_test_lock","run-old",60,self.now)
         blocked=recover_stale_locks(self.db,account_flat=True,worker_inactive=False,
