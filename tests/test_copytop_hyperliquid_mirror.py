@@ -536,6 +536,32 @@ class HyperliquidMirrorTests(unittest.TestCase):
         self.assertEqual(result["status"], "NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT")
         self.assertEqual(result["leader_decisions"][0]["decision"], "REJECTED_LAST_FILL_OUTSIDE_24H")
 
+    def test_dynamically_mapped_deribit_future_is_eligible_beyond_legacy_symbols(self):
+        # The exchange adapter may discover any active supported Deribit future.
+        self.executor.instrument_map["DOGE"] = "DOGE_USDC-PERPETUAL"
+        p = profile(WALLET_A, [
+            self.source_position(coin="DOGE", size="100", value="100", mark="1", leverage=2),
+            self.source_position(coin="BTC", size="0.01", value="600", mark="60000", leverage=2),
+        ])
+        mirror = self.make_mirror({WALLET_A: p})
+        result = mirror.cycle()
+        self.assertEqual(result["selected_wallet"], WALLET_A)
+        self.assertEqual(result["source_positions"], 2)
+        self.assertEqual(result["leader_decisions"][0]["decision"], "ELIGIBLE")
+
+    def test_dynamic_deribit_future_above_source_leverage_limit_is_rejected(self):
+        self.executor.instrument_map["DOGE"] = "DOGE_USDC-PERPETUAL"
+        p = profile(WALLET_A, [
+            self.source_position(coin="DOGE", size="100", value="100", mark="1", leverage=26),
+        ])
+        result = self.make_mirror({WALLET_A: p}).cycle()
+        self.assertEqual(result["status"], "NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT")
+        self.assertEqual(
+            result["leader_decisions"][0]["decision"],
+            "REJECTED_SUPPORTED_ASSET_LEVERAGE_ABOVE_LIMIT",
+        )
+        self.assertEqual(self.executor.orders, [])
+
     def test_altcoin_positions_are_ignored_not_disqualifying(self):
         p = profile(WALLET_A, [
             self.source_position(coin="HYPE", size="2", value="200", mark="100", leverage=50),
