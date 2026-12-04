@@ -100,7 +100,7 @@ class DeribitLeaderBasket:
         self._init_execution_journal()
         with self.mirror.db() as conn:
             intent = conn.execute("""SELECT * FROM hl_deribit_execution_intents
-                WHERE status NOT IN ('COMPLETE','COMPLETE_RECOVERED')
+                WHERE status NOT IN ('COMPLETE','COMPLETE_RECOVERED','FAILED_NO_EXCHANGE_ORDER')
                 ORDER BY created_at DESC LIMIT 1""").fetchone()
         if not intent:
             return None
