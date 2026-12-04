@@ -416,6 +416,11 @@ class DeribitTestnetExecutor:
 
     def amount_for_usd(self, symbol, notional_usd):
         """Convert a USD notional cap into Deribit's native order-amount unit."""
+        notional = self._decimal(notional_usd, "notional_usd")
+        if notional <= 0:
+            raise ValueError("positive notional is required")
+        if notional > self.max_order_usd:
+            raise RuntimeError("DERIBIT_ORDER_USD_CAP_EXCEEDED")
         key = str(symbol or "").upper()
         instrument = self.resolve_instrument(key)
         self._require_allowlisted_instrument(instrument)
@@ -437,12 +442,6 @@ class DeribitTestnetExecutor:
             raise RuntimeError("DERIBIT_CONTRACT_METADATA_UNSUPPORTED")
         if is_inverse and quote_currency != "USD":
             raise RuntimeError("DERIBIT_INVERSE_QUOTE_CURRENCY_UNSUPPORTED")
-
-        notional = self._decimal(notional_usd, "notional_usd")
-        if notional <= 0:
-            raise ValueError("positive notional is required")
-        if notional > self.max_order_usd:
-            raise RuntimeError("DERIBIT_ORDER_USD_CAP_EXCEEDED")
 
         quote = self.ticker(instrument)
         price = self._decimal(quote.get("mark_price") or quote.get("last_price"), "mark_price")
