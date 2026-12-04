@@ -23,15 +23,15 @@ def ensure_stage9_journal(conn):
         run_key TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE,
         status TEXT NOT NULL, instrument_name TEXT NOT NULL,
         entry_order_id TEXT NOT NULL DEFAULT '', close_order_id TEXT NOT NULL DEFAULT '',
-        entry_amount TEXT NOT NULL DEFAULT '0', close_filled_amount TEXT NOT NULL DEFAULT '0',
-        entry_notional_usd TEXT NOT NULL DEFAULT '0', started_at TEXT NOT NULL,
+        entry_amount TEXT NOT NULL DEFAULT '0', entry_filled_amount TEXT NOT NULL DEFAULT '0',
+        close_filled_amount TEXT NOT NULL DEFAULT '0', entry_notional_usd TEXT NOT NULL DEFAULT '0', started_at TEXT NOT NULL,
         updated_at TEXT NOT NULL, error_code TEXT NOT NULL DEFAULT '')""")
     conn.commit()
 
 
 def update_stage9_journal(conn, run_key, **values):
     allowed = {"status", "entry_order_id", "close_order_id", "entry_amount",
-               "close_filled_amount", "entry_notional_usd", "error_code"}
+               "entry_filled_amount", "close_filled_amount", "entry_notional_usd", "error_code"}
     if not values or not set(values).issubset(allowed):
         raise ValueError("STAGE9_JOURNAL_FIELDS_INVALID")
     values["updated_at"] = datetime.now(timezone.utc).isoformat()
@@ -193,7 +193,7 @@ def main():
 
         print(f"ENTRY_FILL=CONFIRMED amount={filled}")
         update_stage9_journal(journal, STAGE9_RUN_KEY, status="ENTRY_FILLED",
-                              close_filled_amount=str(filled))
+                              entry_filled_amount=str(filled))
 
         # Explicit reduce_only market exit: it cannot open/reverse exposure.
         close_result = executor.submit_order(
