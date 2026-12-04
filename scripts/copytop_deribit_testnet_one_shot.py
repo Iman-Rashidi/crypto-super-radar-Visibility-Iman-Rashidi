@@ -148,9 +148,16 @@ def main():
                 raise RuntimeError("ANOTHER_COPY_TEST_LOCK_IS_ACTIVE")
             conn.execute("INSERT INTO hl_copy_test_runs VALUES(?,?,?,?,?)",
                 (run_key, "RUNNING", "{}", started_at, started_at))
+            previous_meta = {}
+            for meta_key in ("active_wallet", "mirror_armed", "stage2_basket_armed"):
+                meta_row = conn.execute("SELECT value FROM hl_mirror_meta WHERE key=?", (meta_key,)).fetchone()
+                previous_meta[meta_key] = meta_row["value"] if meta_row else None
             conn.execute("""INSERT INTO hl_mirror_meta(key,value)
                 VALUES('stage2_copy_test_lock',?)
                 ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (lock_token,))
+            conn.execute("""INSERT INTO hl_mirror_meta(key,value)
+                VALUES('stage2_basket_armed','0')
+                ON CONFLICT(key) DO UPDATE SET value='0'""")
             lock_acquired = True
 
         mirror._one_shot_lock_token = lock_token
@@ -159,6 +166,10 @@ def main():
 
         if basket.allocations():
             raise RuntimeError("EXISTING_VIRTUAL_ALLOCATIONS_PRESENT")
+        with mirror.db() as conn:
+            existing_positions = conn.execute("SELECT COUNT(*) FROM hl_deribit_positions").fetchone()[0]
+        if existing_positions:
+            raise RuntimeError("EXISTING_DERIBIT_LEDGER_POSITIONS_PRESENT")
         with mirror.db() as conn:
             pending = conn.execute("""SELECT intent_id FROM hl_deribit_execution_intents
                 WHERE status NOT IN ('COMPLETE','COMPLETE_RECOVERED') LIMIT 1""").fetchone()
@@ -245,6 +256,18 @@ def main():
             "virtual_allocations_remaining": int(allocations_left),
             "pnl_attribution": "basket-only",
         }
+        # Remove the synthetic source identity and restore the pre-test global mirror metadata.
+        with mirror.db() as conn:
+            conn.execute("DELETE FROM hl_source_positions WHERE wallet=?", (wallet,))
+            conn.execute("DELETE FROM hl_mirror_leaders WHERE wallet=?", (wallet,))
+            conn.execute("DELETE FROM hl_mirror_fills WHERE wallet=?", (wallet,))
+            conn.execute("DELETE FROM hl_mirror_meta WHERE key=?", ("baseline:" + wallet,))
+            for meta_key, meta_value in previous_meta.items():
+                if meta_value is None:
+                    conn.execute("DELETE FROM hl_mirror_meta WHERE key=?", (meta_key,))
+                else:
+                    conn.execute("""INSERT INTO hl_mirror_meta(key,value) VALUES(?,?)
+                        ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (meta_key,meta_value))
         save_run("COMPLETED", result)
         with mirror.db() as conn:
             conn.execute("DELETE FROM hl_mirror_meta WHERE key='stage2_copy_test_lock' AND value=?",
