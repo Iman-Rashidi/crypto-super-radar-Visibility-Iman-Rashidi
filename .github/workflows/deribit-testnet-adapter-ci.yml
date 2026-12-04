@@ -1,0 +1,93 @@
+name: Independent Radar — Deribit Testnet Adapter CI
+# Stage 9 manual-only workflow. Order step remains behind Testnet, confirmation, and safety gates.
+# [ISSUE-115-DIAGNOSTIC-R4] Recover legacy locks using immutable copy-test creation time.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_testnet_order:
+        description: "Authorize one minimum-size BTC-PERPETUAL market buy followed by an immediate reduce-only close on Deribit TESTNET only"
+        required: true
+        type: boolean
+        default: false
+concurrency:
+  group: independent-radar-deribit-testnet-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12 # Bounded RPC safety reconciliation; live test remains separately gated
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "websockets>=12.0" "requests>=2.31" turso_serverless
+      - run: python -m py_compile deribit_testnet_executor.py copytop_hyperliquid_mirror.py independent_radar/app.py scripts/deribit_testnet_readonly_smoke.py scripts/deribit_testnet_roundtrip.py scripts/copytop_deribit_testnet_one_shot.py scripts/copytop_deribit_testnet_safety_check.py scripts/copytop_deribit_testnet_dry_run.py scripts/copytop_deribit_testnet_stage8_audit.py independent_radar/deribit_journal.py
+      - run: python -m unittest discover -s tests -p "test_deribit_testnet_executor.py" -v
+      - run: python -m unittest discover -s tests -p "test_copytop_hyperliquid_mirror.py" -v
+      - run: python -m unittest discover -s tests -p "test_deribit_leader_basket.py" -v
+      - run: python -m unittest discover -s tests -p "test_deribit_journal.py" -v
+      - name: Authenticated Deribit Testnet read-only account smoke test
+        env:
+          DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
+          DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
+          DERIBIT_TESTNET_ORDERS_ENABLED: "false"
+          PYTHONPATH: .
+        run: python scripts/deribit_testnet_readonly_smoke.py
+      - name: Deribit and Turso post-cancellation safety reconciliation (read-only)
+        timeout-minutes: 4
+        env:
+          DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
+          DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
+          DERIBIT_TESTNET_ORDERS_ENABLED: "false"
+          ALLOW_LEGACY_LOCK_RECOVERY: "1"
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          PYTHONPATH: .
+        run: python scripts/copytop_deribit_testnet_safety_check.py
+      - name: Hyperliquid to Deribit Testnet read-only dry-run with Turso readback
+        timeout-minutes: 5
+        env:
+          DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
+          DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
+          DERIBIT_TESTNET_ORDERS_ENABLED: "false"
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          PYTHONPATH: .
+        run: python scripts/copytop_deribit_testnet_dry_run.py
+      - name: Independent Stage 8 Turso dry-run journal audit (read-only)
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          PYTHONPATH: .
+        run: python scripts/copytop_deribit_testnet_stage8_audit.py
+      - name: Post dry-run Deribit account and Turso Safety verification (read-only)
+        timeout-minutes: 4
+        env:
+          DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
+          DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
+          DERIBIT_TESTNET_ORDERS_ENABLED: "false"
+          ALLOW_LEGACY_LOCK_RECOVERY: "1"
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          PYTHONPATH: .
+        run: python scripts/copytop_deribit_testnet_safety_check.py
+      # Push and pull_request events are never authorized to submit orders.
+      # Stage 9 requires an explicit manual dispatch on this exact isolated branch.
+      - name: One-off minimum-size Testnet order and immediate close
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/independent-radar/stage9-turso-evidence-stacked-2026-12-04' && inputs.confirm_testnet_order == true }}
+        env:
+          DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
+          DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
+          DERIBIT_TESTNET_ORDERS_ENABLED: "true"
+          CONFIRM_TESTNET_ORDER: "I_CONFIRM_TESTNET_ORDER"
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          PYTHONPATH: .
+        run: python scripts/deribit_testnet_roundtrip.py
+
+# [COPYTOP-TESTNET-ONE-SHOT-20261204-R3] Testnet-only roundtrip remains behind successful safety reconciliation. Triggered only after successful Safety reconciliation.
+
+# [ISSUE-115-STALE-HEARTBEAT-VALIDATION] Validate the 15-minute Turso activity gate before R3 execution.
