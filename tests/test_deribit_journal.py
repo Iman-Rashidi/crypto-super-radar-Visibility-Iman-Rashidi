@@ -2,7 +2,7 @@
 import sqlite3
 import unittest
 from datetime import datetime, timedelta, timezone
-from independent_radar.deribit_journal import ensure_journal_tables, acquire_lock, recover_stale_locks, worker_activity_snapshot
+from independent_radar.deribit_journal import ensure_journal_tables, acquire_lock, recover_stale_locks, worker_activity_snapshot, has_unresolved_execution_intents
 
 class JournalLeaseTests(unittest.TestCase):
     def setUp(self):
@@ -15,6 +15,23 @@ class JournalLeaseTests(unittest.TestCase):
         self.now=datetime(2026,12,4,16,0,tzinfo=timezone.utc)
     def tearDown(self):
         self.db.close()
+    def test_failed_no_exchange_order_is_terminal_but_safe_hold_is_unresolved(self):
+        for status in ("COMPLETE", "COMPLETE_RECOVERED", "FAILED_NO_EXCHANGE_ORDER"):
+            self.db.execute(
+                "INSERT INTO hl_deribit_execution_intents "
+                "(intent_id,status,plan_json,proposed_json,created_at,updated_at,error_code) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (status, status, "{}", "{}", self.now.isoformat(), self.now.isoformat(), ""),
+            )
+        self.assertFalse(has_unresolved_execution_intents(self.db))
+        self.db.execute(
+            "INSERT INTO hl_deribit_execution_intents "
+            "(intent_id,status,plan_json,proposed_json,created_at,updated_at,error_code) "
+            "VALUES(?,?,?,?,?,?,?)",
+            ("pending", "SAFE_HOLD", "{}", "{}", self.now.isoformat(), self.now.isoformat(), ""),
+        )
+        self.assertTrue(has_unresolved_execution_intents(self.db))
+
     def test_schema_bootstrap_is_idempotent(self):
         ensure_journal_tables(self.db)
         names={r["name"] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
