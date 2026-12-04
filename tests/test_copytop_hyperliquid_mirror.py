@@ -157,7 +157,7 @@ class HyperliquidMirrorTests(unittest.TestCase):
     def make_mirror(self, profiles, execute=False):
         return CopyTopHyperliquidMirror(
             self.db_path, session=FakeSession(profiles), executor=self.executor,
-            execute_enabled=execute, now_fn=lambda: self.now,
+            execute_enabled=execute, require_durable_storage=False, now_fn=lambda: self.now,
             sleeper=lambda _: None,
         )
 
@@ -233,7 +233,8 @@ class HyperliquidMirrorTests(unittest.TestCase):
         session = FakeSession({WALLET_A: p})
         mirror = CopyTopHyperliquidMirror(
             self.db_path, session=session, executor=self.executor,
-            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None,
+            execute_enabled=True,
+            require_durable_storage=False, now_fn=lambda: self.now, sleeper=lambda _: None,
         )
         mirror.cycle()  # empty baseline
         p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
