@@ -142,6 +142,20 @@ def recover_stale_locks(conn, *, account_flat, worker_inactive, allow_legacy=Fal
             json.dumps({"legacy_without_timestamp":legacy,"account_flat":True,"worker_inactive":True}),
             now.isoformat()))
         cleared.append(key)
-    remaining = any((lambda r: bool(r and r["value"]))(conn.execute(
-        "SELECT value FROM hl_mirror_meta WHERE key=?", (key,)).fetchone()) for key in LOCK_KEYS)
-    return {"status":"SAFE_HOLD" if remaining else "SAFE","cleared":cleared}
+    held = []
+    for key in LOCK_KEYS:
+        meta_row = conn.execute("SELECT value FROM hl_mirror_meta WHERE key=?", (key,)).fetchone()
+        if not meta_row or not meta_row["value"]:
+            continue
+        lease = conn.execute("SELECT owner_id,created_at_utc,expires_at_utc,updated_at_utc "
+                             "FROM hl_deribit_lock_leases WHERE lock_key=?", (key,)).fetchone()
+        held.append({
+            "lock_key": key,
+            "owner_id": str(lease["owner_id"]) if lease else str(meta_row["value"]),
+            "lease_present": bool(lease),
+            "created_at_utc": lease["created_at_utc"] if lease else None,
+            "expires_at_utc": lease["expires_at_utc"] if lease else None,
+            "updated_at_utc": lease["updated_at_utc"] if lease else None,
+            "lease_expired": bool(lease and datetime.fromisoformat(lease["expires_at_utc"]) <= now),
+        })
+    return {"status":"SAFE_HOLD" if held else "SAFE","cleared":cleared,"held":held}
