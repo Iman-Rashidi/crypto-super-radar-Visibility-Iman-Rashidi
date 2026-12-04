@@ -554,12 +554,12 @@ class HyperliquidMirrorTests(unittest.TestCase):
         p = profile(WALLET_A, [
             self.source_position(coin="DOGE", size="100", value="100", mark="1", leverage=26),
         ])
-        p["profile"]["metrics"]["leverageUsual"] = 1.5
+        p["profile"]["metrics"]["leverageUsual"] = 25
         result = self.make_mirror({WALLET_A: p}).cycle()
         self.assertEqual(result["status"], "NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT")
         self.assertEqual(
             result["leader_decisions"][0]["decision"],
-            "REJECTED_SUPPORTED_ASSET_LEVERAGE_ABOVE_LIMIT",
+            "REJECTED_USUAL_LEVERAGE_ABOVE_LIMIT",
         )
         self.assertEqual(self.executor.orders, [])
 
