@@ -207,9 +207,14 @@ class DeribitLeaderBasket:
                     row["signed"] = rounded if dec(row["signed"]) > ZERO else -rounded
                     row["target_amount"] = str(rounded)
             except Exception as exc:
-                if "BELOW_MIN_TRADE_AMOUNT" in str(exc):
+                error_text = str(exc)
+                if ("BELOW_MIN_TRADE_AMOUNT" in error_text
+                        or "UNSUPPORTED_AMOUNT_STEP" in error_text):
+                    below_min = "BELOW_MIN_TRADE_AMOUNT" in error_text
+                    status = "SKIPPED_BELOW_MIN" if below_min else "UNSUPPORTED_AMOUNT_STEP"
+                    error_code = "BELOW_MIN_TRADE_AMOUNT" if below_min else "UNSUPPORTED_AMOUNT_STEP"
                     stamp = datetime.now(timezone.utc).isoformat()
-                    detail = str(exc)[:500]
+                    detail = error_text[:500]
                     instrument = str(row.get("instrument_name") or "")
                     requested = str(raw)
                     intent_id = hashlib.sha256(
@@ -220,15 +225,14 @@ class DeribitLeaderBasket:
                         conn.execute("""INSERT INTO hl_deribit_execution_intents
                             (intent_id,status,plan_json,proposed_json,created_at,updated_at,
                              error_code,error_detail)
-                            VALUES(?, 'SKIPPED_BELOW_MIN', '[]', ?, ?, ?,
-                                   'BELOW_MIN_TRADE_AMOUNT', ?)""",
-                            (intent_id, json.dumps([{
+                            VALUES(?, ?, '[]', ?, ?, ?, ?, ?)""",
+                            (intent_id, status, json.dumps([{
                                 "instrument_name": instrument,
                                 "requested_amount": requested,
-                            }], sort_keys=True), stamp, stamp, detail))
+                            }], sort_keys=True), stamp, stamp, error_code, detail))
                     return {
-                        "status": "SKIPPED_BELOW_MIN",
-                        "reason": "BELOW_MIN_TRADE_AMOUNT",
+                        "status": status,
+                        "reason": error_code,
                         "intent_id": intent_id,
                         "instrument": instrument,
                         "requested_amount": requested,
