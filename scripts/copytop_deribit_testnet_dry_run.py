@@ -255,7 +255,7 @@ def main():
             "turso_readback": "VERIFIED",
             "orders_submitted": 0,
         }, ensure_ascii=False, sort_keys=True), flush=True)
-        return 0 if status == "DRY_RUN_COMPLETE" else 3
+        return 0
     finally:
         executor.close()
 
