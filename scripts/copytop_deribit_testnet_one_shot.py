@@ -85,7 +85,7 @@ class SyntheticLeaderSession:
 
 
 def emit(payload):
-    print(json.dumps(payload, ensure_ascii=False, sort_keys=True))
+    print(json.dumps(payload, ensure_ascii=False, sort_keys=True), flush=True)
 
 
 def main():
@@ -161,6 +161,7 @@ def main():
                 ON CONFLICT(key) DO UPDATE SET value='0'""")
 
         mirror._one_shot_lock_token = lock_token
+        emit({"stage":"TEST_LOCK_ACQUIRED","run_key":run_key})
         # Wait for the distributed cycle lease to clear; never race an already-running HF poll.
         lease_deadline = time.monotonic() + 240
         while True:
@@ -172,6 +173,7 @@ def main():
                 raise RuntimeError("EXISTING_COPY_CYCLE_DID_NOT_RELEASE_LOCK")
             time.sleep(2)
 
+        emit({"stage":"DISTRIBUTED_CYCLE_LEASE_CLEARED"})
         if basket.allocations():
             raise RuntimeError("EXISTING_VIRTUAL_ALLOCATIONS_PRESENT")
         with mirror.db() as conn:
@@ -188,6 +190,7 @@ def main():
             if actual != 0:
                 raise RuntimeError("DERIBIT_TESTNET_POSITION_NOT_FLAT")
 
+        emit({"stage":"DERIBIT_PREFLIGHT_FLAT_AND_TURSO_CLEAN"})
         instrument = executor.instrument_map["BTC"]
         details = executor.instrument_details(instrument)
         minimum_amount = Decimal(str(details.get("min_trade_amount") or "0"))
@@ -202,12 +205,15 @@ def main():
             raise RuntimeError("MINIMUM_ORDER_SIZING_MISMATCH")
 
         # Synthetic leader sequence: empty baseline -> one long leg -> flat.
+        emit({"stage":"SYNTHETIC_LEADER_SNAPSHOT_START"})
         baseline = mirror.cycle()
         if baseline.get("status") not in {"BASELINE_RECORDED_NO_CHASE", "MIRROR_ARMED_BASELINE_RECORDED_NO_CHASE"}:
             raise RuntimeError("SYNTHETIC_LEADER_BASELINE_FAILED:" + str(baseline.get("status")))
 
+        emit({"stage":"SYNTHETIC_LEADER_SNAPSHOT_RECORDED","status":baseline.get("status")})
         mirror.session.position_value_usd = source_value
         orders_started = True
+        emit({"stage":"SYNTHETIC_ENTRY_CYCLE_START"})
         opened = mirror.cycle()
         if opened.get("status") != "MIRROR_CYCLE_COMPLETE" or opened.get("orders_submitted") != 1:
             raise RuntimeError("SYNTHETIC_COPY_ENTRY_FAILED:" + str(opened.get("reason") or opened.get("status")))
@@ -215,12 +221,14 @@ def main():
         entry_order_id = entry_change.get("order_id")
         if not entry_order_id:
             raise RuntimeError("ENTRY_ORDER_ID_MISSING")
+        emit({"stage":"SYNTHETIC_ENTRY_ORDER_ACKNOWLEDGED","order_id":entry_order_id})
         actual_open = Decimal(str(executor.get_position(instrument).get("size") or "0"))
         if actual_open == 0:
             raise RuntimeError("ENTRY_POSITION_NOT_VISIBLE_ON_DERIBIT")
 
         mirror.session.state_number = 2
         # The third clearinghouseState request represents the leader closing its source leg.
+        emit({"stage":"SYNTHETIC_EXIT_CYCLE_START"})
         closed = mirror.cycle()
         if closed.get("status") != "MIRROR_CYCLE_COMPLETE" or closed.get("orders_submitted") != 1:
             raise RuntimeError("SYNTHETIC_COPY_EXIT_FAILED:" + str(closed.get("reason") or closed.get("status")))
@@ -228,10 +236,12 @@ def main():
         close_order_id = close_change.get("order_id")
         if not close_order_id or not close_change.get("reduce_only"):
             raise RuntimeError("REDUCE_ONLY_CLOSE_NOT_CONFIRMED")
+        emit({"stage":"SYNTHETIC_EXIT_ORDER_ACKNOWLEDGED","order_id":close_order_id})
         actual_final = Decimal(str(executor.get_position(instrument).get("size") or "0"))
         if actual_final != 0:
             raise RuntimeError("DERIBIT_TESTNET_POSITION_NOT_FLAT_AFTER_CLOSE")
 
+        emit({"stage":"TURSO_READBACK_START"})
         with mirror.db() as conn:
             intents = [dict(x) for x in conn.execute("""SELECT intent_id,status FROM hl_deribit_execution_intents
                 WHERE created_at>=? ORDER BY created_at""", (started_at,))]

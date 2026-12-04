@@ -18,7 +18,7 @@ ORDERS_ENABLED = False  # Safe default; runtime opt-in is checked per instance.
 class DeribitTestnetExecutor:
     def __init__(self, *, ws_connect=None, client_id=None, client_secret=None,
                  instrument_map=None, orders_enabled=None,
-                 max_order_usd="50", copy_multiplier="0.25"):
+                 max_order_usd="50", copy_multiplier="0.25", rpc_timeout=15):
         self.ws_connect = ws_connect
         self.client_id = client_id if client_id is not None else os.getenv("DERIBIT_TESTNET_CLIENT_ID", "")
         self.client_secret = client_secret if client_secret is not None else os.getenv("DERIBIT_TESTNET_CLIENT_SECRET", "")
@@ -42,6 +42,7 @@ class DeribitTestnetExecutor:
         self._token_expires_at = 0.0
         self._rpc_id = 0
         self._ws = None
+        self.rpc_timeout = max(1, int(rpc_timeout))
 
     @staticmethod
     def _decimal(value, name):
@@ -84,7 +85,18 @@ class DeribitTestnetExecutor:
         request = {"jsonrpc": "2.0", "id": self._rpc_id, "method": method, "params": payload}
         ws = self._get_ws()
         ws.send(json.dumps(request, separators=(",", ":")))
-        response = json.loads(ws.recv())
+        try:
+            response = json.loads(ws.recv(timeout=self.rpc_timeout))
+        except TimeoutError as exc:
+            # Never replay an RPC that may have reached Deribit. A timed-out
+            # order submission is ambiguous and must be reconciled via SAFE_HOLD.
+            try:
+                ws.close()
+            finally:
+                self._ws = None
+                self._access_token = ""
+                self._token_expires_at = 0.0
+            raise RuntimeError("DERIBIT_RPC_TIMEOUT_AMBIGUOUS") from exc
         if response.get("id") != self._rpc_id:
             raise RuntimeError("DERIBIT_RESPONSE_ID_MISMATCH")
         if response.get("error"):
