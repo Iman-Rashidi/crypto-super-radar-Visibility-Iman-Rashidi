@@ -6,7 +6,7 @@ from decimal import Decimal
 import requests
 from crypto_super_radar.database import connect_database, storage_backend
 from deribit_testnet_executor import DeribitTestnetExecutor
-from independent_radar.deribit_journal import ensure_journal_tables, recover_stale_locks, worker_activity_snapshot, sanitize_error_text
+from independent_radar.deribit_journal import (ensure_journal_tables, recover_stale_locks, worker_activity_snapshot, sanitize_error_text, reconcile_known_pre_submit_intent_and_release_test_lock)
 
 HF_RUNTIME_URL = "https://huggingface.co/api/spaces/Iman121/crypto-super-radar-dashboard/runtime"
 
@@ -69,13 +69,13 @@ def main():
                     "order_state":r.get("order_state"),"amount":r.get("amount"),
                     "direction":r.get("direction")} for r in rows)
 
-        # Reconcile the ambiguous Run #101 submission using Deribit Testnet history.
-        # Run #101 attempted its entry between 2026-12-04 16:47:05.556 UTC and
-        # 16:47:38.827 UTC; query a padded window and retain only sanitized evidence.
-        history_start_ms = 1796402825556
-        history_end_ms = 1796402858827
+        # Reconcile only the known pre-RPC margin-gate failure from Run #119.
+        # The intent was created at 2026-12-04 17:29:20.352 UTC. Query a padded
+        # five-minute window on both sides; do not infer safety from the old Run #101 window.
+        history_start_ms = 1796405060000  # 2026-12-04 17:24:20 UTC
+        history_end_ms = 1796405660000    # 2026-12-04 17:34:20 UTC
         instrument = "BTC-PERPETUAL"
-        progress("DERIBIT_RUN101_HISTORY_START", instrument=instrument,
+        progress("DERIBIT_RUN119_HISTORY_START", instrument=instrument,
                  start_timestamp_ms=history_start_ms, end_timestamp_ms=history_end_ms)
         trade_payload = ex._rpc("private/get_user_trades_by_instrument_and_time", {
             "instrument_name": instrument, "start_timestamp": history_start_ms,
@@ -91,27 +91,43 @@ def main():
         historical_orders = (order_payload if isinstance(order_payload, list)
                              else order_payload.get("orders", [])
                              if isinstance(order_payload, dict) else [])
+        def row_timestamps(row):
+            values = [row.get(k) for k in ("creation_timestamp", "last_update_timestamp", "timestamp")]
+            parsed = []
+            for value in values:
+                if value is None:
+                    continue
+                try:
+                    parsed.append(int(value))
+                except (TypeError, ValueError):
+                    return None
+            return parsed or None
         def in_run_window(row):
-            stamp = row.get("creation_timestamp") or row.get("last_update_timestamp") or row.get("timestamp")
-            try:
-                return stamp is not None and history_start_ms <= int(stamp) <= history_end_ms
-            except (TypeError, ValueError):
-                return False
-        run101_orders = [row for row in historical_orders if in_run_window(row)]
+            stamps = row_timestamps(row)
+            return bool(stamps and any(history_start_ms <= stamp <= history_end_ms for stamp in stamps))
+        run119_orders = [row for row in historical_orders if isinstance(row, dict) and in_run_window(row)]
         safe_trades = [{k: row.get(k) for k in ("trade_id", "order_id", "instrument_name",
                        "direction", "amount", "price", "timestamp", "liquidity")}
                        for row in trades if isinstance(row, dict)]
         safe_orders = [{k: row.get(k) for k in ("order_id", "instrument_name", "order_state",
                        "direction", "amount", "creation_timestamp", "last_update_timestamp",
                        "label", "order_type")}
-                       for row in run101_orders if isinstance(row, dict)]
+                       for row in run119_orders]
         order_rows_valid = (isinstance(order_payload, list)
                             or (isinstance(order_payload, dict) and isinstance(order_payload.get("orders"), list)))
+        all_order_rows_timestamped = all(
+            isinstance(row, dict) and row_timestamps(row) is not None for row in historical_orders)
+        all_trades_timestamped = all(
+            isinstance(row, dict) and row.get("timestamp") is not None
+            and str(row.get("timestamp")).isdigit() for row in trades)
         history_complete = (isinstance(trade_payload, dict) and isinstance(trade_payload.get("trades"), list)
                             and order_rows_valid and len(historical_orders) < 100
-                            and isinstance(trades, list))
-        progress("DERIBIT_RUN101_HISTORY_DONE", history_complete=history_complete,
-                 trades_in_window=len(safe_trades), orders_in_window=len(safe_orders),
+                            and isinstance(trades, list) and all_order_rows_timestamped
+                            and all_trades_timestamped)
+        history_empty = not safe_trades and not safe_orders
+        progress("DERIBIT_RUN119_HISTORY_DONE", history_complete=history_complete,
+                 history_empty=history_empty, trades_in_window=len(safe_trades),
+                 orders_in_window=len(safe_orders),
                  order_history_rows_returned=len(historical_orders),
                  trades=safe_trades, orders=safe_orders)
         progress("DERIBIT_READONLY_SNAPSHOT_OK", positions=len(positions), open_orders=len(open_orders))
@@ -133,57 +149,29 @@ def main():
                      age_seconds=activity.get("age_seconds"),
                      stale_after_seconds=activity.get("stale_after_seconds"),
                      sources=activity.get("sources"), reason=activity.get("reason"))
+            # This exact intent is known to have failed in the local margin gate
+            # before Deribit's order RPC. Reconcile it only with complete empty
+            # Run #119 history, a flat account, the exact completed-run lock owner,
+            # its expired Turso lease, and no active cycle lease.
+            target_intent_id = "f57b15d5ed5575ede98d3eae49c2878b22376a2e734c7840b8d932c030f45ff8"
+            target_owner_id = "one-shot-copytop-47384898992-2"
+            targeted_recovery = reconcile_known_pre_submit_intent_and_release_test_lock(
+                conn, intent_id=target_intent_id,
+                expected_error_code="DERIBIT_MARGIN_CURRENCY_UNSUPPORTED",
+                expected_owner_id=target_owner_id,
+                account_flat=not positions and not open_orders,
+                history_complete=history_complete,
+                history_empty=history_empty,
+            )
+            progress("RUN119_INTENT_RECONCILIATION", result=targeted_recovery)
             progress("TURSO_LOCK_RECOVERY_START")
             recovery = recover_stale_locks(conn, account_flat=not positions and not open_orders,
                                            worker_inactive=inactive,
                                            allow_legacy=os.getenv("ALLOW_LEGACY_LOCK_RECOVERY") == "1")
+            if targeted_recovery.get("status") == "SAFE":
+                recovery = {"status": "SAFE", "cleared": ["stage2_copy_test_lock"],
+                            "held": [], "reason": "EXACT_EXPIRED_PRE_SUBMIT_LOCK_RECONCILED"}
             progress("TURSO_LOCK_RECOVERY_DONE", recovery=recovery)
-            # Close only the specifically reconciled Run #101 intent. This is
-            # permitted only when complete exchange history is empty, the account
-            # is flat, HF is paused, Turso inactivity exceeds 900s, and locks cleared.
-            target_intent_id = "56e9fb660eb63a6e3b191073a4e7841fe35bee4e113f873b55ebff1ac5910338"
-            history_proves_no_order = (history_complete is True and not safe_trades
-                                       and not safe_orders and not positions and not open_orders)
-            recovery_proves_quiescent = (inactive and activity.get("age_seconds", 0) >= 900
-                                         and recovery.get("status") == "SAFE"
-                                         and not recovery.get("held"))
-            if history_proves_no_order and recovery_proves_quiescent:
-                target = conn.execute(
-                    "SELECT status FROM hl_deribit_execution_intents WHERE intent_id=?",
-                    (target_intent_id,)).fetchone()
-                target_order = conn.execute(
-                    "SELECT order_id,status,filled_amount FROM hl_deribit_execution_orders WHERE intent_id=?",
-                    (target_intent_id,)).fetchall()
-                if target and target["status"] == "SAFE_HOLD" and len(target_order) == 1:
-                    row = target_order[0]
-                    if not row["order_id"] and Decimal(str(row["filled_amount"] or "0")) == 0:
-                        stamp = __import__("datetime").datetime.now(
-                            __import__("datetime").timezone.utc).isoformat()
-                        conn.execute(
-                            "UPDATE hl_deribit_execution_orders SET status='FAILED_NO_EXCHANGE_ORDER',updated_at=? "
-                            "WHERE intent_id=? AND order_id='' AND status='SUBMITTING' AND CAST(filled_amount AS REAL)=0",
-                            (stamp, target_intent_id))
-                        conn.execute(
-                            "UPDATE hl_deribit_execution_intents SET status='FAILED_NO_EXCHANGE_ORDER',"
-                            "error_code='DERIBIT_HISTORY_CONFIRMED_NO_ORDER',updated_at=? "
-                            "WHERE intent_id=? AND status='SAFE_HOLD'",
-                            (stamp, target_intent_id))
-                        conn.commit()
-                        progress("RUN101_INTENT_RECONCILED_NO_EXCHANGE_ORDER",
-                                 intent_id=target_intent_id, order_rows=len(target_order))
-                    else:
-                        progress("RUN101_INTENT_RECONCILIATION_SKIPPED",
-                                 reason="ORDER_ROW_NOT_PROVABLY_UNSUBMITTED")
-                else:
-                    progress("RUN101_INTENT_RECONCILIATION_SKIPPED",
-                             reason="TARGET_INTENT_NOT_IN_EXPECTED_STATE")
-            else:
-                progress("RUN101_INTENT_RECONCILIATION_SKIPPED",
-                         reason="EXCHANGE_HISTORY_OR_QUIESCENCE_GATE_NOT_MET",
-                         history_complete=history_complete,
-                         worker_inactive=inactive,
-                         activity_age_seconds=activity.get("age_seconds"),
-                         lock_recovery_status=recovery.get("status"))
             tables = {r["name"] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             meta = {r["key"]:r["value"] for r in conn.execute(
