@@ -739,7 +739,7 @@ class CopyTopHyperliquidMirror:
             "<h4>دلایل انتخاب / رد ۱۰ تریدر برتر</h4><table><thead><tr><th>نام</th><th>والت</th><th>نتیجه</th></tr></thead><tbody>{}</tbody></table>"
             "<h4>پوزیشن‌های همگام‌شده</h4><table><thead><tr><th>نماد</th><th>قرارداد Deribit</th><th>جهت</th><th>مقدار قرارداد</th></tr></thead><tbody>{}</tbody></table>"
             "<h4>Fill و سود/زیان تحقق‌یافته از Deribit</h4><table><thead><tr><th>نماد</th><th>جهت</th><th>قیمت</th><th>PnL / ارز</th></tr></thead><tbody>{}</tbody></table>"
-            "<p>بدون SL/TP مستقل؛ خروج تابع تغییر پوزیشن تریدر اصلی است. اجرای سفارش فقط با قفل صریح Deribit Testnet فعال می‌شود.</p>"
+            "<p>انتساب PnL: <b>basket-only</b>؛ سود/زیان تحقق‌یافته به لیدر مجزا نسبت داده نمی‌شود. بدون SL/TP مستقل؛ خروج تابع تغییر پوزیشن تریدر اصلی است. اجرای سفارش فقط با قفل صریح Deribit Testnet فعال می‌شود.</p>"
             "</section>"
         ).format(summary["mode"], summary["copy_multiplier"], summary["max_position_usd"],
                  leader_text, decisions, positions, fills)
@@ -764,6 +764,8 @@ class CopyTopHyperliquidMirror:
             )]
         return {
             "mode": "DERIBIT_TESTNET" if self.execute_enabled else "READ_ONLY",
+            "storage_backend": self.storage_backend,
+            "pnl_attribution": "basket-only",
             "execution_gate_error": self.execution_gate_error,
             "active_wallet": active["value"] if active else "",
             "leaders": leaders, "leader_decisions": leader_decisions,
