@@ -83,7 +83,9 @@ class FakeExecutor:
         self.orders = []
         self.order_states = {}
         self.counter = 0
+        self.amount_requests = []
     def amount_for_usd(self, coin, amount):
+        self.amount_requests.append((coin, Decimal(str(amount))))
         return Decimal(str(amount))
     def get_position(self, instrument):
         return {"size": float(self.positions.get(instrument, Decimal("0")))}
@@ -168,6 +170,13 @@ class HyperliquidMirrorTests(unittest.TestCase):
             "positionValue": float(value), "markPx": float(mark),
             "entryPx": float(mark), "leverage": leverage,
         }
+
+    def test_inverse_copy_target_passes_usd_notional_directly_to_executor(self):
+        mirror = self.make_mirror({WALLET_A: profile(WALLET_A)})
+        source = {"value_usd": Decimal("1000"), "size": Decimal("0.01")}
+        target = mirror._target_amount("BTC", source)
+        self.assertEqual(target, Decimal("50"))
+        self.assertEqual(self.executor.amount_requests, [("BTC", Decimal("50"))])
 
     def test_reads_leaderboard_then_official_hyperliquid_state_and_fills(self):
         session = FakeSession({WALLET_A: profile(WALLET_A)})

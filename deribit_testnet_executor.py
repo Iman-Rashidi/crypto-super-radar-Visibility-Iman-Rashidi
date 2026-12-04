@@ -466,9 +466,10 @@ class DeribitTestnetExecutor:
             raise RuntimeError("DERIBIT_ORDER_MARK_UNAVAILABLE")
         quote_usd_rate = self._currency_usd_rate(quote_currency)
 
-        # Inverse order amounts are already USD-denominated. Linear amounts
-        # are denominated in base_currency and must be converted from quote
-        # notional using the instrument's actual quote currency.
+        # Inverse order amounts are already USD-denominated: pass ORDER_USD
+        # directly to Deribit. Never divide by contract_size or convert to BTC.
+        # Linear amounts are denominated in base_currency and must be converted
+        # from quote notional using the instrument's actual quote currency.
         amount = notional if is_inverse else notional / (price * quote_usd_rate)
         # Minimum-size disposition belongs to normalize_order_amount so the
         # basket can journal SKIPPED_BELOW_MIN before any exchange call.

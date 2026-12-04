@@ -527,6 +527,9 @@ class CopyTopHyperliquidMirror:
         if not source_position:
             return Decimal("0")
         allocation = min(source_position["value_usd"] * self.copy_multiplier, self.max_position_usd)
+        # Keep the basket in USD notionals until this single conversion point.
+        # The executor returns native Deribit units: USD directly for Inverse,
+        # base_currency for Linear. Do not divide by contract_size here.
         return self.executor.amount_for_usd(coin, allocation)
 
     def _wait_order(self, result, requested_amount):
