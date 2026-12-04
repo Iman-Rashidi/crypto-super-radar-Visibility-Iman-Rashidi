@@ -16,6 +16,7 @@ from copytop_hyperliquid_mirror import CopyTopHyperliquidMirror
 from crypto_super_radar.database import storage_backend
 from deribit_testnet_executor import TESTNET_WS_URL
 from independent_radar.deribit_leader_basket import DeribitLeaderBasket
+from independent_radar.deribit_journal import ensure_journal_tables, acquire_lock, release_lock
 
 
 class FakeResponse:
@@ -113,6 +114,8 @@ def main():
         sleeper=lambda _: None,
     )
     executor = mirror.executor
+    with mirror.db() as bootstrap_conn:
+        ensure_journal_tables(bootstrap_conn)
     lock_token = "one-shot-" + run_key
     started_at = datetime.now(timezone.utc).isoformat()
     lock_acquired = False
@@ -142,19 +145,13 @@ def main():
                 emit({"status": "DUPLICATE_SKIPPED", "run_key": run_key,
                       "prior_status": prior["status"]})
                 return 0
-            existing_lock = conn.execute(
-                "SELECT value FROM hl_mirror_meta WHERE key='stage2_copy_test_lock'").fetchone()
-            if existing_lock and existing_lock["value"]:
-                raise RuntimeError("ANOTHER_COPY_TEST_LOCK_IS_ACTIVE")
+            acquire_lock(conn, "stage2_copy_test_lock", lock_token, ttl_seconds=900)
             conn.execute("INSERT INTO hl_copy_test_runs VALUES(?,?,?,?,?)",
                 (run_key, "RUNNING", "{}", started_at, started_at))
             previous_meta = {}
             for meta_key in ("active_wallet", "mirror_armed", "stage2_basket_armed"):
                 meta_row = conn.execute("SELECT value FROM hl_mirror_meta WHERE key=?", (meta_key,)).fetchone()
                 previous_meta[meta_key] = meta_row["value"] if meta_row else None
-            conn.execute("""INSERT INTO hl_mirror_meta(key,value)
-                VALUES('stage2_copy_test_lock',?)
-                ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (lock_token,))
             lock_acquired = True
             conn.execute("""INSERT INTO hl_mirror_meta(key,value)
                 VALUES('stage2_basket_armed','0')
