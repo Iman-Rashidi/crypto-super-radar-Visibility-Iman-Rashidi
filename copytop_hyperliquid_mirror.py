@@ -22,6 +22,7 @@ from pathlib import Path
 import requests
 
 from deribit_testnet_executor import DeribitTestnetExecutor
+from crypto_super_radar.database import connect_database, storage_backend
 from independent_radar.deribit_leader_basket import DeribitLeaderBasket
 
 COPYTOP_BASE_URL = "https://copy.top/v1"
@@ -75,7 +76,8 @@ class CopyTopHyperliquidMirror:
         api_request_interval=HYPERLIQUID_REQUEST_INTERVAL_SECONDS,
     ):
         self.path = str(db_path)
-        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self.storage_backend = storage_backend()
+        if self.storage_backend == "LOCAL_SQLITE": Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.session = session or requests.Session()
         self.base_url = base_url.rstrip("/")
         self.executor = executor or DeribitTestnetExecutor(
@@ -110,8 +112,8 @@ class CopyTopHyperliquidMirror:
 
     @contextmanager
     def db(self):
-        conn = sqlite3.connect(self.path, timeout=20)
-        conn.row_factory = sqlite3.Row
+        conn = connect_database(self.path)
+        if hasattr(conn, "row_factory"): conn.row_factory = sqlite3.Row
         try:
             yield conn
             conn.commit()
@@ -123,7 +125,6 @@ class CopyTopHyperliquidMirror:
 
     def init_db(self):
         with self.db() as c:
-            c.execute("PRAGMA journal_mode=WAL")
             c.execute("""CREATE TABLE IF NOT EXISTS hl_mirror_meta(
                 key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
             c.execute("""CREATE TABLE IF NOT EXISTS hl_mirror_leaders(
