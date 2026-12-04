@@ -99,6 +99,35 @@ def main():
         return original_rpc(method, params, authenticated=authenticated)
 
     executor._rpc = guarded_rpc
+
+    # Cache immutable instrument/ticker snapshots for this single dry-run.
+    # amount_for_usd(), normalize_order_amount(), and order_notional_usd()
+    # otherwise repeat identical public requests and can hit Deribit rate limits.
+    details_cache, ticker_cache, fx_cache = {}, {}, {}
+    original_details = executor.instrument_details
+    original_ticker = executor.ticker
+    original_fx = executor._currency_usd_rate
+
+    def cached_details(instrument):
+        if instrument not in details_cache:
+            details_cache[instrument] = original_details(instrument)
+        return details_cache[instrument]
+
+    def cached_ticker(instrument):
+        if instrument not in ticker_cache:
+            ticker_cache[instrument] = original_ticker(instrument)
+        return ticker_cache[instrument]
+
+    def cached_fx(currency):
+        key = str(currency or "").upper()
+        if key not in fx_cache:
+            fx_cache[key] = original_fx(key)
+        return fx_cache[key]
+
+    executor.instrument_details = cached_details
+    executor.ticker = cached_ticker
+    executor._currency_usd_rate = cached_fx
+
     db_path = os.getenv(
         "INDEPENDENT_RADAR_MIRROR_DB_PATH",
         "./independent_radar_data/smart_wallet_mirror.sqlite3",
