@@ -1,8 +1,17 @@
 name: Independent Radar — Bybit Demo Executor
+
 on:
   schedule:
     - cron: "*/10 * * * *"
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "bybit_demo_executor.py"
+      - "chain_receipt_verifier.py"
+      - "bybit_demo_worker.py"
+      - "tests/test_bybit_demo_executor.py"
+      - "tests/test_chain_receipt_verifier.py"
+      - ".github/workflows/independent-radar-bybit-demo.yml"
   push:
     branches:
       - independent-radar/stage2-evidence-journal-2026-12-01
@@ -13,19 +22,23 @@ on:
       - "tests/test_bybit_demo_executor.py"
       - "tests/test_chain_receipt_verifier.py"
       - ".github/workflows/independent-radar-bybit-demo.yml"
+
 permissions:
   contents: read
   actions: read
+
 concurrency:
   group: independent-radar-bybit-demo
   cancel-in-progress: false
+
 jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: independent-radar/stage2-evidence-journal-2026-12-01
+          # PR checks must test the proposed head, not the current stable branch.
+          ref: ${{ github.event.pull_request.head.sha || 'independent-radar/stage2-evidence-journal-2026-12-01' }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -34,19 +47,22 @@ jobs:
       - run: |
           python -m unittest discover -s tests -p "test_bybit_demo_executor.py" -v
           python -m unittest discover -s tests -p "test_chain_receipt_verifier.py" -v
+
   execute-demo:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Trading stays disabled unless the repository variable is explicitly enabled.
+    # This prevents a configuration repair from unexpectedly activating Demo orders.
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.INDEPENDENT_RADAR_BYBIT_DEMO_EXECUTION_APPROVED == 'true'
     needs: tests
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:
       BYBIT_DEMO_TRADING_ENABLED: "true"
-      BYBIT_DEMO_API_KEY: \${{ secrets.BYBIT_DEMO_API_KEY }}
-      BYBIT_DEMO_API_SECRET: \${{ secrets.BYBIT_DEMO_API_SECRET }}
-      BYBIT_DEMO_SYMBOL_MAP_JSON: \${{ vars.BYBIT_DEMO_SYMBOL_MAP_JSON }}
-      CHAIN_RPC_URLS_JSON: \${{ vars.CHAIN_RPC_URLS_JSON }}
-      CHAIN_STABLECOINS_JSON: \${{ vars.CHAIN_STABLECOINS_JSON }}
-      CHAIN_IDS_JSON: \${{ vars.CHAIN_IDS_JSON }}
+      BYBIT_DEMO_API_KEY: ${{ secrets.BYBIT_DEMO_API_KEY }}
+      BYBIT_DEMO_API_SECRET: ${{ secrets.BYBIT_DEMO_API_SECRET }}
+      BYBIT_DEMO_SYMBOL_MAP_JSON: ${{ vars.BYBIT_DEMO_SYMBOL_MAP_JSON }}
+      CHAIN_RPC_URLS_JSON: ${{ vars.CHAIN_RPC_URLS_JSON }}
+      CHAIN_STABLECOINS_JSON: ${{ vars.CHAIN_STABLECOINS_JSON }}
+      CHAIN_IDS_JSON: ${{ vars.CHAIN_IDS_JSON }}
       INDEPENDENT_RADAR_DATA_DIR: ./independent_radar_data
     steps:
       - uses: actions/checkout@v4
@@ -56,6 +72,32 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install requests
+      - name: Validate Demo configuration before any network action
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os
+          required = {
+              "BYBIT_DEMO_API_KEY": os.getenv("BYBIT_DEMO_API_KEY", "").strip(),
+              "BYBIT_DEMO_API_SECRET": os.getenv("BYBIT_DEMO_API_SECRET", "").strip(),
+          }
+          missing = [name for name, value in required.items() if not value]
+          if missing:
+              raise SystemExit("Missing required Demo secrets: " + ",".join(missing))
+          for name in ("BYBIT_DEMO_SYMBOL_MAP_JSON", "CHAIN_RPC_URLS_JSON",
+                       "CHAIN_STABLECOINS_JSON", "CHAIN_IDS_JSON"):
+              raw = os.getenv(name, "").strip()
+              if not raw:
+                  raise SystemExit("Missing required Demo configuration: " + name)
+              try:
+                  value = json.loads(raw)
+              except (TypeError, ValueError):
+                  raise SystemExit("Invalid JSON configuration: " + name)
+              if not isinstance(value, dict):
+                  raise SystemExit("Configuration must be a JSON object: " + name)
+          print("Demo configuration validated; secret values were not printed.")
+          PY
       - name: Restore previous durable idempotency ledger
         env:
           GH_TOKEN: ${{ github.token }}
