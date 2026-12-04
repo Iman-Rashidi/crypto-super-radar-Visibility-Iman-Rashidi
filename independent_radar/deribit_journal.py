@@ -78,7 +78,9 @@ def recover_stale_locks(conn, *, account_flat, worker_inactive, now=None):
             continue
         conn.execute("DELETE FROM hl_mirror_meta WHERE key=? AND value=?", (key, row["value"]))
         conn.execute("DELETE FROM hl_deribit_lock_leases WHERE lock_key=?", (key,))
-        if key == "stage2_copy_test_lock":
+        if key == "stage2_copy_test_lock" and "hl_copy_test_runs" in {
+                r["name"] for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}:
             conn.execute("UPDATE hl_copy_test_runs SET status='EXPIRED_RECOVERED',updated_at=? "
                          "WHERE status='RUNNING' AND updated_at<=?",
                          (now.isoformat(), (now - timedelta(minutes=10)).isoformat()))
