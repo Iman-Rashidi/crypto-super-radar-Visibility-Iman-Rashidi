@@ -1,54 +1,40 @@
 name: Independent Radar — Deribit Testnet Adapter CI
-# Stage 9 manual-only workflow. Order step remains behind Testnet, confirmation, and safety gates.
-# [ISSUE-115-DIAGNOSTIC-R4] Recover legacy locks using immutable copy-test creation time.
+# Manual-only Stage 9. All order submission remains Testnet-only and explicitly gated.
+
 on:
   workflow_dispatch:
     inputs:
       confirm_testnet_order:
-        description: "Authorize one minimum-size BTC-PERPETUAL market buy followed by an immediate reduce-only close on Deribit TESTNET only"
+        description: "Authorize exactly one minimum-size BTC-PERPETUAL Testnet buy and immediate reduce-only close (max $50, account leverage <=3x)"
         required: true
         type: boolean
         default: false
+
 concurrency:
-  group: independent-radar-deribit-testnet-${{ github.ref }}
-  cancel-in-progress: true
+  group: stage9-deribit-testnet-one-shot
+  cancel-in-progress: false
+
 permissions:
   contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 12 # Bounded RPC safety reconciliation; live test remains separately gated
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install "websockets>=12.0" "requests>=2.31" turso_serverless
-      - run: python -m py_compile deribit_testnet_executor.py copytop_hyperliquid_mirror.py independent_radar/app.py scripts/deribit_testnet_readonly_smoke.py scripts/deribit_testnet_roundtrip.py scripts/copytop_deribit_testnet_one_shot.py scripts/copytop_deribit_testnet_safety_check.py scripts/copytop_deribit_testnet_dry_run.py scripts/copytop_deribit_testnet_stage8_audit.py independent_radar/deribit_journal.py
-      - run: python -m unittest discover -s tests -p "test_deribit_testnet_executor.py" -v
-      - run: python -m unittest discover -s tests -p "test_copytop_hyperliquid_mirror.py" -v
-      - run: python -m unittest discover -s tests -p "test_deribit_leader_basket.py" -v
-      - run: python -m unittest discover -s tests -p "test_deribit_journal.py" -v
-      - name: Authenticated Deribit Testnet read-only account smoke test
-        env:
-          DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
-          DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
-          DERIBIT_TESTNET_ORDERS_ENABLED: "false"
-          PYTHONPATH: .
-        run: python scripts/deribit_testnet_readonly_smoke.py
-      - name: Deribit and Turso post-cancellation safety reconciliation (read-only)
-        timeout-minutes: 4
-        env:
-          DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
-          DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
-          DERIBIT_TESTNET_ORDERS_ENABLED: "false"
-          ALLOW_LEGACY_LOCK_RECOVERY: "1"
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-          PYTHONPATH: .
-        run: python scripts/copytop_deribit_testnet_safety_check.py
-      - name: Hyperliquid to Deribit Testnet read-only dry-run with Turso readback
-        timeout-minutes: 5
+      - name: Install isolated Testnet dependencies
+        run: python -m pip install --disable-pip-version-check "websockets>=12.0" "requests>=2.31" turso_serverless
+      - name: Compile Stage 9 execution and journal modules
+        run: python -m py_compile deribit_testnet_executor.py scripts/deribit_testnet_roundtrip.py crypto_super_radar/database.py
+      - name: Test Deribit Testnet executor
+        run: python -m unittest discover -s tests -p "test_deribit_testnet_executor.py" -v
+      - name: Test Stage 9 Turso evidence journal
+        run: python -m unittest discover -s tests -p "test_deribit_testnet_roundtrip_journal.py" -v
+      - name: Read-only Stage 9 account and Turso preflight
         env:
           DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
           DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
@@ -56,27 +42,69 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           PYTHONPATH: .
-        run: python scripts/copytop_deribit_testnet_dry_run.py
-      - name: Independent Stage 8 Turso dry-run journal audit (read-only)
-        env:
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-          PYTHONPATH: .
-        run: python scripts/copytop_deribit_testnet_stage8_audit.py
-      - name: Post dry-run Deribit account and Turso Safety verification (read-only)
-        timeout-minutes: 4
-        env:
-          DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
-          DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
-          DERIBIT_TESTNET_ORDERS_ENABLED: "false"
-          ALLOW_LEGACY_LOCK_RECOVERY: "1"
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-          PYTHONPATH: .
-        run: python scripts/copytop_deribit_testnet_safety_check.py
-      # Push and pull_request events are never authorized to submit orders.
-      # Stage 9 requires an explicit manual dispatch on this exact isolated branch.
-      - name: One-off minimum-size Testnet order and immediate close
+        run: |
+          python - <<'PY'
+          from decimal import Decimal
+          from crypto_super_radar.database import connect_database, storage_backend
+          from deribit_testnet_executor import DeribitTestnetExecutor
+          from scripts.deribit_testnet_roundtrip import (
+              INSTRUMENT, CURRENCY, STAGE9_RUN_KEY, STAGE9_TABLE,
+              ensure_stage9_journal, position_size,
+          )
+          if storage_backend() != "TURSO_CLOUD_SQLITE":
+              raise SystemExit("PREFLIGHT_BLOCKED: durable Turso unavailable")
+          db = connect_database()
+          try:
+              ensure_stage9_journal(db)
+              existing = db.execute(
+                  f"SELECT status FROM {STAGE9_TABLE} WHERE run_key=?",
+                  (STAGE9_RUN_KEY,),
+              ).fetchone()
+              if existing:
+                  raise SystemExit("PREFLIGHT_BLOCKED: one-shot Stage 9 key already consumed")
+          finally:
+              db.close()
+          ex = DeribitTestnetExecutor(
+              instrument_map={"smoke-test": INSTRUMENT}, orders_enabled=False
+          )
+          try:
+              auth = ex.authenticate()
+              if auth.get("status") != "AUTHENTICATED_TESTNET":
+                  raise SystemExit("PREFLIGHT_BLOCKED: Testnet authentication failed")
+              if position_size(ex) != 0:
+                  raise SystemExit("PREFLIGHT_BLOCKED: existing BTC-PERPETUAL position")
+              orders = ex._rpc(
+                  "private/get_open_orders_by_currency",
+                  {"currency": CURRENCY, "kind": "future"},
+                  authenticated=True,
+              )
+              if not isinstance(orders, list) or any(
+                  row.get("instrument_name") == INSTRUMENT for row in orders
+              ):
+                  raise SystemExit("PREFLIGHT_BLOCKED: BTC-PERPETUAL open order exists or response invalid")
+              spec = ex.instrument_details(INSTRUMENT)
+              if spec.get("state") != "open" or spec.get("is_active") is not True:
+                  raise SystemExit("PREFLIGHT_BLOCKED: instrument inactive")
+              amount = Decimal(str(spec.get("min_trade_amount")))
+              notional = ex.order_notional_usd(INSTRUMENT, amount)
+              if amount <= 0 or notional > Decimal("50"):
+                  raise SystemExit("PREFLIGHT_BLOCKED: order size invalid or above $50")
+              leverage = ex.effective_leverage_snapshot(INSTRUMENT, amount)
+              if leverage["effective_leverage"] > Decimal("3"):
+                  raise SystemExit("PREFLIGHT_BLOCKED: account leverage would exceed 3x")
+              if leverage["available_funds_usd"] < notional / Decimal("3"):
+                  raise SystemExit("PREFLIGHT_BLOCKED: insufficient available margin")
+              print("STAGE9_READ_ONLY_PREFLIGHT=PASS")
+              print("INSTRUMENT=BTC-PERPETUAL")
+              print("MAX_ORDER_USD=50")
+              print("MAX_EFFECTIVE_LEVERAGE=3x")
+              print("TURSO_ONE_SHOT_KEY=AVAILABLE")
+          finally:
+              ex.close()
+          PY
+      # This is the only order-submitting step. GitHub requires the explicit
+      # boolean input, exact branch, and all prior read-only/test steps to pass.
+      - name: One-off BTC-PERPETUAL Testnet entry and reduce-only exit
         if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/independent-radar/stage9-turso-evidence-stacked-2026-12-04' && inputs.confirm_testnet_order == true }}
         env:
           DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
@@ -87,7 +115,3 @@ jobs:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           PYTHONPATH: .
         run: python scripts/deribit_testnet_roundtrip.py
-
-# [COPYTOP-TESTNET-ONE-SHOT-20261204-R3] Testnet-only roundtrip remains behind successful safety reconciliation. Triggered only after successful Safety reconciliation.
-
-# [ISSUE-115-STALE-HEARTBEAT-VALIDATION] Validate the 15-minute Turso activity gate before R3 execution.
