@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 LOCK_KEYS = ("stage2_copy_test_lock", "stage2_copy_cycle_lock")
 
