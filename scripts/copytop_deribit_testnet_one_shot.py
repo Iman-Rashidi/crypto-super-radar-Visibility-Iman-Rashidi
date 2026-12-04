@@ -90,6 +90,8 @@ def emit(payload):
 
 
 def main():
+    if os.getenv("ALLOW_LEGACY_LOCK_RECOVERY") != "1":
+        raise RuntimeError("LEGACY_LOCK_RECOVERY_EXPLICIT_GATE_REQUIRED")
     if os.getenv("CONFIRM_COPYTOP_TESTNET_ORDER") != "YES":
         raise RuntimeError("COPYTOP_TESTNET_CONFIRMATION_MISSING")
     if os.getenv("DERIBIT_TESTNET_COPY_ENABLED", "").lower() != "true":
