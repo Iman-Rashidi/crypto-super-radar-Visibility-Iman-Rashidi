@@ -188,8 +188,8 @@ class Tests(unittest.TestCase):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
             instrument_map={"ADA":"ADA_USDT-PERPETUAL"})
         e.instrument_details = lambda instrument: {
-            "instrument_type":"linear","settlement_currency":"USDT",
-            "contract_size":"0.1","min_trade_amount":"0.1",
+            "instrument_type":"linear","base_currency":"ADA","quote_currency":"USDT",
+            "settlement_currency":"USDT","contract_size":"0.1","min_trade_amount":"0.1",
             "state":"open","is_active":True,
         }
         e.ticker = lambda instrument: {"mark_price":"2"}
