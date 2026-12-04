@@ -226,6 +226,16 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "UNSUPPORTED_AMOUNT_STEP"):
             e.normalize_order_amount("BTC-PERPETUAL", "0.29")
 
+    def test_stablecoin_usd_rate_uses_live_deribit_index(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret")
+        calls = []
+        def rpc(method, params, authenticated=False):
+            calls.append((method, params))
+            return {"index_price":"0.9985"}
+        e._rpc = rpc
+        self.assertEqual(e._currency_usd_rate("USDT"), Decimal("0.9985"))
+        self.assertEqual(calls, [("public/get_index_price", {"index_name":"usdt_usd"})])
+
     def test_linear_usdt_sizing_uses_usd_fx_and_contract_increment(self):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
             instrument_map={"ADA":"ADA_USDT-PERPETUAL"})
