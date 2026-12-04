@@ -1,4 +1,5 @@
 name: Independent Radar — Deribit Testnet Adapter CI
+# [COPYTOP-TESTNET-ONE-SHOT-20261204-R4] Authorized one-shot Testnet roundtrip; Safety gate remains mandatory.
 # [ISSUE-115-DIAGNOSTIC-R2] Capture sanitized HF runtime stage/status before any lock recovery.
 on:
   workflow_dispatch:
