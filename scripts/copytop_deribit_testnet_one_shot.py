@@ -16,7 +16,7 @@ from copytop_hyperliquid_mirror import CopyTopHyperliquidMirror
 from crypto_super_radar.database import storage_backend
 from deribit_testnet_executor import TESTNET_WS_URL
 from independent_radar.deribit_leader_basket import DeribitLeaderBasket
-from independent_radar.deribit_journal import ensure_journal_tables, acquire_lock, release_lock
+from independent_radar.deribit_journal import ensure_journal_tables, acquire_lock, release_lock, has_unresolved_execution_intents
 
 
 class FakeResponse:
@@ -180,9 +180,8 @@ def main():
         if existing_positions:
             raise RuntimeError("EXISTING_DERIBIT_LEDGER_POSITIONS_PRESENT")
         with mirror.db() as conn:
-            pending = conn.execute("""SELECT intent_id FROM hl_deribit_execution_intents
-                WHERE status NOT IN ('COMPLETE','COMPLETE_RECOVERED') LIMIT 1""").fetchone()
-        if pending:
+            unresolved_intents = has_unresolved_execution_intents(conn)
+        if unresolved_intents:
             raise RuntimeError("UNRESOLVED_DERIBIT_EXECUTION_INTENT_PRESENT")
         for instrument in set(executor.instrument_map.values()):
             actual = Decimal(str(executor.get_position(instrument).get("size") or "0"))
