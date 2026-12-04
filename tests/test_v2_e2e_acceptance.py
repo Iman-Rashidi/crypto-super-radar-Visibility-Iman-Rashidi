@@ -5,11 +5,28 @@ from unittest.mock import patch
 from scripts import v2_e2e_acceptance as acceptance
 
 
+class _ConnectionProxy:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def execute(self, *args, **kwargs):
+        return self.connection.execute(*args, **kwargs)
+
+    def commit(self):
+        return self.connection.commit()
+
+    def close(self):
+        # The production function owns each connection; this proxy shares one
+        # in-memory DB across test invocations while keeping its anchor alive.
+        return None
+
+
 class AcceptancePermanentLockTests(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
+        self.proxy = _ConnectionProxy(self.db)
         self.backend = patch.object(acceptance, "storage_backend", return_value="TURSO_CLOUD_SQLITE")
-        self.connect = patch.object(acceptance, "connect_database", return_value=self.db)
+        self.connect = patch.object(acceptance, "connect_database", return_value=self.proxy)
         self.backend.start()
         self.connect.start()
 
