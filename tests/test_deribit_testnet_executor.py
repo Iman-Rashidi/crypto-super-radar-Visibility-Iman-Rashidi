@@ -311,7 +311,7 @@ class Tests(unittest.TestCase):
              "available_funds":"1", "initial_margin":"0",
              "cross_collateral_enabled":False}
         ]
-        with self.assertRaisesRegex(RuntimeError, "DERIBIT_MARGIN_CURRENCY_UNSUPPORTED"):
+        with self.assertRaisesRegex(RuntimeError, "DERIBIT_MARGIN_CURRENCY_UNSUPPORTED:EUR"):
             e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
 
     def test_unsupported_currency_missing_margin_field_still_blocks(self):
