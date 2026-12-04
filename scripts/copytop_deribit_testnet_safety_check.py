@@ -111,7 +111,8 @@ def main():
                 recent_runs = [dict(r) for r in conn.execute(
                     "SELECT run_key,status,updated_at FROM hl_copy_test_runs "
                     "ORDER BY created_at DESC LIMIT 10").fetchall()]
-            progress("TURSO_READBACK_DONE", table_count=len(tables), unresolved_intents=len(unresolved), recent_runs=len(recent_runs))
+            lock_leases = [dict(r) for r in conn.execute("SELECT lock_key,owner_id,created_at_utc,expires_at_utc,updated_at_utc FROM hl_deribit_lock_leases WHERE lock_key IN (?,?)", ("stage2_copy_test_lock","stage2_copy_cycle_lock")).fetchall()]
+            progress("TURSO_READBACK_DONE", table_count=len(tables), unresolved_intents=unresolved, unresolved_order_rows=order_rows, recent_runs=recent_runs, locks=meta, lock_leases=lock_leases)
             safe = (not positions and not open_orders and not any(meta.values()) and not unresolved
                     and not any(r.get("status")=="RUNNING" for r in recent_runs))
             result = {"status":"SAFE" if safe else "SAFE_HOLD",
