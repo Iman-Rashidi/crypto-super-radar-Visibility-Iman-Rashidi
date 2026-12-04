@@ -82,20 +82,6 @@ jobs:
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           PYTHONPATH: .
         run: python scripts/copytop_deribit_testnet_safety_check.py
-      - name: One-off synthetic CopyTop to Deribit Testnet minimum-size roundtrip
-        if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[COPYTOP-TESTNET-ONE-SHOT-20261204-R7]') }}
-        env:
-          DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
-          DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
-          DERIBIT_TESTNET_COPY_ENABLED: "true"
-          DERIBIT_TESTNET_ORDERS_ENABLED: "true"
-          CONFIRM_COPYTOP_TESTNET_ORDER: "YES"
-          ALLOW_LEGACY_LOCK_RECOVERY: "1"
-          COPYTOP_TEST_RUN_KEY: copytop-${{ github.run_id }}-${{ github.run_attempt }}
-          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
-          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
-          PYTHONPATH: .
-        run: python scripts/copytop_deribit_testnet_one_shot.py
       - name: One-off minimum-size Testnet order and immediate close
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm_testnet_order == true }}
         env:
