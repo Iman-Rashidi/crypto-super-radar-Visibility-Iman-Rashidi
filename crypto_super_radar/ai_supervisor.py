@@ -144,21 +144,32 @@ def _groq_json_review(system_prompt: str, user_payload: dict[str, Any], *, http_
             normalize_groq_model_id(requested_model) in {normalize_groq_model_id(x) for x in GROQ_ALLOWED_MODELS})
         choices = body.get("choices") if isinstance(body, dict) else None
         message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, str) or not content.strip():
+        # Groq/OpenAI-compatible models can return text in structured content
+        # parts or the reasoning field. Reuse the bounded parser already covered
+        # by the AI response tests; every candidate still needs a JSON object and
+        # the exact side/signal/wave echoes validated below.
+        candidates = _ai._message_content_candidates(message)
+        if not candidates:
             raise ValueError("GROQ_RESPONSE_CONTENT_MISSING")
-        match = re.search(r"\{.*\}", content, flags=re.DOTALL)
-        if not match:
+        document = None
+        for candidate in candidates:
+            try:
+                parsed = _ai._extract_json(candidate)
+            except ValueError:
+                continue
+            if isinstance(parsed, dict):
+                document = parsed
+                break
+        if document is None:
             raise ValueError("GROQ_RESPONSE_JSON_MISSING")
-        document = json.loads(match.group(0))
-        if not isinstance(document, dict):
-            raise ValueError("GROQ_RESPONSE_NOT_OBJECT")
         return {"status": "RESPONSE_RECEIVED", "document": document, "model": requested_model,
             "returned_model": returned_model, "model_verified": verified_model,
             "request_attempted": True, "response_source": "LIVE_API",
             "response_validated": True, "http_status": http_status}
     except Exception as exc:
         return {"status": "ERROR", "error_type": type(exc).__name__,
+            "error_code": str(exc)[:80] if isinstance(exc, ValueError) else type(exc).__name__,
+            "http_status": locals().get("http_status"),
             "request_attempted": True, "response_source": "LIVE_API",
             "response_validated": False, "model_verified": False}
 
