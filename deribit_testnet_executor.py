@@ -180,7 +180,6 @@ class DeribitTestnetExecutor:
         # cross-collateral accounts. It is valid USD-denominated collateral,
         # but is not a currency argument for the per-currency positions API.
         currencies = ("BTC", "ETH", "USDC", "USDT")
-        collateral_currencies = set(currencies) | {"USD"}
         summaries = self.account_summaries()
         if not summaries:
             raise RuntimeError("DERIBIT_MARGIN_SUMMARY_UNAVAILABLE")
