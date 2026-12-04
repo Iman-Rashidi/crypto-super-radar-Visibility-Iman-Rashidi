@@ -165,15 +165,18 @@ class DeribitTestnetExecutor:
         return result
 
     def _currency_usd_rate(self, currency):
-        """Return a USD conversion only for supported Deribit settlement currencies."""
+        """Read the live Deribit Testnet index conversion for supported currencies."""
         currency = str(currency or "").upper()
-        if currency in {"USD", "USDC", "USDT"}:
+        if currency == "USD":
             return Decimal("1")
-        if currency in {"BTC", "ETH"}:
-            quote = self._rpc("public/ticker", {"instrument_name": f"{currency}-PERPETUAL"})
-            if not isinstance(quote, dict):
+        if currency in {"BTC", "ETH", "USDC", "USDT"}:
+            result = self._rpc(
+                "public/get_index_price",
+                {"index_name": f"{currency.lower()}_usd"},
+            )
+            if not isinstance(result, dict):
                 raise RuntimeError("DERIBIT_COLLATERAL_FX_UNAVAILABLE")
-            price = self._decimal(quote.get("index_price") or quote.get("mark_price") or quote.get("last_price"), "index_price")
+            price = self._decimal(result.get("index_price"), "collateral_index_price")
             if price <= 0:
                 raise RuntimeError("DERIBIT_COLLATERAL_FX_UNAVAILABLE")
             return price
