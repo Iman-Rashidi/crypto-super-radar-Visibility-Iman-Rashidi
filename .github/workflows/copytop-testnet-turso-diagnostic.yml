@@ -1,0 +1,31 @@
+name: Independent Radar — CopyTop Testnet Turso diagnostic
+on:
+  push:
+    branches:
+      - independent-radar/stage2-evidence-journal-2026-12-01
+    paths:
+      - "scripts/copytop_testnet_turso_diagnostic.py"
+      - ".github/workflows/copytop-testnet-turso-diagnostic.yml"
+permissions:
+  contents: read
+concurrency:
+  group: independent-radar-copytop-turso-diagnostic
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    if: ${{ github.event.head_commit.message == '[CSR-COPYTOP-TESTNET-DIAGNOSTIC-20261204]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Turso dependency
+        run: python -m pip install turso_serverless
+      - name: Read current CopyTop run and journal from Turso
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          PYTHONPATH: .
+        run: python scripts/copytop_testnet_turso_diagnostic.py
