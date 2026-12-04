@@ -128,18 +128,48 @@ class Tests(unittest.TestCase):
             },
         )
         specs = {
-            "BTC-PERPETUAL":{"instrument_type":"reversed","settlement_currency":"BTC","contract_size":10,"min_trade_amount":10,"state":"open","is_active":True},
-            "ETH-PERPETUAL":{"instrument_type":"reversed","settlement_currency":"ETH","contract_size":1,"min_trade_amount":1,"state":"open","is_active":True},
-            "SOL_USDC-PERPETUAL":{"instrument_type":"linear","settlement_currency":"USDC","contract_size":0.001,"min_trade_amount":0.001,"state":"open","is_active":True},
-            "XRP_USDC-PERPETUAL":{"instrument_type":"linear","settlement_currency":"USDC","contract_size":1,"min_trade_amount":1,"state":"open","is_active":True},
+            "BTC-PERPETUAL":{"instrument_type":"reversed","base_currency":"BTC","quote_currency":"USD","settlement_currency":"BTC","contract_size":10,"min_trade_amount":10,"state":"open","is_active":True},
+            "ETH-PERPETUAL":{"instrument_type":"reversed","base_currency":"ETH","quote_currency":"USD","settlement_currency":"ETH","contract_size":1,"min_trade_amount":1,"state":"open","is_active":True},
+            "SOL_USDC-PERPETUAL":{"instrument_type":"linear","base_currency":"SOL","quote_currency":"USDC","settlement_currency":"USDC","contract_size":0.001,"min_trade_amount":0.001,"state":"open","is_active":True},
+            "XRP_USDC-PERPETUAL":{"instrument_type":"linear","base_currency":"XRP","quote_currency":"USDC","settlement_currency":"USDC","contract_size":1,"min_trade_amount":1,"state":"open","is_active":True},
         }
         e.instrument_details = lambda instrument: specs[instrument]
         e.ticker = lambda instrument: {"mark_price":0.5 if instrument.startswith("XRP") else 100}
-        e._currency_usd_rate = lambda currency: Decimal("1") if currency in {"USDC","USDT"} else self.fail(currency)
+        e._currency_usd_rate = lambda currency: Decimal("1") if currency in {"USD","USDC","USDT"} else self.fail(currency)
         self.assertEqual(e.amount_for_usd("BTC",50),Decimal("50"))
         self.assertEqual(e.amount_for_usd("ETH",50),Decimal("50"))
         self.assertEqual(e.amount_for_usd("SOL",50),Decimal("0.5"))
         self.assertEqual(e.amount_for_usd("XRP",50),Decimal("100"))
+
+    def test_inverse_amount_uses_usd_directly_when_minimum_is_below_contract_size(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"})
+        e.instrument_details = lambda instrument: {
+            "instrument_type":"reversed","base_currency":"BTC","quote_currency":"USD",
+            "settlement_currency":"BTC","contract_size":"10","min_trade_amount":"0.1",
+            "state":"open","is_active":True,
+        }
+        e.ticker = lambda instrument: {"mark_price":"50000"}
+        e._currency_usd_rate = lambda currency: Decimal("1") if currency == "USD" else self.fail(currency)
+        self.assertEqual(e.amount_for_usd("BTC","0.5"),Decimal("0.5"))
+
+    def test_linear_amount_preserves_fractional_base_quantity_below_contract_size(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"SOL":"SOL_USDC-PERPETUAL"})
+        e.instrument_details = lambda instrument: {
+            "instrument_type":"linear","base_currency":"SOL","quote_currency":"USDC",
+            "settlement_currency":"USDC","contract_size":"0.1","min_trade_amount":"0.01",
+            "state":"open","is_active":True,
+        }
+        e.ticker = lambda instrument: {"mark_price":"100"}
+        e._currency_usd_rate = lambda currency: Decimal("1") if currency == "USDC" else self.fail(currency)
+        self.assertEqual(e.amount_for_usd("SOL","1"),Decimal("0.01"))
+
+    def test_amount_for_usd_rejects_notional_above_50_usd_cap(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"})
+        with self.assertRaisesRegex(RuntimeError,"DERIBIT_ORDER_USD_CAP_EXCEEDED"):
+            e.amount_for_usd("BTC","50.01")
 
 
 
