@@ -483,9 +483,8 @@ class DeribitTestnetExecutor:
         # are denominated in base_currency and must be converted from quote
         # notional using the instrument's actual quote currency.
         amount = notional if is_inverse else notional / (price * quote_usd_rate)
-        if amount < minimum:
-            raise ValueError("DERIBIT_ORDER_BELOW_MINIMUM")
-
+        # Minimum-size disposition belongs to normalize_order_amount so the
+        # basket can journal SKIPPED_BELOW_MIN before any exchange call.
         actual_usd = amount if is_inverse else amount * price * quote_usd_rate
         if actual_usd > notional or actual_usd > self.max_order_usd:
             raise RuntimeError("DERIBIT_ORDER_USD_CAP_EXCEEDED")
