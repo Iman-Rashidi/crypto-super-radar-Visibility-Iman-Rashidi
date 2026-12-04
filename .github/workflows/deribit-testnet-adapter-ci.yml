@@ -1,5 +1,6 @@
 name: Independent Radar — Deribit Testnet Adapter CI
 # [COPYTOP-TESTNET-ONE-SHOT-20261204-R6-HELD] One-shot paused pending reconciliation; Safety gate remains mandatory.
+      # Reconciliation-only validation: no order step is authorized by this marker.
 # [ISSUE-115-DIAGNOSTIC-R4] Recover legacy locks using immutable copy-test creation time.
 on:
   workflow_dispatch:
