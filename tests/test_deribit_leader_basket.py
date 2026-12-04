@@ -102,6 +102,35 @@ class BasketTests(unittest.TestCase):
                     (wallet,coin,instrument_name,side,target_amount,source_size,updated_at)
                     VALUES(?,?,?,?,?,?,?)""",(wallet,"BTC","BTC-PERPETUAL",side,str(amount),"1","t0"))
 
+    def test_below_minimum_target_is_journaled_and_never_submitted(self):
+        ex=FakeExecutor()
+        def below_min(instrument, amount):
+            raise RuntimeError("BELOW_MIN_TRADE_AMOUNT:requested=0.05:minimum=0.1")
+        ex.normalize_order_amount=below_min
+        basket=self.make(ex)
+        result=basket.reconcile({
+            ("leader-a","BTC"): {
+                "instrument_name":"BTC-PERPETUAL",
+                "signed_amount":"0.05",
+                "source_size":"1",
+            }
+        })
+        self.assertEqual(result["status"],"SKIPPED_BELOW_MIN")
+        self.assertEqual(result["reason"],"BELOW_MIN_TRADE_AMOUNT")
+        self.assertEqual(ex.orders,[])
+        with basket.mirror.db() as conn:
+            intent=conn.execute(
+                "SELECT status,error_code,error_detail FROM hl_deribit_execution_intents WHERE intent_id=?",
+                (result["intent_id"],),
+            ).fetchone()
+            order_count=conn.execute(
+                "SELECT COUNT(*) AS n FROM hl_deribit_execution_orders"
+            ).fetchone()["n"]
+        self.assertEqual(intent["status"],"SKIPPED_BELOW_MIN")
+        self.assertEqual(intent["error_code"],"BELOW_MIN_TRADE_AMOUNT")
+        self.assertIn("minimum=0.1",intent["error_detail"])
+        self.assertEqual(order_count,0)
+
     def test_migration_idempotent(self):
         with sqlite3.connect(self.path) as conn:
             conn.execute("CREATE TABLE hl_mirror_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
