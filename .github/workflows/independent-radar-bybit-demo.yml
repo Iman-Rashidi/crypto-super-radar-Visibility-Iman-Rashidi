@@ -36,12 +36,12 @@ jobs:
     timeout-minutes: 8
     env:
       BYBIT_DEMO_TRADING_ENABLED: "true"
-      BYBIT_DEMO_API_KEY: \${{ secrets.BYBIT_DEMO_API_KEY }}
-      BYBIT_DEMO_API_SECRET: \${{ secrets.BYBIT_DEMO_API_SECRET }}
-      BYBIT_DEMO_SYMBOL_MAP_JSON: \${{ vars.BYBIT_DEMO_SYMBOL_MAP_JSON }}
-      CHAIN_RPC_URLS_JSON: \${{ vars.CHAIN_RPC_URLS_JSON }}
-      CHAIN_STABLECOINS_JSON: \${{ vars.CHAIN_STABLECOINS_JSON }}
-      CHAIN_IDS_JSON: \${{ vars.CHAIN_IDS_JSON }}
+      BYBIT_DEMO_API_KEY: ${{ secrets.BYBIT_DEMO_API_KEY }}
+      BYBIT_DEMO_API_SECRET: ${{ secrets.BYBIT_DEMO_API_SECRET }}
+      BYBIT_DEMO_SYMBOL_MAP_JSON: ${{ vars.BYBIT_DEMO_SYMBOL_MAP_JSON }}
+      CHAIN_RPC_URLS_JSON: ${{ vars.CHAIN_RPC_URLS_JSON }}
+      CHAIN_STABLECOINS_JSON: ${{ vars.CHAIN_STABLECOINS_JSON }}
+      CHAIN_IDS_JSON: ${{ vars.CHAIN_IDS_JSON }}
       INDEPENDENT_RADAR_DATA_DIR: ./independent_radar_data
     steps:
       - uses: actions/checkout@v4
