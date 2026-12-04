@@ -121,8 +121,14 @@ def main():
 
         print(f"ENTRY_FILL=CONFIRMED amount={filled}")
 
-        # Deribit close_position is explicitly reduce-only and cannot reverse exposure.
-        close_result = executor.close_position(INSTRUMENT)
+        # Explicit reduce_only market exit: it cannot open/reverse exposure.
+        close_result = executor.submit_order(
+            instrument_name=INSTRUMENT,
+            side="sell",
+            amount=filled,
+            label="csr-close-" + uuid.uuid4().hex[:16],
+            reduce_only=True,
+        )
         close_order = close_result.get("order", close_result)
         close_id = close_order.get("order_id")
         if not close_id:
@@ -130,7 +136,7 @@ def main():
         print(f"CLOSE_ORDER_ID={close_id}")
         close_state = wait_order(executor, close_id)
         if (str(close_state.get("order_state", "")).lower() != "filled"
-                or dec(close_state.get("filled_amount")) <= 0):
+                or dec(close_state.get("filled_amount")) < filled):
             raise RuntimeError("CLOSE_NOT_FILLED")
 
         deadline = time.time() + 20
@@ -158,11 +164,20 @@ def main():
             try:
                 current = position_size(executor)
                 if current != 0:
-                    cleanup = executor.close_position(INSTRUMENT)
+                    cleanup = executor.submit_order(
+                        instrument_name=INSTRUMENT,
+                        side="sell" if current > 0 else "buy",
+                        amount=abs(current),
+                        label="csr-cleanup-" + uuid.uuid4().hex[:16],
+                        reduce_only=True,
+                    )
                     cleanup_order = cleanup.get("order", cleanup)
                     cleanup_id = cleanup_order.get("order_id")
                     if cleanup_id:
                         print(f"CLEANUP_CLOSE_ORDER_ID={cleanup_id}")
+                        cleanup_state = wait_order(executor, cleanup_id)
+                        if str(cleanup_state.get("order_state", "")).lower() != "filled":
+                            raise RuntimeError("CLEANUP_CLOSE_NOT_FILLED")
                     deadline = time.time() + 20
                     while time.time() < deadline and position_size(executor) != 0:
                         time.sleep(1)
