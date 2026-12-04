@@ -167,3 +167,20 @@ def recover_stale_locks(conn, *, account_flat, worker_inactive, allow_legacy=Fal
             "lease_expired": bool(lease and datetime.fromisoformat(lease["expires_at_utc"]) <= now),
         })
     return {"status":"SAFE_HOLD" if held else "SAFE","cleared":cleared,"held":held}
+
+
+TERMINAL_EXECUTION_INTENT_STATUSES = (
+    "COMPLETE",
+    "COMPLETE_RECOVERED",
+    "FAILED_NO_EXCHANGE_ORDER",
+)
+
+def has_unresolved_execution_intents(conn):
+    """Return whether any execution intent is not in a verified terminal state."""
+    placeholders = ",".join("?" for _ in TERMINAL_EXECUTION_INTENT_STATUSES)
+    row = conn.execute(
+        f"SELECT 1 FROM hl_deribit_execution_intents "
+        f"WHERE status NOT IN ({placeholders}) LIMIT 1",
+        TERMINAL_EXECUTION_INTENT_STATUSES,
+    ).fetchone()
+    return row is not None
