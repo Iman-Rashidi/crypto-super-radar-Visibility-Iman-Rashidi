@@ -464,7 +464,15 @@ class DeribitLeaderBasket:
                         continue
                     instrument = self.mirror._instrument(coin)
                     if not instrument:
-                        return self.safe_hold("INSTRUMENT_MAPPING_MISSING",wallet=wallet,coin=coin)
+                        # A source coin without an active supported Deribit future
+                        # is not copied. Preserve any pre-existing allocation's
+                        # explicit instrument mapping for later safe reductions.
+                        prior_allocation = next((x for x in existing
+                            if str(x.get("wallet","")).lower() == wallet
+                            and str(x.get("coin","")).upper() == coin), None)
+                        instrument = prior_allocation.get("instrument_name") if prior_allocation else None
+                    if not instrument:
+                        continue
                     amount = self.mirror._target_amount(coin,now) if now else ZERO
                     signed_amount = amount if new_size>ZERO else (-amount if new_size<ZERO else ZERO)
                     updates[(wallet,coin)] = {"instrument_name":instrument,
