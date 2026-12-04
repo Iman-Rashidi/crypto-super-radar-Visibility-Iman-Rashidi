@@ -19,7 +19,11 @@ on:
       - "independent_radar/deribit_leader_basket.py"
       - "tests/test_deribit_leader_basket.py"
       - "scripts/copytop_deribit_testnet_one_shot.py"
+      - "independent_radar/deribit_journal.py"
+      - "tests/test_deribit_journal.py"
       - "scripts/copytop_deribit_testnet_safety_check.py"
+      - "independent_radar/deribit_journal.py"
+      - "tests/test_deribit_journal.py"
       - ".github/workflows/deribit-testnet-adapter-ci.yml"
       - "scripts/deribit_testnet_readonly_smoke.py"
       - "scripts/deribit_testnet_roundtrip.py"
@@ -53,6 +57,7 @@ jobs:
       - run: python -m unittest discover -s tests -p "test_deribit_testnet_executor.py" -v
       - run: python -m unittest discover -s tests -p "test_copytop_hyperliquid_mirror.py" -v
       - run: python -m unittest discover -s tests -p "test_deribit_leader_basket.py" -v
+      - run: python -m unittest discover -s tests -p "test_deribit_journal.py" -v
       - name: Authenticated Deribit Testnet read-only account smoke test
         env:
           DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
