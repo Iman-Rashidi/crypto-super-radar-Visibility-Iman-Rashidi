@@ -492,7 +492,7 @@ class DeribitTestnetExecutor:
         if mark <= 0 or qty <= 0:
             raise RuntimeError("DERIBIT_ORDER_MARK_UNAVAILABLE")
         if self.normalize_order_amount(instrument_name, qty) != qty:
-            raise RuntimeError("DERIBIT_ORDER_AMOUNT_NOT_ALIGNED_TO_CONTRACT_STEP")
+            raise RuntimeError("DERIBIT_ORDER_AMOUNT_NORMALIZATION_CHANGED")
         kind = str(spec.get("instrument_type") or "").lower()
         if kind == "reversed":
             notional = qty
