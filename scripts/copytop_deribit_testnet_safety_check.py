@@ -179,7 +179,7 @@ def main():
                 "('stage2_copy_test_lock','stage2_copy_cycle_lock')").fetchall()}
             unresolved = [dict(r) for r in conn.execute(
                 "SELECT intent_id,status,error_code,error_detail,created_at,updated_at FROM hl_deribit_execution_intents "
-                "WHERE status NOT IN ('COMPLETE','COMPLETE_RECOVERED','FAILED_NO_EXCHANGE_ORDER')").fetchall()]
+                "WHERE status NOT IN ('COMPLETE','COMPLETE_RECOVERED','FAILED_NO_EXCHANGE_ORDER','SKIPPED_BELOW_MIN','UNSUPPORTED_AMOUNT_STEP')").fetchall()]
             for intent in unresolved:
                 intent["error_code"] = sanitize_error_text(intent.get("error_code"), limit=120)
                 intent["error_detail"] = sanitize_error_text(intent.get("error_detail"))
