@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - independent-radar/telegram-digest-2026-12-01
+      - independent-radar/deribit-copytrader-clean-2026-12-04
     paths:
       - copytop_hyperliquid_mirror.py
       - deribit_testnet_executor.py
@@ -13,6 +14,8 @@ on:
       - tests/test_deribit_testnet_executor.py
       - tests/test_deribit_journal.py
       - tests/test_deribit_leader_basket.py
+      - scripts/deribit_testnet_roundtrip.py
+      - tests/test_deribit_testnet_roundtrip_journal.py
       - .github/workflows/deribit-copytrader-ci.yml
 
 permissions:
@@ -39,3 +42,7 @@ jobs:
         run: python -m unittest discover -s tests -p "test_deribit_leader_basket.py" -v
       - name: Test durable journal
         run: python -m unittest discover -s tests -p "test_deribit_journal.py" -v
+      - name: Compile Stage 9 Testnet round-trip
+        run: python -m py_compile scripts/deribit_testnet_roundtrip.py
+      - name: Test Stage 9 Turso evidence journal
+        run: python -m unittest discover -s tests -p "test_deribit_testnet_roundtrip_journal.py" -v
