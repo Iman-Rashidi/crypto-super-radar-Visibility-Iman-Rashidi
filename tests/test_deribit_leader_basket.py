@@ -62,6 +62,33 @@ class FakeMirror:
     def _set_active_wallet(self,value): pass
 
 
+
+class MultiInstrumentExecutor:
+    def __init__(self):
+        self.positions={"BTC-PERPETUAL":Decimal("10"),"ETH-PERPETUAL":Decimal("10")}
+        self.orders=[]
+        self.fail_instrument="ETH-PERPETUAL"
+    def order_notional_usd(self,instrument,amount):
+        value=Decimal(str(amount))
+        if value>Decimal("50"): raise RuntimeError("USD 50 order cap")
+        return value
+    def _enforce_effective_leverage_cap(self,instrument,amount): return True
+    def get_position(self,instrument): return {"size":str(self.positions.get(instrument,Decimal("0")))}
+    def submit_order(self,*,instrument_name,side,amount,label,reduce_only=False):
+        if instrument_name==self.fail_instrument:
+            raise RuntimeError("simulated second instrument failure")
+        qty=Decimal(str(amount)); delta=qty if side=="buy" else -qty
+        self.positions[instrument_name]=self.positions.get(instrument_name,Decimal("0"))+delta
+        order_id="multi-"+str(len(self.orders)+1)
+        self.orders.append({"instrument":instrument_name,"order_id":order_id,"side":side,
+                            "amount":qty,"label":label,"reduce_only":reduce_only})
+        return {"order":{"order_id":order_id}}
+    def get_order_state(self,order_id):
+        return {"order_state":"filled","filled_amount":str(next(x["amount"] for x in self.orders if x["order_id"]==order_id))}
+    def cancel_order(self,order_id): return {"order_id":order_id}
+    def get_user_trades_by_order(self,order_id): return []
+
+
 class BasketTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory(); self.path=self.tmp.name+"/basket.sqlite"
@@ -136,6 +163,66 @@ class BasketTests(unittest.TestCase):
         self.assertEqual(result["status"],"SAFE_HOLD")
         self.assertEqual(result["reason"],"ORDER_OR_MARGIN_VALIDATION_FAILED")
         self.assertEqual(ex.orders,[])
+
+
+    def seed_two_instruments(self,basket):
+        with basket.mirror.db() as conn:
+            for coin,instrument in (("BTC","BTC-PERPETUAL"),("ETH","ETH-PERPETUAL")):
+                conn.execute("""INSERT INTO hl_deribit_leader_allocations
+                    (wallet,coin,instrument_name,side,target_amount,source_size,updated_at)
+                    VALUES(?,?,?,?,?,?,?)""",("leader-a",coin,instrument,"LONG","10","1","t0"))
+                conn.execute("""INSERT INTO hl_deribit_positions
+                    (wallet,coin,instrument_name,side,target_amount,updated_at)
+                    VALUES(?,?,?,?,?,?)""",("leader-a",coin,instrument,"LONG","10","t0"))
+
+    def test_partial_first_fill_second_failure_survives_restart_without_replay(self):
+        executor=MultiInstrumentExecutor()
+        basket=self.make(executor)
+        self.seed_two_instruments(basket)
+        updates={
+            ("leader-a","BTC"):{"instrument_name":"BTC-PERPETUAL","signed_amount":Decimal("20")},
+            ("leader-a","ETH"):{"instrument_name":"ETH-PERPETUAL","signed_amount":Decimal("20")},
+        }
+        first=basket.reconcile(updates)
+        self.assertEqual(first["status"],"SAFE_HOLD")
+        self.assertEqual(first["orders_submitted"],1)
+        self.assertEqual(len(executor.orders),1)
+        restarted=DeribitLeaderBasket(self.mirror)
+        recovered=restarted.reconcile(updates)
+        self.assertEqual(recovered["status"],"SAFE_HOLD")
+        self.assertEqual(recovered["reason"],"IN_FLIGHT_PARTIAL_OR_AMBIGUOUS_REQUIRES_RECONCILIATION")
+        self.assertEqual(len(executor.orders),1)
+        self.assertEqual(executor.positions["BTC-PERPETUAL"],Decimal("20"))
+        self.assertEqual(executor.positions["ETH-PERPETUAL"],Decimal("10"))
+
+    def test_restart_commits_only_after_exchange_positions_match_all_targets(self):
+        executor=MultiInstrumentExecutor()
+        basket=self.make(executor)
+        self.seed_two_instruments(basket)
+        updates={
+            ("leader-a","BTC"):{"instrument_name":"BTC-PERPETUAL","signed_amount":Decimal("20")},
+            ("leader-a","ETH"):{"instrument_name":"ETH-PERPETUAL","signed_amount":Decimal("20")},
+        }
+        basket.reconcile(updates)
+        # Simulate the second fill being confirmed at the exchange before process restart.
+        executor.positions["ETH-PERPETUAL"]=Decimal("20")
+        restarted=DeribitLeaderBasket(self.mirror)
+        recovered=restarted.recover_inflight()
+        self.assertEqual(recovered["status"],"IN_FLIGHT_RECOVERED_COMMITTED")
+        self.assertEqual(len(executor.orders),1)
+        allocations={row["coin"]:Decimal(row["target_amount"]) for row in restarted.allocations()}
+        self.assertEqual(allocations,{"BTC":Decimal("20"),"ETH":Decimal("20")})
+
+    def test_completed_intent_is_not_replayed(self):
+        executor=FakeExecutor(10)
+        basket=self.make(executor)
+        self.seed(basket,[("leader-a","LONG",10)])
+        result=basket.reconcile({("leader-a","BTC"):{"instrument_name":"BTC-PERPETUAL","signed_amount":20}})
+        self.assertEqual(result["status"],"MIRROR_CYCLE_COMPLETE")
+        restarted=DeribitLeaderBasket(self.mirror)
+        next_result=restarted.reconcile({})
+        self.assertEqual(next_result["status"],"MIRROR_CYCLE_COMPLETE")
+        self.assertEqual(len(executor.orders),1)
 
     def test_selects_maximum_five_from_ten(self):
         rows=[({"address":f"leader-{i}"},{"profile":{"metrics":{"score":i,"profitFactor":2,"maxDd30dPct":4}}},{}) for i in range(10)]
