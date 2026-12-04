@@ -237,8 +237,7 @@ class CopyTopHyperliquidMirror:
             })
         return positions
 
-    @staticmethod
-    def _derive_official_metrics(row, positions, fills):
+    def _derive_official_metrics(self, row, positions, fills):
         supplied = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
         score = supplied.get("score", row.get("score"))
         drawdown = supplied.get("maxDd30dPct", row.get("maxDd30dPct"))
@@ -250,10 +249,20 @@ class CopyTopHyperliquidMirror:
         last_fill = (datetime.fromtimestamp(max(fill_times) / 1000, timezone.utc).isoformat()
                      if fill_times else None)
         supplied_leverage = supplied.get("leverageUsual", row.get("leverageUsual"))
+        def has_deribit_market(position):
+            coin = str(position.get("coin") or "").upper()
+            if not coin or position.get("dex") or ":" in coin:
+                return False
+            resolver = getattr(self.executor, "resolve_instrument", None)
+            if callable(resolver):
+                try:
+                    return bool(resolver(coin))
+                except (ValueError, RuntimeError):
+                    return False
+            return coin in (getattr(self.executor, "instrument_map", {}) or {})
         current_leverage = max((
             _decimal(x.get("leverage")) for x in positions
-            if not str(x.get("dex") or "")
-            and _decimal(x.get("size")) != 0
+            if has_deribit_market(x) and _decimal(x.get("size")) != 0
         ), default=Decimal("0"))
         return {
             "score": score if score is not None else 0,
@@ -437,8 +446,7 @@ class CopyTopHyperliquidMirror:
         mapping = getattr(self.executor, "instrument_map", {}) or {}
         return mapping.get(coin)
 
-    @staticmethod
-    def _source_position_map(live):
+    def _source_position_map(self, live):
         result = {}
         for pos in live.get("positions") or []:
             if not isinstance(pos, dict):
@@ -446,7 +454,16 @@ class CopyTopHyperliquidMirror:
             coin = str(pos.get("coin") or "").upper()
             dex = str(pos.get("dex") or "")
             size = _decimal(pos.get("size"))
-            if dex or size == 0:
+            if dex or ":" in coin or size == 0:
+                continue
+            resolver = getattr(self.executor, "resolve_instrument", None)
+            if callable(resolver):
+                try:
+                    if not resolver(coin):
+                        continue
+                except (ValueError, RuntimeError):
+                    continue
+            elif coin not in (getattr(self.executor, "instrument_map", {}) or {}):
                 continue
             mark = _decimal(pos.get("markPx"))
             value = abs(_decimal(pos.get("positionValue"))) or abs(size * mark)
