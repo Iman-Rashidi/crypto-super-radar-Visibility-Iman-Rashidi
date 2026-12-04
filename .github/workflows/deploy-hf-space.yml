@@ -8,6 +8,7 @@ on:
       - independent-radar/telegram-digest-2026-12-01
       - independent-radar/stage2-evidence-journal-2026-12-01
     paths:
+      - .github/workflows/deploy-hf-space.yml
       - app.py
       - copytop_hyperliquid_mirror.py
       - deribit_testnet_executor.py
@@ -25,6 +26,7 @@ on:
       - tests/test_independent_radar_telegram_digest.py
       - tests/test_copytop_hyperliquid_mirror.py
       - tests/test_deribit_testnet_executor.py
+      - tests/test_deribit_leader_basket.py
       - scripts/rebuild_source_archive.py
   workflow_dispatch:
 
