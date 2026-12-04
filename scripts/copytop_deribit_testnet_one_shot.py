@@ -155,10 +155,10 @@ def main():
             conn.execute("""INSERT INTO hl_mirror_meta(key,value)
                 VALUES('stage2_copy_test_lock',?)
                 ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (lock_token,))
+            lock_acquired = True
             conn.execute("""INSERT INTO hl_mirror_meta(key,value)
                 VALUES('stage2_basket_armed','0')
                 ON CONFLICT(key) DO UPDATE SET value='0'""")
-            lock_acquired = True
 
         mirror._one_shot_lock_token = lock_token
         # Wait for the distributed cycle lease to clear; never race an already-running HF poll.
