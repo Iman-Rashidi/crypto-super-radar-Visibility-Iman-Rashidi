@@ -734,9 +734,9 @@ class CopyTopHyperliquidMirror:
                 diagnostic = {key: result.get(key) for key in
                     ("status", "reason", "intent_id", "instrument", "error_type",
                      "error_code", "error_detail", "orders_submitted")}
-                if diagnostic.get("error_detail"):
-                    from independent_radar.deribit_journal import sanitize_error_text
-                    diagnostic["error_detail"] = sanitize_error_text(diagnostic["error_detail"])
+                from independent_radar.deribit_journal import sanitize_error_text
+                diagnostic["error_code"] = sanitize_error_text(diagnostic.get("error_code"), limit=120)
+                diagnostic["error_detail"] = sanitize_error_text(diagnostic.get("error_detail"))
                 print("COPYTOP_DERIBIT_CYCLE_RESULT:" +
                       json.dumps(diagnostic, ensure_ascii=False, sort_keys=True), flush=True)
             return result
