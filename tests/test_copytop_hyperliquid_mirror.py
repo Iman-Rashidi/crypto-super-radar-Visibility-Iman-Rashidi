@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from unittest.mock import patch
 import requests
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
@@ -362,6 +363,18 @@ class HyperliquidMirrorTests(unittest.TestCase):
         mirror = self.make_mirror({WALLET_A: p})
         result = mirror.cycle()
         self.assertEqual(result["source_positions"], 0)
+
+    def test_execution_fails_closed_without_durable_turso_storage(self):
+        with patch("copytop_hyperliquid_mirror.storage_backend", return_value="LOCAL_SQLITE"):
+            mirror = CopyTopHyperliquidMirror(
+                self.db_path, session=FakeSession({WALLET_A: profile(WALLET_A)}),
+                executor=self.executor, execute_enabled=True,
+                now_fn=lambda: self.now, sleeper=lambda _: None,
+                require_durable_storage=True,
+            )
+        self.assertFalse(mirror.execute_enabled)
+        self.assertEqual(mirror.execution_gate_error, "DURABLE_TURSO_STORAGE_REQUIRED")
+        self.assertEqual(mirror.storage_backend, "LOCAL_SQLITE")
 
     def test_execution_requires_explicit_order_gate(self):
         mirror = CopyTopHyperliquidMirror(
