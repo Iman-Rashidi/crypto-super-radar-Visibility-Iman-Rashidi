@@ -157,7 +157,7 @@ class HyperliquidMirrorTests(unittest.TestCase):
     def make_mirror(self, profiles, execute=False):
         return CopyTopHyperliquidMirror(
             self.db_path, session=FakeSession(profiles), executor=self.executor,
-            execute_enabled=execute, now_fn=lambda: self.now,
+            execute_enabled=execute, require_durable_storage=False, now_fn=lambda: self.now,
             sleeper=lambda _: None,
         )
 
@@ -233,7 +233,8 @@ class HyperliquidMirrorTests(unittest.TestCase):
         session = FakeSession({WALLET_A: p})
         mirror = CopyTopHyperliquidMirror(
             self.db_path, session=session, executor=self.executor,
-            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None,
+            execute_enabled=True,
+            require_durable_storage=False, now_fn=lambda: self.now, sleeper=lambda _: None,
         )
         mirror.cycle()  # empty baseline
         p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
@@ -265,7 +266,8 @@ class HyperliquidMirrorTests(unittest.TestCase):
 
         armed = CopyTopHyperliquidMirror(
             self.db_path, session=session, executor=self.executor,
-            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None,
+            execute_enabled=True,
+            require_durable_storage=False, now_fn=lambda: self.now, sleeper=lambda _: None,
         )
         rearm = armed.cycle()
         self.assertEqual(rearm["status"], "MIRROR_ARMED_BASELINE_RECORDED_NO_CHASE")
@@ -296,7 +298,8 @@ class HyperliquidMirrorTests(unittest.TestCase):
         session = FakeSession({WALLET_A: p})
         mirror = CopyTopHyperliquidMirror(
             self.db_path, session=session, executor=self.executor,
-            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None,
+            execute_enabled=True,
+            require_durable_storage=False, now_fn=lambda: self.now, sleeper=lambda _: None,
         )
         mirror.cycle()
         p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
@@ -313,7 +316,8 @@ class HyperliquidMirrorTests(unittest.TestCase):
         session = FakeSession({WALLET_A: p})
         mirror = CopyTopHyperliquidMirror(
             self.db_path, session=session, executor=self.executor,
-            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None,
+            execute_enabled=True,
+            require_durable_storage=False, now_fn=lambda: self.now, sleeper=lambda _: None,
         )
         mirror.cycle()
         p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
@@ -369,8 +373,8 @@ class HyperliquidMirrorTests(unittest.TestCase):
             mirror = CopyTopHyperliquidMirror(
                 self.db_path, session=FakeSession({WALLET_A: profile(WALLET_A)}),
                 executor=self.executor, execute_enabled=True,
-                now_fn=lambda: self.now, sleeper=lambda _: None,
                 require_durable_storage=True,
+                now_fn=lambda: self.now, sleeper=lambda _: None,
             )
         self.assertFalse(mirror.execute_enabled)
         self.assertEqual(mirror.execution_gate_error, "DURABLE_TURSO_STORAGE_REQUIRED")
@@ -381,6 +385,7 @@ class HyperliquidMirrorTests(unittest.TestCase):
             self.db_path, session=FakeSession({WALLET_A: profile(WALLET_A)}),
             executor=type("LockedExecutor", (), {"orders_enabled": False})(),
             execute_enabled=True,
+            require_durable_storage=False,
         )
         self.assertFalse(mirror.execute_enabled)
         self.assertEqual(mirror.execution_gate_error, "DERIBIT_TESTNET_ORDER_GATE_CLOSED")
@@ -419,7 +424,8 @@ class HyperliquidMirrorTests(unittest.TestCase):
         p = profile(WALLET_A)
         session = FakeSession({WALLET_A: p})
         mirror = CopyTopHyperliquidMirror(self.db_path, session=session, executor=self.executor,
-            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None)
+            execute_enabled=True,
+            require_durable_storage=False, now_fn=lambda: self.now, sleeper=lambda _: None)
         mirror.cycle()
         p["live"]["positions"] = [self.source_position(size="0.1", value="100", mark="1000")]
         mirror.cycle()
@@ -434,7 +440,8 @@ class HyperliquidMirrorTests(unittest.TestCase):
         session = FakeSession({WALLET_A: p})
         mirror = CopyTopHyperliquidMirror(
             self.db_path, session=session, executor=self.executor,
-            execute_enabled=True, now_fn=lambda: self.now, sleeper=lambda _: None,
+            execute_enabled=True,
+            require_durable_storage=False, now_fn=lambda: self.now, sleeper=lambda _: None,
             api_request_interval=0,
         )
         mirror.cycle()  # initial baseline
@@ -535,6 +542,33 @@ class HyperliquidMirrorTests(unittest.TestCase):
         result = self.make_mirror({WALLET_A: p}).cycle()
         self.assertEqual(result["status"], "NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT")
         self.assertEqual(result["leader_decisions"][0]["decision"], "REJECTED_LAST_FILL_OUTSIDE_24H")
+
+    def test_dynamically_mapped_deribit_future_is_eligible_beyond_legacy_symbols(self):
+        # The exchange adapter may discover any active supported Deribit future.
+        self.executor.instrument_map["DOGE"] = "DOGE_USDC-PERPETUAL"
+        p = profile(WALLET_A, [
+            self.source_position(coin="DOGE", size="100", value="100", mark="1", leverage=2),
+            self.source_position(coin="BTC", size="0.01", value="600", mark="60000", leverage=2),
+        ])
+        mirror = self.make_mirror({WALLET_A: p})
+        result = mirror.cycle()
+        self.assertEqual(result["selected_wallet"], WALLET_A)
+        self.assertEqual(result["source_positions"], 2)
+        self.assertEqual(result["leader_decisions"][0]["decision"], "ELIGIBLE")
+
+    def test_dynamic_deribit_future_above_source_leverage_limit_is_rejected(self):
+        self.executor.instrument_map["DOGE"] = "DOGE_USDC-PERPETUAL"
+        p = profile(WALLET_A, [
+            self.source_position(coin="DOGE", size="100", value="100", mark="1", leverage=26),
+        ])
+        p["profile"]["metrics"]["leverageUsual"] = 25
+        result = self.make_mirror({WALLET_A: p}).cycle()
+        self.assertEqual(result["status"], "NO_ELIGIBLE_HYPERLIQUID_TRADER_EXIT")
+        self.assertEqual(
+            result["leader_decisions"][0]["decision"],
+            "REJECTED_USUAL_LEVERAGE_ABOVE_LIMIT",
+        )
+        self.assertEqual(self.executor.orders, [])
 
     def test_altcoin_positions_are_ignored_not_disqualifying(self):
         p = profile(WALLET_A, [

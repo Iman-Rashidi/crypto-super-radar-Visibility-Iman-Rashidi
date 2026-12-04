@@ -1,0 +1,117 @@
+name: Independent Radar — Deribit Testnet Adapter CI
+# Manual-only Stage 9. All order submission remains Testnet-only and explicitly gated.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_testnet_order:
+        description: "Authorize exactly one minimum-size BTC-PERPETUAL Testnet buy and immediate reduce-only close (max $50, account leverage <=3x)"
+        required: true
+        type: boolean
+        default: false
+
+concurrency:
+  group: stage9-deribit-testnet-one-shot
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated Testnet dependencies
+        run: python -m pip install --disable-pip-version-check "websockets>=12.0" "requests>=2.31" turso_serverless
+      - name: Compile Stage 9 execution and journal modules
+        run: python -m py_compile deribit_testnet_executor.py scripts/deribit_testnet_roundtrip.py crypto_super_radar/database.py
+      - name: Test Deribit Testnet executor
+        run: python -m unittest discover -s tests -p "test_deribit_testnet_executor.py" -v
+      - name: Test Stage 9 Turso evidence journal
+        run: python -m unittest discover -s tests -p "test_deribit_testnet_roundtrip_journal.py" -v
+      - name: Read-only Stage 9 account and Turso preflight
+        env:
+          DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
+          DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
+          DERIBIT_TESTNET_ORDERS_ENABLED: "false"
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          PYTHONPATH: .
+        run: |
+          python - <<'PY'
+          from decimal import Decimal
+          from crypto_super_radar.database import connect_database, storage_backend
+          from deribit_testnet_executor import DeribitTestnetExecutor
+          from scripts.deribit_testnet_roundtrip import (
+              INSTRUMENT, CURRENCY, STAGE9_RUN_KEY, STAGE9_TABLE,
+              ensure_stage9_journal, position_size,
+          )
+          if storage_backend() != "TURSO_CLOUD_SQLITE":
+              raise SystemExit("PREFLIGHT_BLOCKED: durable Turso unavailable")
+          db = connect_database()
+          try:
+              ensure_stage9_journal(db)
+              existing = db.execute(
+                  f"SELECT status FROM {STAGE9_TABLE} WHERE run_key=?",
+                  (STAGE9_RUN_KEY,),
+              ).fetchone()
+              if existing:
+                  raise SystemExit("PREFLIGHT_BLOCKED: one-shot Stage 9 key already consumed")
+          finally:
+              db.close()
+          ex = DeribitTestnetExecutor(
+              instrument_map={"smoke-test": INSTRUMENT}, orders_enabled=False
+          )
+          try:
+              auth = ex.authenticate()
+              if auth.get("status") != "AUTHENTICATED_TESTNET":
+                  raise SystemExit("PREFLIGHT_BLOCKED: Testnet authentication failed")
+              if position_size(ex) != 0:
+                  raise SystemExit("PREFLIGHT_BLOCKED: existing BTC-PERPETUAL position")
+              orders = ex._rpc(
+                  "private/get_open_orders_by_currency",
+                  {"currency": CURRENCY, "kind": "future"},
+                  authenticated=True,
+              )
+              if not isinstance(orders, list) or any(
+                  row.get("instrument_name") == INSTRUMENT for row in orders
+              ):
+                  raise SystemExit("PREFLIGHT_BLOCKED: BTC-PERPETUAL open order exists or response invalid")
+              spec = ex.instrument_details(INSTRUMENT)
+              if spec.get("state") != "open" or spec.get("is_active") is not True:
+                  raise SystemExit("PREFLIGHT_BLOCKED: instrument inactive")
+              amount = Decimal(str(spec.get("min_trade_amount")))
+              notional = ex.order_notional_usd(INSTRUMENT, amount)
+              if amount <= 0 or notional > Decimal("50"):
+                  raise SystemExit("PREFLIGHT_BLOCKED: order size invalid or above $50")
+              leverage = ex.effective_leverage_snapshot(INSTRUMENT, amount)
+              if leverage["effective_leverage"] > Decimal("3"):
+                  raise SystemExit("PREFLIGHT_BLOCKED: account leverage would exceed 3x")
+              if leverage["available_funds_usd"] < notional / Decimal("3"):
+                  raise SystemExit("PREFLIGHT_BLOCKED: insufficient available margin")
+              print("STAGE9_READ_ONLY_PREFLIGHT=PASS")
+              print("INSTRUMENT=BTC-PERPETUAL")
+              print("MAX_ORDER_USD=50")
+              print("MAX_EFFECTIVE_LEVERAGE=3x")
+              print("TURSO_ONE_SHOT_KEY=AVAILABLE")
+          finally:
+              ex.close()
+          PY
+      # This is the only order-submitting step. GitHub requires the explicit
+      # boolean input, exact branch, and all prior read-only/test steps to pass.
+      - name: One-off BTC-PERPETUAL Testnet entry and reduce-only exit
+        if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/independent-radar/stage9-turso-evidence-stacked-2026-12-04' && inputs.confirm_testnet_order == true }}
+        env:
+          DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
+          DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
+          DERIBIT_TESTNET_ORDERS_ENABLED: "true"
+          CONFIRM_TESTNET_ORDER: "I_CONFIRM_TESTNET_ORDER"
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          PYTHONPATH: .
+        run: python scripts/deribit_testnet_roundtrip.py

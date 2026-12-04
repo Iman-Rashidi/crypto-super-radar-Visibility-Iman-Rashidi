@@ -278,7 +278,11 @@ class DeribitTestnetExecutor:
         equity_usd = Decimal("0")
         margin_balance_usd = Decimal("0")
         available_usd = Decimal("0")
-        cross_collateral = any(row.get("cross_collateral_enabled") is True for row in summaries)
+        cross_flags = {row.get("cross_collateral_enabled") for row in summaries
+                       if isinstance(row, dict) and row.get("cross_collateral_enabled") is not None}
+        if len(cross_flags) != 1:
+            raise RuntimeError("DERIBIT_CROSS_COLLATERAL_STATUS_INCONSISTENT")
+        cross_collateral = (cross_flags == {True})
         if cross_collateral:
             summary = next((row for row in summaries
                             if row.get("total_margin_balance_usd") is not None
@@ -310,9 +314,10 @@ class DeribitTestnetExecutor:
             raise RuntimeError("DERIBIT_ACCOUNT_MARGIN_UNAVAILABLE")
 
         open_notional_usd = Decimal("0")
-        for currency in currencies:
-            # Options are not safely comparable with linear/inverse futures notional here.
-            # Any open option exposure therefore blocks new entries until explicitly handled.
+        position_currencies = currencies if cross_collateral else (settlement_currency,)
+        for currency in position_currencies:
+            # Options are unsupported in this futures-only leverage model. In an
+            # isolated account, inspect only options in the target settlement pool.
             for option_position in self.get_positions(currency, "option"):
                 if isinstance(option_position, dict) and abs(self._decimal(option_position.get("size"), "option_position_size")) > 0:
                     raise RuntimeError("DERIBIT_UNSUPPORTED_OPTION_EXPOSURE")
@@ -326,16 +331,17 @@ class DeribitTestnetExecutor:
                 spec = self._rpc("public/get_instrument", {"instrument_name": name})
                 if not isinstance(spec, dict):
                     raise RuntimeError("DERIBIT_POSITION_INSTRUMENT_UNAVAILABLE")
+                position_settlement = str(position.get("settlement_currency") or spec.get("settlement_currency") or currency).upper()
+                if not cross_collateral and position_settlement != settlement_currency:
+                    continue
                 mark = self._decimal(position.get("mark_price") or spec.get("settlement_price"), "position_mark_price")
                 if mark <= 0:
                     raise RuntimeError("DERIBIT_POSITION_MARK_UNAVAILABLE")
                 contract_type = str(spec.get("instrument_type") or "").lower()
                 if contract_type == "reversed":
-                    # Inverse futures position size is already denominated in USD contracts.
                     notional_usd = size
                 elif contract_type == "linear":
-                    settlement = str(position.get("settlement_currency") or spec.get("settlement_currency") or currency)
-                    notional_usd = size * mark * self._currency_usd_rate(settlement)
+                    notional_usd = size * mark * self._currency_usd_rate(position_settlement)
                 else:
                     raise RuntimeError("DERIBIT_POSITION_CONTRACT_TYPE_UNSUPPORTED")
                 open_notional_usd += notional_usd

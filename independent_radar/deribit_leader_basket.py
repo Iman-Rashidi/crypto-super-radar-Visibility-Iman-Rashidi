@@ -377,7 +377,21 @@ class DeribitLeaderBasket:
                     conn.execute("""UPDATE hl_deribit_execution_intents SET status='SAFE_HOLD',
                         error_code=?,error_detail=?,updated_at=? WHERE intent_id=?""",
                         (error_code,error_detail,datetime.now(timezone.utc).isoformat(),intent_id))
-                return self.safe_hold("ORDER_OR_MARGIN_VALIDATION_FAILED",intent_id=intent_id,
+                normalized_detail = detail.upper()
+                if ("DERIBIT_EFFECTIVE_LEVERAGE_LIMIT_EXCEEDED" in normalized_detail
+                        or "EFFECTIVE LEVERAGE EXCEEDS" in normalized_detail):
+                    reason = "LEVERAGE_LIMIT_EXCEEDED"
+                elif ("DERIBIT_AVAILABLE_MARGIN_INSUFFICIENT" in normalized_detail
+                        or "INSUFFICIENT AVAILABLE MARGIN" in normalized_detail):
+                    reason = "INSUFFICIENT_MARGIN"
+                elif ("DERIBIT_ORDER_USD_CAP_EXCEEDED" in normalized_detail
+                        or "USD 50 ORDER CAP" in normalized_detail):
+                    reason = "ORDER_USD_CAP_EXCEEDED"
+                elif "DERIBIT_API_REJECTED_" in normalized_detail:
+                    reason = "EXCHANGE_ORDER_REJECTED"
+                else:
+                    reason = "ORDER_VALIDATION_FAILED"
+                return self.safe_hold(reason,intent_id=intent_id,
                     instrument=instrument,error_type=type(exc).__name__,error_code=error_code,
                     error_detail=error_detail,orders_submitted=submitted)
         self._commit_proposed_json(json.dumps(proposed_rows,sort_keys=True))

@@ -397,9 +397,9 @@ class Tests(unittest.TestCase):
         e._rpc = rpc
         snapshot = e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
         self.assertEqual(snapshot["equity_usd"], Decimal("500"))
-        self.assertEqual(snapshot["open_notional_usd"], Decimal("120"))
+        self.assertEqual(snapshot["open_notional_usd"], Decimal("100"))
         self.assertEqual(snapshot["proposed_order_notional_usd"], Decimal("10"))
-        self.assertEqual(snapshot["effective_leverage"], Decimal("130") / Decimal("500"))
+        self.assertEqual(snapshot["effective_leverage"], Decimal("110") / Decimal("500"))
 
     def test_order_submission_locked(self):
         e=DeribitTestnetExecutor(client_id="id",client_secret="secret")
@@ -479,6 +479,66 @@ class Tests(unittest.TestCase):
         )
         with self.assertRaisesRegex(RuntimeError, "SETTLEMENT_MARGIN_SUMMARY_MISSING:BTC"):
             e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
+
+    def test_non_cross_margin_ignores_positions_in_other_settlement_pools(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"})
+        e.account_summaries = lambda: [
+            {"currency":"BTC","equity":"1","margin_balance":"1",
+             "available_funds":"1","initial_margin":"0","cross_collateral_enabled":False},
+            {"currency":"ETH","equity":"1000","margin_balance":"1000",
+             "available_funds":"1000","initial_margin":"0","cross_collateral_enabled":False},
+        ]
+        e._currency_usd_rate = lambda currency: Decimal("50000") if currency == "BTC" else Decimal("3000")
+        def positions(currency, kind):
+            if kind == "option": return []
+            if currency == "BTC":
+                return [{"instrument_name":"BTC-PERPETUAL","size":"10",
+                         "mark_price":"50000","settlement_currency":"BTC"}]
+            if currency == "ETH":
+                return [{"instrument_name":"ETH-PERPETUAL","size":"100",
+                         "mark_price":"3000","settlement_currency":"ETH"}]
+            return []
+        e.get_positions = positions
+        def rpc(method, params, authenticated=False):
+            if method == "public/get_instrument":
+                if params["instrument_name"] == "BTC-PERPETUAL":
+                    return {"instrument_type":"reversed","settlement_currency":"BTC"}
+                return {"instrument_type":"reversed","settlement_currency":"ETH"}
+            if method == "public/ticker": return {"mark_price":"50000"}
+            raise AssertionError(method)
+        e._rpc = rpc
+        snapshot = e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
+        self.assertEqual(snapshot["open_notional_usd"], Decimal("10"))
+        self.assertEqual(snapshot["effective_leverage"], Decimal("0.0004"))
+
+    def test_cross_collateral_includes_positions_across_settlement_pools(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"})
+        e.account_summaries = lambda: [
+            {"currency":"BTC","cross_collateral_enabled":True,
+             "total_margin_balance_usd":"1000","total_initial_margin_usd":"100",
+             "total_equity_usd":"1200"},
+            {"currency":"ETH","cross_collateral_enabled":True,
+             "total_margin_balance_usd":"1000","total_initial_margin_usd":"100",
+             "total_equity_usd":"1200"},
+        ]
+        e.get_positions = lambda currency, kind: (
+            [{"instrument_name":"ETH-PERPETUAL","size":"2","mark_price":"100",
+              "settlement_currency":"ETH"}] if kind == "future" and currency == "ETH" else []
+        )
+        def rpc(method, params, authenticated=False):
+            if method == "public/get_instrument":
+                if params["instrument_name"] == "BTC-PERPETUAL":
+                    return {"instrument_type":"reversed","settlement_currency":"BTC"}
+                return {"instrument_type":"linear","settlement_currency":"ETH"}
+            if method == "public/ticker": return {"mark_price":"50000"}
+            raise AssertionError(method)
+        e._rpc = rpc
+        e._currency_usd_rate = lambda currency: Decimal("1")
+        snapshot = e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
+        self.assertEqual(snapshot["open_notional_usd"], Decimal("200"))
+        self.assertEqual(snapshot["effective_leverage"], Decimal("0.21"))
 
     def test_settlement_currency_missing_margin_fields_blocks_entry(self):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",

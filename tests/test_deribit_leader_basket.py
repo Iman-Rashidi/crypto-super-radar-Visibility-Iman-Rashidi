@@ -182,7 +182,7 @@ class BasketTests(unittest.TestCase):
         ex=FakeExecutor(10,margin_error=True); basket=self.make(ex); self.seed(basket,[("leader-a","LONG",10)])
         result=basket.reconcile({("leader-a","BTC"):{"instrument_name":"BTC-PERPETUAL","signed_amount":20}})
         self.assertEqual(result["status"],"SAFE_HOLD")
-        self.assertEqual(result["reason"],"ORDER_OR_MARGIN_VALIDATION_FAILED")
+        self.assertEqual(result["reason"],"LEVERAGE_LIMIT_EXCEEDED")
         self.assertEqual(len(basket.allocations()),1)
 
     def test_order_over_50_usd_is_blocked(self):
@@ -190,7 +190,7 @@ class BasketTests(unittest.TestCase):
         self.seed(basket,[("leader-a","LONG",10)])
         result=basket.reconcile({("leader-a","BTC"):{"instrument_name":"BTC-PERPETUAL","signed_amount":70}})
         self.assertEqual(result["status"],"SAFE_HOLD")
-        self.assertEqual(result["reason"],"ORDER_OR_MARGIN_VALIDATION_FAILED")
+        self.assertEqual(result["reason"],"ORDER_USD_CAP_EXCEEDED")
         self.assertEqual(ex.orders,[])
 
 
