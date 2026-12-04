@@ -143,6 +143,24 @@ def main() -> int:
         if open_orders:
             raise DeribitError("PREEXISTING_OPEN_ORDER_DETECTED_ABORTED")
 
+        # BTC is the settlement/margin currency for the inverse BTC perpetual.
+        # Deribit uses the account's existing BTC collateral automatically;
+        # no balance value is passed as an order parameter.
+        account = client.rpc("private/get_account_summary", {
+            "currency": "BTC"
+        }, authenticated=True)
+        available_funds_btc = dec(account.get("available_funds"))
+        result["btc_account"] = {
+            "currency": account.get("currency", "BTC"),
+            "available_funds_btc": str(available_funds_btc),
+            "initial_margin_btc": str(dec(account.get("initial_margin"))),
+            "maintenance_margin_btc": str(dec(account.get("maintenance_margin"))),
+            "cross_collateral_enabled": account.get("cross_collateral_enabled"),
+        }
+        print(f"BTC_AVAILABLE_FUNDS={available_funds_btc}", flush=True)
+        if available_funds_btc <= 0:
+            raise DeribitError("NO_AVAILABLE_BTC_MARGIN_FUNDS")
+
         label = "demo10-open-" + uuid.uuid4().hex[:16]
         result["open_label"] = label
         entry_submitted = True
