@@ -11,6 +11,7 @@ import json
 import os
 import sqlite3
 from contextlib import contextmanager
+from crypto_super_radar.database import connect_database
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -44,7 +45,7 @@ class PaperMirrorEngine:
         root = Path(os.getenv("INDEPENDENT_RADAR_DATA_DIR", "./independent_radar_data"))
         root.mkdir(parents=True, exist_ok=True)
         self.path = str(db_path or os.getenv("INDEPENDENT_RADAR_MIRROR_DB_PATH", root / "smart_wallet_mirror.sqlite3"))
-        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        if not (os.getenv("TURSO_DATABASE_URL") and os.getenv("TURSO_AUTH_TOKEN")): Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.copytop = copytop
         self.session = session or requests.Session()
         self.init_db()
@@ -64,7 +65,6 @@ class PaperMirrorEngine:
 
     def init_db(self):
         with self.db() as c:
-            c.execute("PRAGMA journal_mode=WAL")
             c.execute("""CREATE TABLE IF NOT EXISTS paper_traders(
                 wallet TEXT PRIMARY KEY, label TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ACTIVE',
                 loss_streak INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)""")

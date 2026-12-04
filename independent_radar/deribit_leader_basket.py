@@ -5,6 +5,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from decimal import Decimal
+import uuid
 
 ZERO = Decimal("0")
 EPSILON = Decimal("0.00000001")
@@ -61,6 +62,87 @@ class DeribitLeaderBasket:
             rows = conn.execute("SELECT * FROM hl_deribit_leader_allocations ORDER BY wallet,coin").fetchall()
         return [dict(row) for row in rows]
 
+    def _init_execution_journal(self):
+        with self.mirror.db() as conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_execution_intents(
+                intent_id TEXT PRIMARY KEY, status TEXT NOT NULL, plan_json TEXT NOT NULL,
+                proposed_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                error_code TEXT NOT NULL DEFAULT '')""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_execution_orders(
+                intent_id TEXT NOT NULL, instrument_name TEXT NOT NULL, client_label TEXT NOT NULL,
+                order_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, before_size TEXT NOT NULL,
+                target_size TEXT NOT NULL, side TEXT NOT NULL, amount TEXT NOT NULL,
+                reduce_only INTEGER NOT NULL, filled_amount TEXT NOT NULL DEFAULT '0',
+                updated_at TEXT NOT NULL, PRIMARY KEY(intent_id,instrument_name))""")
+
+    def _commit_proposed_json(self, proposed_json):
+        rows = json.loads(proposed_json)
+        stamp = datetime.now(timezone.utc).isoformat()
+        with self.mirror.db() as conn:
+            conn.execute("DELETE FROM hl_deribit_leader_allocations")
+            conn.execute("DELETE FROM hl_deribit_positions")
+            for row in rows:
+                if abs(dec(row["signed_amount"])) <= EPSILON:
+                    continue
+                side = "LONG" if dec(row["signed_amount"]) > ZERO else "SHORT"
+                amount = abs(dec(row["signed_amount"]))
+                conn.execute("""INSERT INTO hl_deribit_leader_allocations
+                    (wallet,coin,instrument_name,side,target_amount,source_size,updated_at)
+                    VALUES(?,?,?,?,?,?,?)""",
+                    (row["wallet"],row["coin"],row["instrument_name"],side,str(amount),
+                     str(row.get("source_size") or "0"),stamp))
+                conn.execute("""INSERT INTO hl_deribit_positions
+                    (wallet,coin,instrument_name,side,target_amount,updated_at)
+                    VALUES(?,?,?,?,?,?)""",
+                    (row["wallet"],row["coin"],row["instrument_name"],side,str(amount),stamp))
+
+    def recover_inflight(self):
+        self._init_execution_journal()
+        with self.mirror.db() as conn:
+            intent = conn.execute("""SELECT * FROM hl_deribit_execution_intents
+                WHERE status NOT IN ('COMPLETE','COMPLETE_RECOVERED')
+                ORDER BY created_at DESC LIMIT 1""").fetchone()
+        if not intent:
+            return None
+        plan = json.loads(intent["plan_json"])
+        observed = []
+        all_at_target = True
+        try:
+            for step in plan:
+                actual = dec(self.mirror.executor.get_position(step["instrument_name"]).get("size"))
+                observed.append({"instrument":step["instrument_name"],"actual":str(actual),
+                                 "before":step["before_size"],"target":step["target_size"]})
+                if abs(actual-dec(step["target_size"])) > EPSILON:
+                    all_at_target = False
+        except Exception as exc:
+            return self.safe_hold("IN_FLIGHT_RECOVERY_EXCHANGE_UNAVAILABLE",
+                                  intent_id=intent["intent_id"],error=type(exc).__name__)
+        with self.mirror.db() as conn:
+            journal_orders = [dict(x) for x in conn.execute(
+                "SELECT instrument_name,order_id,status FROM hl_deribit_execution_orders WHERE intent_id=?",
+                (intent["intent_id"],))]
+        journal_complete = (len(journal_orders) == len(plan) and
+            all(x.get("order_id") and x.get("status") == "FILLED" for x in journal_orders))
+        if all_at_target and journal_complete:
+            self._commit_proposed_json(intent["proposed_json"])
+            with self.mirror.db() as conn:
+                conn.execute("""UPDATE hl_deribit_execution_intents
+                    SET status='COMPLETE_RECOVERED',updated_at=? WHERE intent_id=?""",
+                    (datetime.now(timezone.utc).isoformat(),intent["intent_id"]))
+            return {"status":"IN_FLIGHT_RECOVERED_COMMITTED","intent_id":intent["intent_id"],
+                    "orders_submitted":0,"reconciliation":observed}
+        with self.mirror.db() as conn:
+            orders = [dict(x) for x in conn.execute(
+                "SELECT instrument_name,order_id,status,filled_amount FROM hl_deribit_execution_orders WHERE intent_id=?",
+                (intent["intent_id"],))]
+            conn.execute("""UPDATE hl_deribit_execution_intents SET status='SAFE_HOLD',
+                error_code='PARTIAL_OR_AMBIGUOUS_AFTER_RESTART',updated_at=? WHERE intent_id=?""",
+                (datetime.now(timezone.utc).isoformat(),intent["intent_id"]))
+        return self.safe_hold("IN_FLIGHT_PARTIAL_OR_AMBIGUOUS_REQUIRES_RECONCILIATION",
+            intent_id=intent["intent_id"],orders_submitted=sum(1 for x in orders if x["order_id"]),
+            orders=orders,reconciliation=observed)
+
+
     @staticmethod
     def signed(row):
         amount = abs(dec(row.get("target_amount")))
@@ -80,6 +162,9 @@ class DeribitLeaderBasket:
                 "execution_enabled":bool(self.mirror.execute_enabled),**details}
 
     def reconcile(self, updates=None, remove_wallets=None):
+        pending = self.recover_inflight()
+        if pending is not None:
+            return pending
         updates = updates or {}
         removed = {str(w).lower() for w in (remove_wallets or [])}
         current_rows = self.allocations()
@@ -141,8 +226,13 @@ class DeribitLeaderBasket:
         except Exception as exc:
             return self.safe_hold("EXCHANGE_POSITION_UNAVAILABLE",error=type(exc).__name__)
 
-        submitted = 0
-        position_changes = []
+
+        stamp = datetime.now(timezone.utc).isoformat()
+        plan, proposed_rows = [], []
+        for key,row in proposed.items():
+            proposed_rows.append({"wallet":key[0],"coin":key[1],
+                "instrument_name":row["instrument_name"],"signed_amount":str(row["signed"]),
+                "source_size":str(row.get("source_size") or "0")})
         for instrument in instruments:
             before,after = old_net[instrument],new_net[instrument]
             delta = after-before
@@ -150,55 +240,91 @@ class DeribitLeaderBasket:
                 continue
             reduce_only = (before != ZERO and sign(before)==sign(after) and abs(after)<abs(before)) or after==ZERO
             side = ("sell" if before>ZERO else "buy") if reduce_only else ("buy" if delta>ZERO else "sell")
+            material = "basket|"+instrument+"|"+str(before)+"|"+str(after)
+            plan.append({"instrument_name":instrument,"before_size":str(before),
+                "target_size":str(after),"side":side,"amount":str(abs(delta)),
+                "reduce_only":bool(reduce_only),
+                "client_label":"hl-basket-"+hashlib.sha256(material.encode()).hexdigest()[:20]})
+        if not plan:
+            self._commit_proposed_json(json.dumps(proposed_rows))
+            return {"status":"MIRROR_CYCLE_COMPLETE","orders_submitted":0,
+                    "allocations":sum(1 for r in proposed.values() if abs(r["signed"])>EPSILON),
+                    "net_positions":{k:str(v) for k,v in new_net.items()},
+                    "execution_enabled":True,"position_changes":[]}
+        intent_id = hashlib.sha256((stamp+json.dumps(plan,sort_keys=True)).encode()).hexdigest()
+        self._init_execution_journal()
+        with self.mirror.db() as conn:
+            conn.execute("""INSERT INTO hl_deribit_execution_intents
+                (intent_id,status,plan_json,proposed_json,created_at,updated_at,error_code)
+                VALUES(?,?,?,?,?,?, '')""",
+                (intent_id,"IN_FLIGHT",json.dumps(plan,sort_keys=True),
+                 json.dumps(proposed_rows,sort_keys=True),stamp,stamp))
+            for step in plan:
+                conn.execute("""INSERT INTO hl_deribit_execution_orders
+                    (intent_id,instrument_name,client_label,status,before_size,target_size,
+                     side,amount,reduce_only,updated_at)
+                    VALUES(?,?,?,'NOT_SUBMITTED',?,?,?,?,?,?)""",
+                    (intent_id,step["instrument_name"],step["client_label"],step["before_size"],
+                     step["target_size"],step["side"],step["amount"],int(step["reduce_only"]),stamp))
+        submitted, position_changes = 0, []
+        for step in plan:
+            instrument, after = step["instrument_name"], dec(step["target_size"])
+            with self.mirror.db() as conn:
+                conn.execute("""UPDATE hl_deribit_execution_orders SET status='SUBMITTING',updated_at=?
+                    WHERE intent_id=? AND instrument_name=?""",
+                    (datetime.now(timezone.utc).isoformat(),intent_id,instrument))
             try:
                 if hasattr(self.mirror.executor,"order_notional_usd"):
-                    notional = dec(self.mirror.executor.order_notional_usd(instrument,abs(delta)))
+                    notional = dec(self.mirror.executor.order_notional_usd(instrument,dec(step["amount"])))
                     if notional > MAX_ORDER_USD:
-                        return self.safe_hold("ORDER_USD_CAP_EXCEEDED",instrument=instrument,
-                                              proposed_notional_usd=str(notional))
-                if not reduce_only and hasattr(self.mirror.executor,"_enforce_effective_leverage_cap"):
-                    self.mirror.executor._enforce_effective_leverage_cap(instrument,abs(delta))
-                key = hashlib.sha256(f"basket|{instrument}|{before}|{after}".encode()).hexdigest()
-                result = self.mirror._place(instrument,side,abs(delta),reduce_only=reduce_only,
-                    label="hl-basket-"+key[:20],wallet="stage2-basket",coin=instrument)
-                if result.get("status") != "FILLED":
-                    return self.safe_hold("PARTIAL_OR_UNCONFIRMED_FILL",instrument=instrument,
-                                          order_result=result,orders_submitted=submitted)
+                        raise RuntimeError("ORDER_USD_CAP_EXCEEDED")
+                if not step["reduce_only"] and hasattr(self.mirror.executor,"_enforce_effective_leverage_cap"):
+                    self.mirror.executor._enforce_effective_leverage_cap(instrument,dec(step["amount"]))
+                result = self.mirror._place(instrument,step["side"],dec(step["amount"]),
+                    reduce_only=step["reduce_only"],label=step["client_label"],
+                    wallet="stage2-basket",coin=instrument)
+                order_id = str(result.get("order_id") or "")
+                filled = str(result.get("filled_amount") or "0")
+                state = "FILLED" if result.get("status") == "FILLED" else "PARTIAL_OR_UNCONFIRMED"
+                with self.mirror.db() as conn:
+                    conn.execute("""UPDATE hl_deribit_execution_orders SET order_id=?,status=?,
+                        filled_amount=?,updated_at=? WHERE intent_id=? AND instrument_name=?""",
+                        (order_id,state,filled,datetime.now(timezone.utc).isoformat(),intent_id,instrument))
+                if state != "FILLED":
+                    with self.mirror.db() as conn:
+                        conn.execute("""UPDATE hl_deribit_execution_intents SET status='SAFE_HOLD',
+                            error_code='PARTIAL_OR_UNCONFIRMED_FILL',updated_at=? WHERE intent_id=?""",
+                            (datetime.now(timezone.utc).isoformat(),intent_id))
+                    return self.safe_hold("PARTIAL_OR_UNCONFIRMED_FILL",intent_id=intent_id,
+                        instrument=instrument,order_result=result,orders_submitted=submitted)
                 actual_after = dec(self.mirror.executor.get_position(instrument).get("size"))
                 if abs(actual_after-after) > EPSILON:
-                    return self.safe_hold("POST_FILL_POSITION_MISMATCH",instrument=instrument,
-                                          expected=str(after),actual=str(actual_after),orders_submitted=submitted+1)
+                    with self.mirror.db() as conn:
+                        conn.execute("""UPDATE hl_deribit_execution_intents SET status='SAFE_HOLD',
+                            error_code='POST_FILL_POSITION_MISMATCH',updated_at=? WHERE intent_id=?""",
+                            (datetime.now(timezone.utc).isoformat(),intent_id))
+                    return self.safe_hold("POST_FILL_POSITION_MISMATCH",intent_id=intent_id,
+                        instrument=instrument,expected=str(after),actual=str(actual_after),
+                        orders_submitted=submitted+1)
                 submitted += 1
                 position_changes.append({"instrument":instrument,"status":"SYNCED",
-                                         "target_size":str(after),"reduce_only":reduce_only})
+                    "target_size":str(after),"reduce_only":step["reduce_only"],"order_id":order_id})
             except Exception as exc:
-                return self.safe_hold("ORDER_OR_MARGIN_VALIDATION_FAILED",
-                                      instrument=instrument,error=type(exc).__name__,
-                                      orders_submitted=submitted)
-
-        stamp = datetime.now(timezone.utc).isoformat()
+                with self.mirror.db() as conn:
+                    conn.execute("""UPDATE hl_deribit_execution_intents SET status='SAFE_HOLD',
+                        error_code=?,updated_at=? WHERE intent_id=?""",
+                        (type(exc).__name__,datetime.now(timezone.utc).isoformat(),intent_id))
+                return self.safe_hold("ORDER_OR_MARGIN_VALIDATION_FAILED",intent_id=intent_id,
+                    instrument=instrument,error=type(exc).__name__,orders_submitted=submitted)
+        self._commit_proposed_json(json.dumps(proposed_rows,sort_keys=True))
         with self.mirror.db() as conn:
-            conn.execute("DELETE FROM hl_deribit_leader_allocations")
-            conn.execute("DELETE FROM hl_deribit_positions")
-            for key,row in proposed.items():
-                amount = row["signed"]
-                if abs(amount) <= EPSILON:
-                    continue
-                side = "LONG" if amount>ZERO else "SHORT"
-                conn.execute("""INSERT INTO hl_deribit_leader_allocations
-                    (wallet,coin,instrument_name,side,target_amount,source_size,updated_at)
-                    VALUES(?,?,?,?,?,?,?)""",
-                    (key[0],key[1],row["instrument_name"],side,str(abs(amount)),
-                     str(row.get("source_size") or "0"),stamp))
-                conn.execute("""INSERT INTO hl_deribit_positions
-                    (wallet,coin,instrument_name,side,target_amount,updated_at)
-                    VALUES(?,?,?,?,?,?)""",
-                    (key[0],key[1],row["instrument_name"],side,str(abs(amount)),stamp))
+            conn.execute("""UPDATE hl_deribit_execution_intents SET status='COMPLETE',
+                updated_at=? WHERE intent_id=?""",(datetime.now(timezone.utc).isoformat(),intent_id))
         return {"status":"MIRROR_CYCLE_COMPLETE","orders_submitted":submitted,
                 "allocations":sum(1 for r in proposed.values() if abs(r["signed"])>EPSILON),
                 "net_positions":{k:str(v) for k,v in new_net.items()},
-                "execution_enabled":True,"position_changes":position_changes}
-
+                "execution_enabled":True,"position_changes":position_changes,
+                "intent_id":intent_id}
     def cycle(self):
         try:
             leaders = self.mirror.leaderboard()

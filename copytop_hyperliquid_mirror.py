@@ -22,6 +22,7 @@ from pathlib import Path
 import requests
 
 from deribit_testnet_executor import DeribitTestnetExecutor
+from crypto_super_radar.database import connect_database, storage_backend
 from independent_radar.deribit_leader_basket import DeribitLeaderBasket
 
 COPYTOP_BASE_URL = "https://copy.top/v1"
@@ -75,7 +76,8 @@ class CopyTopHyperliquidMirror:
         api_request_interval=HYPERLIQUID_REQUEST_INTERVAL_SECONDS,
     ):
         self.path = str(db_path)
-        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self.storage_backend = storage_backend()
+        if self.storage_backend == "LOCAL_SQLITE": Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.session = session or requests.Session()
         self.base_url = base_url.rstrip("/")
         self.executor = executor or DeribitTestnetExecutor(
@@ -110,8 +112,8 @@ class CopyTopHyperliquidMirror:
 
     @contextmanager
     def db(self):
-        conn = sqlite3.connect(self.path, timeout=20)
-        conn.row_factory = sqlite3.Row
+        conn = connect_database(self.path)
+        if hasattr(conn, "row_factory"): conn.row_factory = sqlite3.Row
         try:
             yield conn
             conn.commit()
@@ -123,7 +125,6 @@ class CopyTopHyperliquidMirror:
 
     def init_db(self):
         with self.db() as c:
-            c.execute("PRAGMA journal_mode=WAL")
             c.execute("""CREATE TABLE IF NOT EXISTS hl_mirror_meta(
                 key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
             c.execute("""CREATE TABLE IF NOT EXISTS hl_mirror_leaders(
@@ -738,7 +739,7 @@ class CopyTopHyperliquidMirror:
             "<h4>دلایل انتخاب / رد ۱۰ تریدر برتر</h4><table><thead><tr><th>نام</th><th>والت</th><th>نتیجه</th></tr></thead><tbody>{}</tbody></table>"
             "<h4>پوزیشن‌های همگام‌شده</h4><table><thead><tr><th>نماد</th><th>قرارداد Deribit</th><th>جهت</th><th>مقدار قرارداد</th></tr></thead><tbody>{}</tbody></table>"
             "<h4>Fill و سود/زیان تحقق‌یافته از Deribit</h4><table><thead><tr><th>نماد</th><th>جهت</th><th>قیمت</th><th>PnL / ارز</th></tr></thead><tbody>{}</tbody></table>"
-            "<p>بدون SL/TP مستقل؛ خروج تابع تغییر پوزیشن تریدر اصلی است. اجرای سفارش فقط با قفل صریح Deribit Testnet فعال می‌شود.</p>"
+            "<p>انتساب PnL: <b>basket-only</b>؛ سود/زیان تحقق‌یافته به لیدر مجزا نسبت داده نمی‌شود. بدون SL/TP مستقل؛ خروج تابع تغییر پوزیشن تریدر اصلی است. اجرای سفارش فقط با قفل صریح Deribit Testnet فعال می‌شود.</p>"
             "</section>"
         ).format(summary["mode"], summary["copy_multiplier"], summary["max_position_usd"],
                  leader_text, decisions, positions, fills)
@@ -763,6 +764,8 @@ class CopyTopHyperliquidMirror:
             )]
         return {
             "mode": "DERIBIT_TESTNET" if self.execute_enabled else "READ_ONLY",
+            "storage_backend": self.storage_backend,
+            "pnl_attribution": "basket-only",
             "execution_gate_error": self.execution_gate_error,
             "active_wallet": active["value"] if active else "",
             "leaders": leaders, "leader_decisions": leader_decisions,

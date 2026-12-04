@@ -567,7 +567,7 @@ def render_independent_radar_tab():
             add_btn=gr.Button("افزودن به واچ‌لیست")
         with gr.Group(elem_id="paper-mirror-controls"):
             gr.Markdown("### Hyperliquid → Deribit Testnet · Copy Mirror")
-            gr.Markdown("منبع: Copy.top Hyperliquid · حداکثر ۵ تریدر منتخب هم‌زمان با دفتر تخصیص مجازی؛ پوزیشن‌های صرافی به‌صورت Netting تجمیع می‌شوند · Copy **0.25x** · سقف هر پوزیشن **50 USD** · FIRE AT **2 L** · Poll هر **۶۰ ثانیه**. پوزیشن‌های موجود در اولین Snapshot فقط Baseline می‌شوند و تعقیب نمی‌شوند؛ تغییرات بعدی با قرارداد دقیق Deribit همگام می‌شوند. بدون SL/TP مستقل؛ خروج تابع کاهش/بسته‌شدن پوزیشن اصلی است. ارسال سفارش فقط با هر دو قفل صریح DERIBIT_TESTNET_COPY_ENABLED=true و DERIBIT_TESTNET_ORDERS_ENABLED=true و کلیدهای Testnet امکان‌پذیر است.")
+            gr.Markdown("منبع: Copy.top Hyperliquid · حداکثر ۵ تریدر منتخب هم‌زمان با دفتر تخصیص مجازی؛ پوزیشن‌های صرافی به‌صورت Netting تجمیع می‌شوند · Copy **0.25x** · سقف هر پوزیشن **50 USD** · FIRE AT **2 L** · Poll هر **۶۰ ثانیه**. وضعیت Mirror و ژورنال اجرا در Turso پایدار ذخیره می‌شود. انتساب PnL از نوع **basket-only** است و سود/زیان لیدر مجزا ادعا نمی‌شود. پوزیشن‌های موجود در اولین Snapshot فقط Baseline می‌شوند و تعقیب نمی‌شوند؛ تغییرات بعدی با قرارداد دقیق Deribit همگام می‌شوند. بدون SL/TP مستقل؛ خروج تابع کاهش/بسته‌شدن پوزیشن اصلی است. ارسال سفارش فقط با هر دو قفل صریح DERIBIT_TESTNET_COPY_ENABLED=true و DERIBIT_TESTNET_ORDERS_ENABLED=true و کلیدهای Testnet امکان‌پذیر است.")
             copytop_sync_btn=gr.Button("اجرای چرخه Hyperliquid → Deribit اکنون",variant="primary")
         dashboard=gr.HTML(dashboard_html(),elem_id="ir-dashboard")
         copytop_sync_btn.click(sync_copytop_view,outputs=[status,dashboard])
