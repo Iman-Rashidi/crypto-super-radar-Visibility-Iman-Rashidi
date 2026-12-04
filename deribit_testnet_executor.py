@@ -431,7 +431,7 @@ class DeribitTestnetExecutor:
         settlement = str(details.get("settlement_currency") or "").upper()
         if settlement not in {"BTC", "ETH", "USDC", "USDT"}:
             raise RuntimeError("DERIBIT_ORDER_SETTLEMENT_CURRENCY_UNSUPPORTED")
-        fx_rate = self._currency_usd_rate(settlement)
+        fx_rate = Decimal("1") if amount_type == "reversed" else self._currency_usd_rate(settlement)
         raw = notional if amount_type == "reversed" else notional / (price * fx_rate)
         amount = (raw / contract_size).to_integral_value(rounding=__import__("decimal").ROUND_DOWN) * contract_size
         if amount < minimum:
