@@ -184,6 +184,16 @@ class DeribitTestnetExecutor:
         summaries = self.account_summaries()
         if not summaries:
             raise RuntimeError("DERIBIT_MARGIN_SUMMARY_UNAVAILABLE")
+        # Resolve the instrument's actual settlement currency before reading
+        # collateral. In non-cross-collateral accounts, unrelated wallet rows
+        # are not margin for this contract and must not block its entry.
+        instrument_spec = self._rpc("public/get_instrument", {"instrument_name": instrument_name})
+        if not isinstance(instrument_spec, dict):
+            raise RuntimeError("DERIBIT_ORDER_INSTRUMENT_UNAVAILABLE")
+        settlement_currency = str(instrument_spec.get("settlement_currency") or "").upper()
+        if not settlement_currency:
+            raise RuntimeError("DERIBIT_ORDER_SETTLEMENT_CURRENCY_MISSING")
+
         equity_usd = Decimal("0")
         margin_balance_usd = Decimal("0")
         available_usd = Decimal("0")
@@ -200,28 +210,21 @@ class DeribitTestnetExecutor:
             equity_usd = self._decimal(summary["total_equity_usd"], "total_equity_usd")
             available_usd = margin_balance_usd - initial_margin_usd
         else:
-            for summary in summaries:
-                if not isinstance(summary, dict):
-                    raise RuntimeError("DERIBIT_MARGIN_SUMMARY_INVALID")
-                currency = str(summary.get("currency") or "").upper()
-                margin_fields = ("equity", "margin_balance", "available_funds", "initial_margin")
-                if any(summary.get(key) is None for key in margin_fields):
-                    raise RuntimeError("DERIBIT_MARGIN_FIELDS_MISSING")
-                if currency not in collateral_currencies:
-                    # Deribit may return extra currency rows. Ignore only rows whose
-                    # complete margin/equity fields are all exactly zero; any exposure
-                    # in an unsupported currency remains a hard entry block.
-                    values = {
-                        key: self._decimal(summary[key], key)
-                        for key in margin_fields
-                    }
-                    if all(value == 0 for value in values.values()):
-                        continue
-                    raise RuntimeError(f"DERIBIT_MARGIN_CURRENCY_UNSUPPORTED:{currency or 'UNKNOWN'}")
-                rate = self._currency_usd_rate(currency)
-                equity_usd += self._decimal(summary["equity"], "account_equity") * rate
-                margin_balance_usd += self._decimal(summary["margin_balance"], "margin_balance") * rate
-                available_usd += self._decimal(summary["available_funds"], "available_funds") * rate
+            target_summary = next(
+                (row for row in summaries
+                 if isinstance(row, dict)
+                 and str(row.get("currency") or "").upper() == settlement_currency),
+                None,
+            )
+            if target_summary is None:
+                raise RuntimeError(f"DERIBIT_SETTLEMENT_MARGIN_SUMMARY_MISSING:{settlement_currency}")
+            margin_fields = ("equity", "margin_balance", "available_funds", "initial_margin")
+            if any(target_summary.get(key) is None for key in margin_fields):
+                raise RuntimeError("DERIBIT_MARGIN_FIELDS_MISSING")
+            rate = self._currency_usd_rate(settlement_currency)
+            equity_usd = self._decimal(target_summary["equity"], "account_equity") * rate
+            margin_balance_usd = self._decimal(target_summary["margin_balance"], "margin_balance") * rate
+            available_usd = self._decimal(target_summary["available_funds"], "available_funds") * rate
         if equity_usd <= 0 or margin_balance_usd <= 0 or available_usd < 0:
             raise RuntimeError("DERIBIT_ACCOUNT_MARGIN_UNAVAILABLE")
 
@@ -256,9 +259,9 @@ class DeribitTestnetExecutor:
                     raise RuntimeError("DERIBIT_POSITION_CONTRACT_TYPE_UNSUPPORTED")
                 open_notional_usd += notional_usd
 
-        spec = self._rpc("public/get_instrument", {"instrument_name": instrument_name})
+        spec = instrument_spec
         quote = self._rpc("public/ticker", {"instrument_name": instrument_name})
-        if not isinstance(spec, dict) or not isinstance(quote, dict):
+        if not isinstance(quote, dict):
             raise RuntimeError("DERIBIT_ORDER_MARK_UNAVAILABLE")
         order_mark = self._decimal(quote.get("mark_price") or quote.get("last_price"), "order_mark_price")
         order_amount = self._decimal(amount, "amount")
