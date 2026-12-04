@@ -44,6 +44,59 @@ def release_lock(conn, lock_key, owner_id):
     conn.execute("DELETE FROM hl_mirror_meta WHERE key=? AND value=?", (lock_key, owner_id))
     conn.execute("DELETE FROM hl_deribit_lock_leases WHERE lock_key=? AND owner_id=?", (lock_key, owner_id))
 
+
+WORKER_ACTIVITY_SOURCES = (
+    ("hl_copy_test_runs", "updated_at"),
+    ("hl_mirror_leaders", "updated_at"),
+    ("hl_source_positions", "updated_at"),
+    ("hl_deribit_positions", "updated_at"),
+    ("hl_mirror_events", "created_at"),
+    ("hl_deribit_leader_allocations", "updated_at"),
+    ("hl_deribit_execution_intents", "updated_at"),
+    ("hl_deribit_execution_orders", "updated_at"),
+    ("hl_deribit_fills", "traded_at"),
+    ("hl_mirror_fills", "fill_at"),
+)
+
+def worker_activity_snapshot(conn, *, now=None, stale_after_minutes=15):
+    """Infer worker inactivity from durable mirror/journal writes, not HF app uptime."""
+    now = now or datetime.now(timezone.utc)
+    tables = {r["name"] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    observations = []
+    for table, column in WORKER_ACTIVITY_SOURCES:
+        if table not in tables:
+            continue
+        columns = {r["name"] for r in conn.execute(
+            f"PRAGMA table_info({table})").fetchall()}
+        if column not in columns:
+            continue
+        row = conn.execute(f"SELECT MAX({column}) AS stamp FROM {table}").fetchone()
+        raw = row["stamp"] if row else None
+        if not raw:
+            continue
+        try:
+            stamp = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            stamp = stamp.astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        observations.append((stamp, table, column))
+    if not observations:
+        return {"inactive": False, "last_activity_at": None, "age_seconds": None,
+                "stale_after_seconds": int(stale_after_minutes * 60), "sources": [],
+                "reason": "NO_VALID_WORKER_ACTIVITY_TIMESTAMP"}
+    latest = max(item[0] for item in observations)
+    age = max(0, int((now - latest).total_seconds()))
+    stale_seconds = int(stale_after_minutes * 60)
+    sources = [f"{table}.{column}" for stamp, table, column in observations if stamp == latest]
+    inactive = age > stale_seconds
+    return {"inactive": inactive, "last_activity_at": latest.isoformat(),
+            "age_seconds": age, "stale_after_seconds": stale_seconds,
+            "sources": sources,
+            "reason": "WORKER_ACTIVITY_STALE" if inactive else "WORKER_ACTIVITY_RECENT"}
+
 def recover_stale_locks(conn, *, account_flat, worker_inactive, allow_legacy=False, now=None):
     now = now or datetime.now(timezone.utc)
     if not account_flat or not worker_inactive:
@@ -71,7 +124,7 @@ def recover_stale_locks(conn, *, account_flat, worker_inactive, allow_legacy=Fal
                                    "WHERE status='RUNNING'").fetchone()
             try:
                 expired = bool(witness and witness["stamp"] and
-                    datetime.fromisoformat(witness["stamp"]) <= now - timedelta(minutes=10))
+                    datetime.fromisoformat(witness["stamp"]) <= now - timedelta(minutes=15))
             except (TypeError, ValueError):
                 expired = False
         if not expired:
@@ -83,7 +136,7 @@ def recover_stale_locks(conn, *, account_flat, worker_inactive, allow_legacy=Fal
                     "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}:
             conn.execute("UPDATE hl_copy_test_runs SET status='EXPIRED_RECOVERED',updated_at=? "
                          "WHERE status='RUNNING' AND updated_at<=?",
-                         (now.isoformat(), (now - timedelta(minutes=10)).isoformat()))
+                         (now.isoformat(), (now - timedelta(minutes=15)).isoformat()))
         conn.execute("""INSERT INTO hl_deribit_lock_events(lock_key,owner_id,event,details_json,created_at_utc)
             VALUES(?,?,?,?,?)""", (key, owner, "STALE_LOCK_CLEARED",
             json.dumps({"legacy_without_timestamp":legacy,"account_flat":True,"worker_inactive":True}),

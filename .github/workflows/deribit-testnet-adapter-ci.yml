@@ -78,7 +78,7 @@ jobs:
           PYTHONPATH: .
         run: python scripts/copytop_deribit_testnet_safety_check.py
       - name: One-off synthetic CopyTop to Deribit Testnet minimum-size roundtrip
-        if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[COPYTOP-TESTNET-ONE-SHOT-20261204-R2]') }}
+        if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[COPYTOP-TESTNET-ONE-SHOT-20261204-R3]') }}
         env:
           DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
           DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
@@ -101,4 +101,4 @@ jobs:
           PYTHONPATH: .
         run: python scripts/deribit_testnet_roundtrip.py
 
-# [COPYTOP-TESTNET-ONE-SHOT-20261204-R2] Testnet-only roundtrip remains behind successful safety reconciliation.
+# [COPYTOP-TESTNET-ONE-SHOT-20261204-R3] Testnet-only roundtrip remains behind successful safety reconciliation.

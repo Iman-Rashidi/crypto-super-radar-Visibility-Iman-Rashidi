@@ -2,7 +2,7 @@
 import sqlite3
 import unittest
 from datetime import datetime, timedelta, timezone
-from independent_radar.deribit_journal import ensure_journal_tables, acquire_lock, recover_stale_locks
+from independent_radar.deribit_journal import ensure_journal_tables, acquire_lock, recover_stale_locks, worker_activity_snapshot
 
 class JournalLeaseTests(unittest.TestCase):
     def setUp(self):
@@ -41,6 +41,31 @@ class JournalLeaseTests(unittest.TestCase):
         self.assertEqual(result["cleared"],["stage2_copy_test_lock"])
         event=self.db.execute("SELECT event FROM hl_deribit_lock_events").fetchone()
         self.assertEqual(event["event"],"STALE_LOCK_CLEARED")
+    def test_worker_activity_stale_after_fifteen_minutes(self):
+        old=(self.now-timedelta(minutes=16)).isoformat()
+        self.db.execute("INSERT INTO hl_copy_test_runs VALUES(?,?,?,?,?)",
+                        ("old-run","RUNNING",old,old,"{}"))
+        snapshot=worker_activity_snapshot(self.db,now=self.now)
+        self.assertTrue(snapshot["inactive"])
+        self.assertEqual(snapshot["reason"],"WORKER_ACTIVITY_STALE")
+        self.assertEqual(snapshot["age_seconds"],960)
+
+    def test_recent_mirror_activity_blocks_recovery(self):
+        old=(self.now-timedelta(hours=2)).isoformat()
+        recent=(self.now-timedelta(minutes=3)).isoformat()
+        self.db.execute("INSERT INTO hl_copy_test_runs VALUES(?,?,?,?,?)",
+                        ("old-run","RUNNING",old,old,"{}"))
+        self.db.execute("CREATE TABLE hl_source_positions(wallet TEXT,coin TEXT,updated_at TEXT)")
+        self.db.execute("INSERT INTO hl_source_positions VALUES('w','BTC',?)",(recent,))
+        snapshot=worker_activity_snapshot(self.db,now=self.now)
+        self.assertFalse(snapshot["inactive"])
+        self.assertEqual(snapshot["age_seconds"],180)
+
+    def test_missing_activity_fails_closed(self):
+        snapshot=worker_activity_snapshot(self.db,now=self.now)
+        self.assertFalse(snapshot["inactive"])
+        self.assertIsNone(snapshot["last_activity_at"])
+
     def test_legacy_lock_without_timestamp_is_recovered_only_when_safe(self):
         self.db.execute("INSERT INTO hl_mirror_meta VALUES('stage2_copy_cycle_lock','old-token')")
         old=(self.now-timedelta(minutes=11)).isoformat()

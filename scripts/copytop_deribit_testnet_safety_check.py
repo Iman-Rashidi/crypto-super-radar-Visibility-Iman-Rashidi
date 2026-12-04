@@ -6,7 +6,7 @@ from decimal import Decimal
 import requests
 from crypto_super_radar.database import connect_database, storage_backend
 from deribit_testnet_executor import DeribitTestnetExecutor
-from independent_radar.deribit_journal import ensure_journal_tables, recover_stale_locks
+from independent_radar.deribit_journal import ensure_journal_tables, recover_stale_locks, worker_activity_snapshot
 
 HF_RUNTIME_URL = "https://huggingface.co/api/spaces/Iman121/crypto-super-radar-dashboard/runtime"
 
@@ -71,12 +71,14 @@ def main():
         progress("DERIBIT_READONLY_SNAPSHOT_OK", positions=len(positions), open_orders=len(open_orders))
         progress("HF_RUNTIME_CHECK_START")
         hf_state = hf_worker_state()
-        inactive = hf_state["inactive"]
-        progress("HF_RUNTIME_CHECK_DONE", worker_inactive=inactive, runtime_stage=hf_state.get("stage"), runtime_status=hf_state.get("status"), http_status=hf_state.get("http_status"), error_type=hf_state.get("error_type"), state_keys=hf_state.get("state_keys"))
+        progress("HF_RUNTIME_CHECK_DONE", runtime_stage=hf_state.get("stage"), runtime_status=hf_state.get("status"), http_status=hf_state.get("http_status"), error_type=hf_state.get("error_type"), state_keys=hf_state.get("state_keys"))
         progress("TURSO_RECONNECT_START")
         conn = connect_database()
         progress("TURSO_RECONNECT_OK")
         try:
+            activity = worker_activity_snapshot(conn)
+            inactive = bool(activity["inactive"])
+            progress("WORKER_ACTIVITY_CHECK_DONE", worker_inactive=inactive, last_activity_at=activity.get("last_activity_at"), age_seconds=activity.get("age_seconds"), stale_after_seconds=activity.get("stale_after_seconds"), sources=activity.get("sources"), reason=activity.get("reason"))
             progress("TURSO_LOCK_RECOVERY_START")
             recovery = recover_stale_locks(conn, account_flat=not positions and not open_orders,
                                            worker_inactive=inactive,
@@ -108,10 +110,10 @@ def main():
                 "deribit_open_orders":open_orders,"turso_tables_present":sorted(tables),
                 "execution_journal_table_present":"hl_deribit_execution_intents" in tables,
                 "execution_orders_table_present":"hl_deribit_execution_orders" in tables,
-                "turso_locks":meta,"lock_recovery":recovery,"hf_worker_inactive":inactive,"hf_runtime_state":hf_state,"legacy_lock_recovery_enabled":os.getenv("ALLOW_LEGACY_LOCK_RECOVERY") == "1",
+                "turso_locks":meta,"lock_recovery":recovery,"worker_inactive":inactive,"worker_activity":activity,"hf_runtime_state":hf_state,"legacy_lock_recovery_enabled":os.getenv("ALLOW_LEGACY_LOCK_RECOVERY") == "1",
                 "unresolved_execution_intents":unresolved,"unresolved_order_rows":order_rows,
                 "recent_copy_test_runs":recent_runs,"order_submission_enabled":False}
-            progress("SAFETY_RESULT", status=result["status"], hf_worker_inactive=inactive, locks=meta)
+            progress("SAFETY_RESULT", status=result["status"], worker_inactive=inactive, last_activity_at=activity.get("last_activity_at"), activity_age_seconds=activity.get("age_seconds"), locks=meta)
             if result["status"]!="SAFE":
                 raise RuntimeError("POST_CANCELLATION_STATE_REQUIRES_MANUAL_RECONCILIATION")
         finally:
