@@ -243,28 +243,27 @@ class DeribitTestnetExecutor:
                 f"BELOW_MIN_TRADE_AMOUNT:requested={qty}:minimum={minimum}"
             )
 
-        # Deribit's current instrument guidance defines min_trade_amount as
-        # the smallest accepted order quantity and explicitly says fractional
-        # contracts may be valid below contract_size. No separate amount step
-        # is exposed by the live instrument metadata. If a future API response
-        # supplies an explicit amount_step/amount_increment, enforce it here.
+        # get_instrument exposes contract_size and min_trade_amount, but
+        # neither field is a proven amount increment. Never infer a lot step
+        # from contract_size or lot_size. Until the API supplies an explicit
+        # amount_step/amount_increment, fail closed.
         step_value = details.get("amount_step") or details.get("amount_increment")
-        if step_value is not None:
-            try:
-                step = self._decimal(step_value, "amount_step")
-            except (TypeError, ValueError):
-                raise RuntimeError("UNSUPPORTED_AMOUNT_STEP")
-            if step <= 0:
-                raise RuntimeError("UNSUPPORTED_AMOUNT_STEP")
-            rounded = (qty / step).to_integral_value(
-                rounding=__import__("decimal").ROUND_DOWN
-            ) * step
-            if rounded < minimum:
-                raise RuntimeError(
-                    f"BELOW_MIN_TRADE_AMOUNT:requested={rounded}:minimum={minimum}"
-                )
-            return rounded
-        return qty
+        if step_value is None:
+            raise RuntimeError("UNSUPPORTED_AMOUNT_STEP")
+        try:
+            step = self._decimal(step_value, "amount_step")
+        except (TypeError, ValueError):
+            raise RuntimeError("UNSUPPORTED_AMOUNT_STEP")
+        if step <= 0:
+            raise RuntimeError("UNSUPPORTED_AMOUNT_STEP")
+        rounded = (qty / step).to_integral_value(
+            rounding=__import__("decimal").ROUND_DOWN
+        ) * step
+        if rounded < minimum:
+            raise RuntimeError(
+                f"BELOW_MIN_TRADE_AMOUNT:requested={rounded}:minimum={minimum}"
+            )
+        return rounded
 
     def effective_leverage_snapshot(self, instrument_name, amount):
         """Calculate account-wide leverage in USD; missing margin or position data blocks entry."""
