@@ -138,6 +138,52 @@ def main():
                                            worker_inactive=inactive,
                                            allow_legacy=os.getenv("ALLOW_LEGACY_LOCK_RECOVERY") == "1")
             progress("TURSO_LOCK_RECOVERY_DONE", recovery=recovery)
+            # Close only the specifically reconciled Run #101 intent. This is
+            # permitted only when complete exchange history is empty, the account
+            # is flat, HF is paused, Turso inactivity exceeds 900s, and locks cleared.
+            target_intent_id = "56e9fb660eb63a6e3b191073a4e7841fe35bee4e113f873b55ebff1ac5910338"
+            history_proves_no_order = (history_complete is True and not safe_trades
+                                       and not safe_orders and not positions and not open_orders)
+            recovery_proves_quiescent = (inactive and activity.get("age_seconds", 0) >= 900
+                                         and recovery.get("status") == "SAFE"
+                                         and not recovery.get("held"))
+            if history_proves_no_order and recovery_proves_quiescent:
+                target = conn.execute(
+                    "SELECT status FROM hl_deribit_execution_intents WHERE intent_id=?",
+                    (target_intent_id,)).fetchone()
+                target_order = conn.execute(
+                    "SELECT order_id,status,filled_amount FROM hl_deribit_execution_orders WHERE intent_id=?",
+                    (target_intent_id,)).fetchall()
+                if target and target["status"] == "SAFE_HOLD" and len(target_order) == 1:
+                    row = target_order[0]
+                    if not row["order_id"] and Decimal(str(row["filled_amount"] or "0")) == 0:
+                        stamp = __import__("datetime").datetime.now(
+                            __import__("datetime").timezone.utc).isoformat()
+                        conn.execute(
+                            "UPDATE hl_deribit_execution_orders SET status='FAILED_NO_EXCHANGE_ORDER',updated_at=? "
+                            "WHERE intent_id=? AND order_id='' AND status='SUBMITTING' AND CAST(filled_amount AS REAL)=0",
+                            (stamp, target_intent_id))
+                        conn.execute(
+                            "UPDATE hl_deribit_execution_intents SET status='FAILED_NO_EXCHANGE_ORDER',"
+                            "error_code='DERIBIT_HISTORY_CONFIRMED_NO_ORDER',updated_at=? "
+                            "WHERE intent_id=? AND status='SAFE_HOLD'",
+                            (stamp, target_intent_id))
+                        conn.commit()
+                        progress("RUN101_INTENT_RECONCILED_NO_EXCHANGE_ORDER",
+                                 intent_id=target_intent_id, order_rows=len(target_order))
+                    else:
+                        progress("RUN101_INTENT_RECONCILIATION_SKIPPED",
+                                 reason="ORDER_ROW_NOT_PROVABLY_UNSUBMITTED")
+                else:
+                    progress("RUN101_INTENT_RECONCILIATION_SKIPPED",
+                             reason="TARGET_INTENT_NOT_IN_EXPECTED_STATE")
+            else:
+                progress("RUN101_INTENT_RECONCILIATION_SKIPPED",
+                         reason="EXCHANGE_HISTORY_OR_QUIESCENCE_GATE_NOT_MET",
+                         history_complete=history_complete,
+                         worker_inactive=inactive,
+                         activity_age_seconds=activity.get("age_seconds"),
+                         lock_recovery_status=recovery.get("status"))
             tables = {r["name"] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             meta = {r["key"]:r["value"] for r in conn.execute(
