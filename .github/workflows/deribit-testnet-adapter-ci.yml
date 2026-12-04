@@ -9,7 +9,7 @@ on:
         default: false
   push:
     branches:
-      - independent-radar/deribit-testnet-adapter-2026-12-02
+      - independent-radar/stage2-evidence-journal-2026-12-01
     paths:
       - "deribit_testnet_executor.py"
       - "copytop_hyperliquid_mirror.py"
