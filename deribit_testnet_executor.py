@@ -143,7 +143,7 @@ class DeribitTestnetExecutor:
             self.authenticate()
 
     def account_summary(self, currency="BTC"):
-        if currency not in {"BTC", "ETH", "USDC", "USDT"}:
+        if currency not in {"BTC", "ETH", "USDC", "USDT", "USD"}:
             raise ValueError("unsupported account currency")
         return self._rpc("private/get_account_summary", {"currency": currency}, authenticated=True)
 
@@ -163,7 +163,7 @@ class DeribitTestnetExecutor:
 
     def _currency_usd_rate(self, currency):
         currency = str(currency).upper()
-        if currency in {"USDC", "USDT"}:
+        if currency in {"USD", "USDC", "USDT"}:
             return Decimal("1")
         if currency in {"BTC", "ETH"}:
             quote = self._rpc("public/ticker", {"instrument_name": f"{currency}-PERPETUAL"})
@@ -176,7 +176,11 @@ class DeribitTestnetExecutor:
     def effective_leverage_snapshot(self, instrument_name, amount):
         """Calculate account-wide leverage in USD; missing margin or position data blocks entry."""
         self._require_allowlisted_instrument(instrument_name)
+        # USD can be returned as a collateral summary currency on unified /
+        # cross-collateral accounts. It is valid USD-denominated collateral,
+        # but is not a currency argument for the per-currency positions API.
         currencies = ("BTC", "ETH", "USDC", "USDT")
+        collateral_currencies = set(currencies) | {"USD"}
         summaries = self.account_summaries()
         if not summaries:
             raise RuntimeError("DERIBIT_MARGIN_SUMMARY_UNAVAILABLE")
@@ -203,7 +207,7 @@ class DeribitTestnetExecutor:
                 margin_fields = ("equity", "margin_balance", "available_funds", "initial_margin")
                 if any(summary.get(key) is None for key in margin_fields):
                     raise RuntimeError("DERIBIT_MARGIN_FIELDS_MISSING")
-                if currency not in currencies:
+                if currency not in collateral_currencies:
                     # Deribit may return extra currency rows. Ignore only rows whose
                     # complete margin/equity fields are all exactly zero; any exposure
                     # in an unsupported currency remains a hard entry block.
