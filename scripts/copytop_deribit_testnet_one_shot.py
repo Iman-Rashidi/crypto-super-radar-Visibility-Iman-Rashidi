@@ -161,8 +161,16 @@ def main():
             lock_acquired = True
 
         mirror._one_shot_lock_token = lock_token
-        # Let any already-running 60-second HF poll finish before touching the shared ledger.
-        time.sleep(65)
+        # Wait for the distributed cycle lease to clear; never race an already-running HF poll.
+        lease_deadline = time.monotonic() + 240
+        while True:
+            with mirror.db() as conn:
+                active_cycle = conn.execute("SELECT value FROM hl_mirror_meta WHERE key='stage2_copy_cycle_lock'").fetchone()
+            if not active_cycle or not active_cycle["value"]:
+                break
+            if time.monotonic() >= lease_deadline:
+                raise RuntimeError("EXISTING_COPY_CYCLE_DID_NOT_RELEASE_LOCK")
+            time.sleep(2)
 
         if basket.allocations():
             raise RuntimeError("EXISTING_VIRTUAL_ALLOCATIONS_PRESENT")
