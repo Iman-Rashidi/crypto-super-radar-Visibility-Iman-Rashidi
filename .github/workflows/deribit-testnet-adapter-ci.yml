@@ -1,5 +1,5 @@
 name: Independent Radar — Deribit Testnet Adapter CI
-# [COPYTOP-TESTNET-ONE-SHOT-20261204-R4] Authorized one-shot Testnet roundtrip; Safety gate remains mandatory.
+# [COPYTOP-TESTNET-ONE-SHOT-20261204-R4-HELD] Authorized one-shot Testnet roundtrip; Safety gate remains mandatory.
 # [ISSUE-115-DIAGNOSTIC-R4] Recover legacy locks using immutable copy-test creation time.
 on:
   workflow_dispatch:
@@ -82,7 +82,7 @@ jobs:
           PYTHONPATH: .
         run: python scripts/copytop_deribit_testnet_safety_check.py
       - name: One-off synthetic CopyTop to Deribit Testnet minimum-size roundtrip
-        if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[COPYTOP-TESTNET-ONE-SHOT-20261204-R4]') }}
+        if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[COPYTOP-TESTNET-ONE-SHOT-20261204-R4-HELD]') }}
         env:
           DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
           DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
