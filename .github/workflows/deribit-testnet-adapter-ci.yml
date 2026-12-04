@@ -18,7 +18,8 @@ on:
       - "tests/test_copytop_hyperliquid_mirror.py"
       - "independent_radar/deribit_leader_basket.py"
       - "tests/test_deribit_leader_basket.py"
-      - "scripts/copytop_deribit_testnet_one_shot.py scripts/copytop_deribit_testnet_safety_check.py"
+      - "scripts/copytop_deribit_testnet_one_shot.py"
+      - "scripts/copytop_deribit_testnet_safety_check.py"
       - ".github/workflows/deribit-testnet-adapter-ci.yml"
       - "scripts/deribit_testnet_readonly_smoke.py"
       - "scripts/deribit_testnet_roundtrip.py"
@@ -33,6 +34,7 @@ on:
       - "independent_radar/app.py"
       - "tests/test_deribit_testnet_executor.py"
       - "tests/test_copytop_hyperliquid_mirror.py"
+      - "scripts/copytop_deribit_testnet_safety_check.py"
       - ".github/workflows/deribit-testnet-adapter-ci.yml"
       - "scripts/deribit_testnet_roundtrip.py"
 permissions:
