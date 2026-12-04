@@ -17,10 +17,12 @@ def copy_size(source_notional, trader_capital, mirror_capital, multiplier, max_r
             "risk_amount":notional*distance,"risk_budget":mirror*risk/100,"risk_capped":notional<raw}
 
 class SmartWalletMirror:
-    def __init__(self,db_path=None):
+    def __init__(self,db_path=None,require_turso=False):
         root=Path(os.getenv("INDEPENDENT_RADAR_DATA_DIR","./independent_radar_data")); root.mkdir(parents=True,exist_ok=True)
         self.path=str(db_path or os.getenv("INDEPENDENT_RADAR_MIRROR_DB_PATH",root/"smart_wallet_mirror.sqlite3"))
         self.storage_backend=storage_backend()
+        if require_turso and self.storage_backend != "TURSO_CLOUD_SQLITE":
+            raise RuntimeError("DURABLE_TURSO_STORAGE_REQUIRED_FOR_INDEPENDENT_RADAR")
         Path(self.path).parent.mkdir(parents=True,exist_ok=True); self.init_db()
     @contextmanager
     def db(self):
