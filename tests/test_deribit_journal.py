@@ -69,6 +69,17 @@ class JournalLeaseTests(unittest.TestCase):
         self.assertFalse(snapshot["inactive"])
         self.assertIsNone(snapshot["last_activity_at"])
 
+    def test_cycle_legacy_lock_recovers_after_test_lock_run_was_already_marked_expired(self):
+        self.db.execute("INSERT INTO hl_mirror_meta VALUES('stage2_copy_cycle_lock','old-cycle-token')")
+        old_created=(self.now-timedelta(minutes=20)).isoformat()
+        recently_updated=(self.now-timedelta(minutes=1)).isoformat()
+        self.db.execute("INSERT INTO hl_copy_test_runs VALUES(?,?,?,?,?)",
+                        ("old-run","EXPIRED_RECOVERED",recently_updated,old_created,"{}"))
+        result=recover_stale_locks(self.db,account_flat=True,worker_inactive=True,
+                                   allow_legacy=True,now=self.now)
+        self.assertEqual(result["status"],"SAFE")
+        self.assertEqual(result["cleared"],["stage2_copy_cycle_lock"])
+
     def test_both_legacy_locks_recover_from_same_stale_witness(self):
         self.db.execute("INSERT INTO hl_mirror_meta VALUES('stage2_copy_test_lock','old-test-token')")
         self.db.execute("INSERT INTO hl_mirror_meta VALUES('stage2_copy_cycle_lock','old-cycle-token')")
