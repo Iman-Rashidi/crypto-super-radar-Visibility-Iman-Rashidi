@@ -37,7 +37,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: independent-radar/stage2-evidence-journal-2026-12-01
+          # PR checks must test the proposed head, not the current stable branch.
+          ref: ${{ github.event.pull_request.head.sha || 'independent-radar/stage2-evidence-journal-2026-12-01' }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
