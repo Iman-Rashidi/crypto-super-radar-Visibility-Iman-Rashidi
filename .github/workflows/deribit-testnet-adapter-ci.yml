@@ -99,3 +99,5 @@ jobs:
           CONFIRM_TESTNET_ORDER: "I_CONFIRM_TESTNET_ORDER"
           PYTHONPATH: .
         run: python scripts/deribit_testnet_roundtrip.py
+
+# [COPYTOP-TESTNET-ONE-SHOT-20261204-R2] Testnet-only roundtrip remains behind successful safety reconciliation.
