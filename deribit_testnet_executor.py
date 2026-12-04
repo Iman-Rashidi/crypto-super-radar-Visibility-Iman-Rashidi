@@ -246,27 +246,14 @@ class DeribitTestnetExecutor:
                 f"BELOW_MIN_TRADE_AMOUNT:requested={qty}:minimum={minimum}"
             )
 
-        # get_instrument exposes contract_size and min_trade_amount, but
-        # neither field is a proven amount increment. Never infer a lot step
-        # from contract_size or lot_size. Until the API supplies an explicit
-        # amount_step/amount_increment, fail closed.
-        step_value = details.get("amount_step") or details.get("amount_increment")
-        if step_value is None:
-            raise RuntimeError("UNSUPPORTED_AMOUNT_STEP")
-        try:
-            step = self._decimal(step_value, "amount_step")
-        except (TypeError, ValueError):
-            raise RuntimeError("UNSUPPORTED_AMOUNT_STEP")
-        if step <= 0:
-            raise RuntimeError("UNSUPPORTED_AMOUNT_STEP")
-        rounded = (qty / step).to_integral_value(
-            rounding=__import__("decimal").ROUND_DOWN
-        ) * step
-        if rounded < minimum:
-            raise RuntimeError(
-                f"BELOW_MIN_TRADE_AMOUNT:requested={rounded}:minimum={minimum}"
-            )
-        return rounded
+        # Deribit Support (API guidance, updated 2026-09-15) defines
+        # min_trade_amount as the smallest accepted order quantity and states
+        # fractional contracts are allowed when it is below contract_size.
+        # lot_size is reserved for fee-lot counting and is not an order step.
+        # Therefore preserve the requested Decimal quantity: do not round up,
+        # infer a step from contract_size/lot_size, or require an undocumented
+        # amount_step field.
+        return qty
 
     def effective_leverage_snapshot(self, instrument_name, amount):
         """Calculate account-wide leverage in USD; missing margin or position data blocks entry."""
