@@ -22,6 +22,7 @@ on:
       - "independent_radar/deribit_leader_basket.py"
       - "tests/test_deribit_leader_basket.py"
       - "scripts/copytop_deribit_testnet_one_shot.py"
+      - "scripts/copytop_deribit_testnet_dry_run.py"
       - "independent_radar/deribit_journal.py"
       - "tests/test_deribit_journal.py"
       - "scripts/copytop_deribit_testnet_safety_check.py"
