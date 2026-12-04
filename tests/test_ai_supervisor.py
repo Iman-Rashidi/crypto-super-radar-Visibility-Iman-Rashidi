@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from crypto_super_radar.ai_supervisor import (
-    _message_text_candidates, ai_supervisor_status, run_ai_supervisor,
+    _groq_json_review, _message_text_candidates, ai_supervisor_status, run_ai_supervisor,
 )
 from crypto_super_radar.ai_second_opinion import DEFAULT_FREE_MODEL
 from test_ai_second_opinion import valid_result, valid_document
@@ -25,6 +25,59 @@ class MultiProviderAIApproval:
             "usage": {"total_tokens": 75},
             "choices": [{"message": {"content": json.dumps(self.document, ensure_ascii=False)}}],
         }
+
+
+class GroqStructuredResponseParsingTests(unittest.TestCase):
+    def _response(self, message):
+        return type("Response", (), {
+            "status_code": 200,
+            "json": lambda _self: {
+                "model": "openai/gpt-oss-20b",
+                "choices": [{"message": message}],
+            },
+        })()
+
+    def test_groq_uses_structured_text_parts_when_content_is_not_a_string(self):
+        document = {
+            "decision": "APPROVE", "expected_side": "LONG", "trader_proposal": "LONG",
+            "signal_id": "test-signal", "elliott_wave_phase": "WAVE_3_CONFIRMED",
+            "elliott_wave_direction": "BULLISH", "reason": "Evidence validated",
+        }
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test-key"}, clear=True), patch(
+            "crypto_super_radar.ai_supervisor._ai._post_groq_with_rate_limit",
+            return_value=self._response({"content": [
+                {"type": "text", "text": "Decision follows: "},
+                {"type": "text", "text": json.dumps(document)},
+            ]}),
+        ):
+            result = _groq_json_review("system", {"signal_id": "test-signal"})
+        self.assertTrue(result["response_validated"])
+        self.assertTrue(result["model_verified"])
+        self.assertEqual(result["document"], document)
+
+    def test_groq_uses_reasoning_json_only_when_final_content_is_empty(self):
+        document = {
+            "decision": "VETO", "expected_side": "SHORT", "trader_proposal": "SHORT",
+            "signal_id": "test-signal", "elliott_wave_phase": "WAVE_3_CONFIRMED",
+            "elliott_wave_direction": "BEARISH", "reason": "Insufficient evidence",
+        }
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test-key"}, clear=True), patch(
+            "crypto_super_radar.ai_supervisor._ai._post_groq_with_rate_limit",
+            return_value=self._response({"content": None, "reasoning": json.dumps(document)}),
+        ):
+            result = _groq_json_review("system", {"signal_id": "test-signal"})
+        self.assertTrue(result["response_validated"])
+        self.assertEqual(result["document"], document)
+
+    def test_groq_invalid_response_fails_closed_with_safe_diagnostic(self):
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test-key"}, clear=True), patch(
+            "crypto_super_radar.ai_supervisor._ai._post_groq_with_rate_limit",
+            return_value=self._response({"content": "No structured decision"}),
+        ):
+            result = _groq_json_review("system", {"signal_id": "test-signal"})
+        self.assertFalse(result["response_validated"])
+        self.assertEqual(result["http_status"], 200)
+        self.assertEqual(result["error_code"], "GROQ_RESPONSE_JSON_MISSING")
 
 
 class MultiProviderSupervisorTests(unittest.TestCase):
