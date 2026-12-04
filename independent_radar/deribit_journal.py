@@ -8,12 +8,11 @@ LOCK_KEYS = ("stage2_copy_test_lock", "stage2_copy_cycle_lock")
 
 def sanitize_error_text(value, limit=500):
     """Bound diagnostic text and redact common credential-bearing fields."""
-    text = str(value or "").replace("\\r", " ").replace("\\n", " ")
-    text = re.sub(r"(?i)(access_token|client_secret|password|authorization)\\s*[:=]\\s*[^,;\\s]+",
-                  r"\\1=[REDACTED]", text)
-    text = re.sub(r"(?i)bearer\\s+[A-Za-z0-9._~+/-]+=*", "Bearer [REDACTED]", text)
+    text = str(value or "").replace("\r", " ").replace("\n", " ")
+    text = re.sub(r"(?i)(access_token|client_secret|password|authorization)\s*[:=]\s*[^,;\s]+",
+                  r"\1=[REDACTED]", text)
+    text = re.sub(r"(?i)bearer\s+[A-Za-z0-9._~+/-]+=*", "Bearer [REDACTED]", text)
     return text[:max(0, int(limit))]
-
 
 def ensure_journal_tables(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_execution_intents(
