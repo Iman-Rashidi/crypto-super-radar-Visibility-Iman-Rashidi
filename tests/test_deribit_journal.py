@@ -48,7 +48,10 @@ class JournalLeaseTests(unittest.TestCase):
                         ("old-run","RUNNING",old,old,"{}"))
         blocked=recover_stale_locks(self.db,account_flat=False,worker_inactive=True,now=self.now)
         self.assertEqual(blocked["status"],"SAFE_HOLD")
-        result=recover_stale_locks(self.db,account_flat=True,worker_inactive=True,now=self.now)
+        blocked_legacy=recover_stale_locks(self.db,account_flat=True,worker_inactive=True,now=self.now)
+        self.assertEqual(blocked_legacy["cleared"],[])
+        result=recover_stale_locks(self.db,account_flat=True,worker_inactive=True,
+                                   allow_legacy=True,now=self.now)
         self.assertEqual(result["cleared"],["stage2_copy_cycle_lock"])
 
 if __name__ == "__main__":
