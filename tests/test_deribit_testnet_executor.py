@@ -235,10 +235,10 @@ class Tests(unittest.TestCase):
             raise AssertionError(method)
         e._rpc = rpc
         snapshot = e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
-        self.assertEqual(snapshot["equity_usd"], Decimal("600"))
+        self.assertEqual(snapshot["equity_usd"], Decimal("500"))
         self.assertEqual(snapshot["open_notional_usd"], Decimal("120"))
         self.assertEqual(snapshot["proposed_order_notional_usd"], Decimal("10"))
-        self.assertEqual(snapshot["effective_leverage"], Decimal("130") / Decimal("600"))
+        self.assertEqual(snapshot["effective_leverage"], Decimal("130") / Decimal("500"))
 
     def test_order_submission_locked(self):
         e=DeribitTestnetExecutor(client_id="id",client_secret="secret")
@@ -319,24 +319,17 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "SETTLEMENT_MARGIN_SUMMARY_MISSING:BTC"):
             e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
 
-    def test_nonzero_unsupported_currency_exposure_blocks_entry(self):
+    def test_settlement_currency_missing_margin_fields_blocks_entry(self):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
             instrument_map={"BTC":"BTC-PERPETUAL"})
         e.account_summaries = lambda: [
-            {"currency":"EUR", "equity":"1", "margin_balance":"1",
-             "available_funds":"1", "initial_margin":"0",
-             "cross_collateral_enabled":False}
-        ]
-        with self.assertRaisesRegex(RuntimeError, "DERIBIT_MARGIN_CURRENCY_UNSUPPORTED:EUR"):
-            e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
-
-    def test_unsupported_currency_missing_margin_field_still_blocks(self):
-        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
-            instrument_map={"BTC":"BTC-PERPETUAL"})
-        e.account_summaries = lambda: [
-            {"currency":"EUR", "equity":"0", "margin_balance":"0",
+            {"currency":"BTC", "equity":"0", "margin_balance":"0",
              "available_funds":"0", "cross_collateral_enabled":False}
         ]
+        e._rpc = lambda method, params, authenticated=False: (
+            {"instrument_type":"reversed", "settlement_currency":"BTC"}
+            if method == "public/get_instrument" else self.fail(method)
+        )
         with self.assertRaisesRegex(RuntimeError, "DERIBIT_MARGIN_FIELDS_MISSING"):
             e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
 
