@@ -17,10 +17,10 @@ from independent_radar.x_viral_radar import XViralRadar
 ENGINE=RadarEngine()
 INTELLIGENCE=MarketIntelligence(session=ENGINE.session)
 SIGNAL_VALIDATOR=SignalValidator(ENGINE.db_path)
-MIRROR=SmartWalletMirror()
+MIRROR=SmartWalletMirror(require_turso=True)
 COPYTOP_FIFO=CopyTopFIFO(MIRROR.path)
 PAPER_MIRROR=PaperMirrorEngine(MIRROR.path,copytop=COPYTOP_FIFO)
-HYPERLIQUID_DERIBIT_MIRROR=CopyTopHyperliquidMirror(MIRROR.path)
+HYPERLIQUID_DERIBIT_MIRROR=CopyTopHyperliquidMirror(MIRROR.path,require_durable_storage=True)
 X_VIRAL_RADAR=XViralRadar()
 _SCANNER_STARTED=False
 _SCANNER_LOCK=threading.Lock()
