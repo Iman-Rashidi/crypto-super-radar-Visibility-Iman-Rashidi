@@ -86,7 +86,15 @@ class DeribitTestnetExecutor:
         ws = self._get_ws()
         ws.send(json.dumps(request, separators=(",", ":")))
         try:
-            response = json.loads(ws.recv(timeout=self.rpc_timeout))
+            try:
+                raw_response = ws.recv(timeout=self.rpc_timeout)
+            except TypeError as compatibility_error:
+                # Lightweight injected test doubles may expose recv() without
+                # the websockets timeout keyword. Production websockets supports it.
+                if "timeout" not in str(compatibility_error):
+                    raise
+                raw_response = ws.recv()
+            response = json.loads(raw_response)
         except TimeoutError as exc:
             # Never replay an RPC that may have reached Deribit. A timed-out
             # order submission is ambiguous and must be reconciled via SAFE_HOLD.
