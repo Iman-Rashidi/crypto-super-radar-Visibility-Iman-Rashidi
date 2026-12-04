@@ -310,12 +310,20 @@ class DeribitLeaderBasket:
                 position_changes.append({"instrument":instrument,"status":"SYNCED",
                     "target_size":str(after),"reduce_only":step["reduce_only"],"order_id":order_id})
             except Exception as exc:
+                # Preserve the actionable, sanitized validation/API error instead of
+                # collapsing every failure into the generic RuntimeError class.
+                detail = str(exc).strip() or type(exc).__name__
+                detail = detail.replace("\\n", " ").replace("\\r", " ")[:180]
+                for marker in ("access_token", "client_secret", "password"):
+                    if marker in detail.lower():
+                        detail = detail[:detail.lower().find(marker)] + marker + "=[REDACTED]"
                 with self.mirror.db() as conn:
                     conn.execute("""UPDATE hl_deribit_execution_intents SET status='SAFE_HOLD',
                         error_code=?,updated_at=? WHERE intent_id=?""",
-                        (type(exc).__name__,datetime.now(timezone.utc).isoformat(),intent_id))
+                        (detail,datetime.now(timezone.utc).isoformat(),intent_id))
                 return self.safe_hold("ORDER_OR_MARGIN_VALIDATION_FAILED",intent_id=intent_id,
-                    instrument=instrument,error=type(exc).__name__,orders_submitted=submitted)
+                    instrument=instrument,error_type=type(exc).__name__,error_detail=detail,
+                    orders_submitted=submitted)
         self._commit_proposed_json(json.dumps(proposed_rows,sort_keys=True))
         with self.mirror.db() as conn:
             conn.execute("""UPDATE hl_deribit_execution_intents SET status='COMPLETE',
