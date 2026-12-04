@@ -3,6 +3,7 @@ import os, sqlite3, math, html
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
+from crypto_super_radar.database import connect_database, storage_backend
 
 def copy_size(source_notional, trader_capital, mirror_capital, multiplier, max_risk_pct, entry, stop):
     vals=[float(v) for v in (source_notional,trader_capital,mirror_capital,multiplier,max_risk_pct,entry,stop)]
@@ -19,10 +20,12 @@ class SmartWalletMirror:
     def __init__(self,db_path=None):
         root=Path(os.getenv("INDEPENDENT_RADAR_DATA_DIR","./independent_radar_data")); root.mkdir(parents=True,exist_ok=True)
         self.path=str(db_path or os.getenv("INDEPENDENT_RADAR_MIRROR_DB_PATH",root/"smart_wallet_mirror.sqlite3"))
+        self.storage_backend=storage_backend()
         Path(self.path).parent.mkdir(parents=True,exist_ok=True); self.init_db()
     @contextmanager
     def db(self):
-        c=sqlite3.connect(self.path,timeout=20); c.row_factory=sqlite3.Row
+        c=connect_database(self.path)
+        if hasattr(c,"row_factory"): c.row_factory=sqlite3.Row
         try:
             yield c
             c.commit()
@@ -33,7 +36,6 @@ class SmartWalletMirror:
             c.close()
     def init_db(self):
         with self.db() as c:
-            c.execute("PRAGMA journal_mode=WAL")
             c.execute("CREATE TABLE IF NOT EXISTS traders(wallet TEXT PRIMARY KEY,label TEXT NOT NULL,capital REAL NOT NULL,status TEXT NOT NULL DEFAULT 'ACTIVE',loss_streak INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL)")
             c.execute("CREATE TABLE IF NOT EXISTS closes(id INTEGER PRIMARY KEY,wallet TEXT NOT NULL,trade_id TEXT NOT NULL,closed_at TEXT NOT NULL,outcome TEXT NOT NULL,return_pct REAL NOT NULL,source_notional REAL NOT NULL,entry REAL NOT NULL,stop REAL NOT NULL,UNIQUE(wallet,trade_id))")
             c.execute("CREATE TABLE IF NOT EXISTS copied_closes(id INTEGER PRIMARY KEY,close_id INTEGER UNIQUE NOT NULL,wallet TEXT NOT NULL,closed_at TEXT NOT NULL,notional REAL NOT NULL,quantity REAL NOT NULL,pnl REAL NOT NULL,outcome TEXT NOT NULL,risk_amount REAL NOT NULL)")
