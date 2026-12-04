@@ -9,9 +9,24 @@ from deribit_testnet_executor import DeribitTestnetExecutor
 from independent_radar.deribit_journal import (ensure_journal_tables, recover_stale_locks, worker_activity_snapshot, sanitize_error_text, reconcile_known_pre_submit_intent_and_release_test_lock)
 
 HF_RUNTIME_URL = "https://huggingface.co/api/spaces/Iman121/crypto-super-radar-dashboard/runtime"
+HF_APP_SOURCE_URL = "https://huggingface.co/spaces/Iman121/crypto-super-radar-dashboard/resolve/main/app.py"
+READ_ONLY_APP_MARKERS = (
+    "Free Gradio read-only view over the existing Turso database",
+    "Every database statement issued here is a SELECT.",
+    "No engine, scheduler,",
+    "autopilot, exchange client, or order-submission module is imported.",
+    'if not statement.startswith("select")',
+)
+FORBIDDEN_COPY_WORKER_MARKERS = (
+    "copytop_hyperliquid_mirror",
+    "DeribitTestnetExecutor",
+    "start_background_copy_mirror",
+    "private/buy",
+    "private/sell",
+)
 
 def hf_worker_state():
-    """Return sanitized HF runtime state; unknown remains unsafe."""
+    """Distinguish a running read-only dashboard process from a live copy worker."""
     try:
         response = requests.get(HF_RUNTIME_URL, timeout=10)
         response.raise_for_status()
@@ -19,15 +34,36 @@ def hf_worker_state():
         runtime = payload.get("runtime") if isinstance(payload.get("runtime"), dict) else payload
         stage = str(runtime.get("stage") or payload.get("stage") or "").upper()
         status = str(runtime.get("status") or payload.get("status") or "").upper()
+        runtime_inactive = stage in {"STOPPED", "PAUSED", "SCALED_TO_ZERO"}
+        app_response = requests.get(HF_APP_SOURCE_URL, timeout=10)
+        app_response.raise_for_status()
+        app_source = app_response.text
+        readonly_source_verified = (
+            all(marker in app_source for marker in READ_ONLY_APP_MARKERS)
+            and not any(marker in app_source for marker in FORBIDDEN_COPY_WORKER_MARKERS)
+        )
+        # A RUNNING Space is not itself a running copy worker. The deployed root
+        # app must positively prove SELECT-only behavior and absence of the
+        # exchange/mirror modules before a stale Turso heartbeat can count as
+        # worker inactivity. Unknown runtime/source remains unsafe.
+        copy_worker_inactive = runtime_inactive or (
+            stage in {"RUNNING", "RUNNING_APP", "READY"} and readonly_source_verified
+        )
         return {
-            "inactive": stage in {"STOPPED", "PAUSED", "SCALED_TO_ZERO"},
+            "inactive": copy_worker_inactive,
+            "runtime_inactive": runtime_inactive,
+            "copy_worker_inactive": copy_worker_inactive,
+            "readonly_source_verified": readonly_source_verified,
             "stage": stage or "MISSING",
             "status": status or "MISSING",
             "http_status": response.status_code,
+            "app_source_http_status": app_response.status_code,
             "state_keys": sorted(k for k in runtime.keys() if k in {"stage", "status", "hardware", "requested_hardware", "replicas"}),
         }
     except Exception as exc:
-        return {"inactive": False, "stage": "UNKNOWN", "status": "UNKNOWN",
+        return {"inactive": False, "runtime_inactive": False,
+                "copy_worker_inactive": False, "readonly_source_verified": False,
+                "stage": "UNKNOWN", "status": "UNKNOWN",
                 "error_type": type(exc).__name__}
 
 def progress(stage, **details):
@@ -140,11 +176,15 @@ def main():
         try:
             activity = worker_activity_snapshot(conn)
             turso_inactive = bool(activity["inactive"])
-            hf_inactive = bool(hf_state.get("inactive"))
-            # A stale Turso heartbeat alone is insufficient while HF reports RUNNING.
-            inactive = turso_inactive and hf_inactive
+            hf_copy_worker_inactive = bool(hf_state.get("copy_worker_inactive"))
+            # Require both a stale durable heartbeat and proof that the deployed
+            # Space is either stopped or a SELECT-only dashboard with no copy worker.
+            inactive = turso_inactive and hf_copy_worker_inactive
             progress("WORKER_ACTIVITY_CHECK_DONE", worker_inactive=inactive,
-                     turso_worker_inactive=turso_inactive, hf_worker_inactive=hf_inactive,
+                     turso_worker_inactive=turso_inactive,
+                     hf_runtime_inactive=bool(hf_state.get("runtime_inactive")),
+                     hf_copy_worker_inactive=hf_copy_worker_inactive,
+                     readonly_source_verified=bool(hf_state.get("readonly_source_verified")),
                      last_activity_at=activity.get("last_activity_at"),
                      age_seconds=activity.get("age_seconds"),
                      stale_after_seconds=activity.get("stale_after_seconds"),
