@@ -465,8 +465,11 @@ class DeribitTestnetExecutor:
         if (contract_size <= 0 or minimum <= 0 or not base_currency
                 or not quote_currency or not settlement_currency):
             raise RuntimeError("DERIBIT_CONTRACT_METADATA_UNSUPPORTED")
-        if is_inverse and quote_currency != "USD":
-            raise RuntimeError("DERIBIT_INVERSE_QUOTE_CURRENCY_UNSUPPORTED")
+        if settlement_currency not in {"BTC", "ETH", "USDC", "USDT"}:
+            raise RuntimeError("DERIBIT_ORDER_SETTLEMENT_CURRENCY_UNSUPPORTED")
+        if is_inverse and (
+                quote_currency != "USD" or settlement_currency != base_currency):
+            raise RuntimeError("DERIBIT_INVERSE_CURRENCY_METADATA_UNSUPPORTED")
 
         quote = self.ticker(instrument)
         price = self._decimal(quote.get("mark_price") or quote.get("last_price"), "mark_price")
@@ -613,7 +616,8 @@ class DeribitTestnetExecutor:
         if not isinstance(spec, dict):
             return {"status": "REJECTED_INVALID_INSTRUMENT_SPEC"}
         required = ("instrument_name", "kind", "state", "is_active",
-                    "instrument_type", "contract_size", "min_trade_amount", "tick_size")
+                    "instrument_type", "contract_size", "min_trade_amount", "tick_size",
+                    "base_currency", "quote_currency", "settlement_currency")
         if any(key not in spec or spec[key] is None for key in required):
             return {"status": "PENDING_INCOMPLETE_CONTRACT_METADATA"}
         if spec.get("state") != "open" or spec.get("is_active") is not True:
@@ -636,12 +640,16 @@ class DeribitTestnetExecutor:
             "instrument_name": spec["instrument_name"],
             "kind": spec["kind"],
             "instrument_type": instrument_type,
+            "is_inverse": instrument_type == "reversed",
             "amount_unit": "USD" if instrument_type == "reversed" else "base_currency",
+            "base_currency": str(spec["base_currency"]).upper(),
+            "quote_currency": str(spec["quote_currency"]).upper(),
+            "settlement_currency": str(spec["settlement_currency"]).upper(),
             "contract_size": str(contract_size),
             "min_trade_amount": str(min_amount),
             "tick_size": str(tick_size),
             "state": spec["state"],
             "is_active": spec["is_active"],
             "order_submission_enabled": False,
-            "requires_amount_increment_and_margin_validation": True,
+            "requires_minimum_amount_and_margin_validation": True,
         }
