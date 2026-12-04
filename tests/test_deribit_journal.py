@@ -1,0 +1,50 @@
+"""Tests for durable journal schema and stale lease recovery."""
+import sqlite3
+import unittest
+from datetime import datetime, timedelta, timezone
+from independent_radar.deribit_journal import ensure_journal_tables, acquire_lock, recover_stale_locks
+
+class JournalLeaseTests(unittest.TestCase):
+    def setUp(self):
+        self.db=sqlite3.connect(":memory:")
+        self.db.row_factory=sqlite3.Row
+        self.db.execute("CREATE TABLE hl_mirror_meta(key TEXT PRIMARY KEY,value TEXT)")
+        ensure_journal_tables(self.db)
+        self.now=datetime(2026,12,4,16,0,tzinfo=timezone.utc)
+    def tearDown(self):
+        self.db.close()
+    def test_schema_bootstrap_is_idempotent(self):
+        ensure_journal_tables(self.db)
+        names={r["name"] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertTrue({"hl_deribit_execution_intents","hl_deribit_execution_orders",
+                         "hl_deribit_lock_leases","hl_deribit_lock_events"} <= names)
+    def test_acquire_records_owner_and_expiry(self):
+        acquire_lock(self.db,"stage2_copy_test_lock","run-42",600,self.now)
+        row=self.db.execute("SELECT * FROM hl_deribit_lock_leases").fetchone()
+        self.assertEqual(row["owner_id"],"run-42")
+        self.assertEqual(row["expires_at_utc"],(self.now+timedelta(seconds=600)).isoformat())
+    def test_live_lock_is_not_cleared(self):
+        acquire_lock(self.db,"stage2_copy_cycle_lock","worker-live",600,self.now)
+        result=recover_stale_locks(self.db,account_flat=True,worker_inactive=True,
+                                   now=self.now+timedelta(minutes=5))
+        self.assertEqual(result["status"],"SAFE_HOLD")
+        self.assertEqual(result["cleared"],[])
+    def test_expired_lock_requires_flat_and_inactive(self):
+        acquire_lock(self.db,"stage2_copy_test_lock","run-old",60,self.now)
+        blocked=recover_stale_locks(self.db,account_flat=True,worker_inactive=False,
+                                    now=self.now+timedelta(minutes=2))
+        self.assertEqual(blocked["status"],"SAFE_HOLD")
+        result=recover_stale_locks(self.db,account_flat=True,worker_inactive=True,
+                                   now=self.now+timedelta(minutes=2))
+        self.assertEqual(result["cleared"],["stage2_copy_test_lock"])
+        event=self.db.execute("SELECT event FROM hl_deribit_lock_events").fetchone()
+        self.assertEqual(event["event"],"STALE_LOCK_CLEARED")
+    def test_legacy_lock_without_timestamp_is_recovered_only_when_safe(self):
+        self.db.execute("INSERT INTO hl_mirror_meta VALUES('stage2_copy_cycle_lock','old-token')")
+        blocked=recover_stale_locks(self.db,account_flat=False,worker_inactive=True,now=self.now)
+        self.assertEqual(blocked["status"],"SAFE_HOLD")
+        result=recover_stale_locks(self.db,account_flat=True,worker_inactive=True,now=self.now)
+        self.assertEqual(result["cleared"],["stage2_copy_cycle_lock"])
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,77 @@
+"""Durable journal schema and conservative lease recovery."""
+from __future__ import annotations
+import json
+from datetime import datetime, timedelta, timezone
+
+LOCK_KEYS = ("stage2_copy_test_lock", "stage2_copy_cycle_lock")
+
+def ensure_journal_tables(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_execution_intents(
+        intent_id TEXT PRIMARY KEY, status TEXT NOT NULL, plan_json TEXT NOT NULL,
+        proposed_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        error_code TEXT NOT NULL DEFAULT '')""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_execution_orders(
+        intent_id TEXT NOT NULL, instrument_name TEXT NOT NULL, client_label TEXT NOT NULL,
+        order_id TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, before_size TEXT NOT NULL,
+        target_size TEXT NOT NULL, side TEXT NOT NULL, amount TEXT NOT NULL,
+        reduce_only INTEGER NOT NULL, filled_amount TEXT NOT NULL DEFAULT '0',
+        updated_at TEXT NOT NULL, PRIMARY KEY(intent_id,instrument_name))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_lock_leases(
+        lock_key TEXT PRIMARY KEY, owner_id TEXT NOT NULL, created_at_utc TEXT NOT NULL,
+        expires_at_utc TEXT NOT NULL, updated_at_utc TEXT NOT NULL)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS hl_deribit_lock_events(
+        event_id INTEGER PRIMARY KEY AUTOINCREMENT, lock_key TEXT NOT NULL,
+        owner_id TEXT NOT NULL DEFAULT '', event TEXT NOT NULL,
+        details_json TEXT NOT NULL DEFAULT '{}', created_at_utc TEXT NOT NULL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_deribit_lock_events_created ON hl_deribit_lock_events(created_at_utc)")
+
+def acquire_lock(conn, lock_key, owner_id, ttl_seconds=600, now=None):
+    if lock_key not in LOCK_KEYS:
+        raise ValueError("UNKNOWN_COPY_LOCK")
+    now = now or datetime.now(timezone.utc)
+    stamp, expiry = now.isoformat(), (now + timedelta(seconds=int(ttl_seconds))).isoformat()
+    row = conn.execute("SELECT value FROM hl_mirror_meta WHERE key=?", (lock_key,)).fetchone()
+    if row and row["value"]:
+        raise RuntimeError("COPY_LOCK_ALREADY_HELD")
+    conn.execute("""INSERT INTO hl_mirror_meta(key,value) VALUES(?,?)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (lock_key, owner_id))
+    conn.execute("""INSERT INTO hl_deribit_lock_leases VALUES(?,?,?,?,?)
+        ON CONFLICT(lock_key) DO UPDATE SET owner_id=excluded.owner_id,
+        created_at_utc=excluded.created_at_utc, expires_at_utc=excluded.expires_at_utc,
+        updated_at_utc=excluded.updated_at_utc""", (lock_key, owner_id, stamp, expiry, stamp))
+
+def release_lock(conn, lock_key, owner_id):
+    conn.execute("DELETE FROM hl_mirror_meta WHERE key=? AND value=?", (lock_key, owner_id))
+    conn.execute("DELETE FROM hl_deribit_lock_leases WHERE lock_key=? AND owner_id=?", (lock_key, owner_id))
+
+def recover_stale_locks(conn, *, account_flat, worker_inactive, now=None):
+    now = now or datetime.now(timezone.utc)
+    if not account_flat or not worker_inactive:
+        return {"status":"SAFE_HOLD","cleared":[],"reason":"ACCOUNT_OR_WORKER_NOT_VERIFIED_SAFE"}
+    cleared = []
+    for key in LOCK_KEYS:
+        row = conn.execute("SELECT value FROM hl_mirror_meta WHERE key=?", (key,)).fetchone()
+        if not row or not row["value"]:
+            continue
+        lease = conn.execute("SELECT * FROM hl_deribit_lock_leases WHERE lock_key=?", (key,)).fetchone()
+        legacy = lease is None
+        owner = str(row["value"])
+        expired = legacy
+        if lease:
+            owner = lease["owner_id"]
+            try:
+                expired = datetime.fromisoformat(lease["expires_at_utc"]) <= now
+            except (TypeError, ValueError):
+                expired = True
+        if not expired:
+            continue
+        conn.execute("DELETE FROM hl_mirror_meta WHERE key=? AND value=?", (key, row["value"]))
+        conn.execute("DELETE FROM hl_deribit_lock_leases WHERE lock_key=?", (key,))
+        conn.execute("""INSERT INTO hl_deribit_lock_events(lock_key,owner_id,event,details_json,created_at_utc)
+            VALUES(?,?,?,?,?)""", (key, owner, "STALE_LOCK_CLEARED",
+            json.dumps({"legacy_without_timestamp":legacy,"account_flat":True,"worker_inactive":True}),
+            now.isoformat()))
+        cleared.append(key)
+    remaining = any((lambda r: bool(r and r["value"]))(conn.execute(
+        "SELECT value FROM hl_mirror_meta WHERE key=?", (key,)).fetchone()) for key in LOCK_KEYS)
+    return {"status":"SAFE_HOLD" if remaining else "SAFE","cleared":cleared}
