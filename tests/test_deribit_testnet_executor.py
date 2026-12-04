@@ -183,6 +183,21 @@ class Tests(unittest.TestCase):
         self.assertEqual(calculated,Decimal("0.01"))
         self.assertEqual(e.normalize_order_amount("SOL_USDC-PERPETUAL",calculated),Decimal("0.01"))
 
+    def test_amount_below_minimum_is_returned_for_explicit_journal_skip(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"SOL":"SOL_USDC-PERPETUAL"})
+        e.instrument_details = lambda instrument: {
+            "instrument_type":"linear","base_currency":"SOL","quote_currency":"USDC",
+            "settlement_currency":"USDC","contract_size":"0.1","min_trade_amount":"0.02",
+            "amount_step":"0.01","state":"open","is_active":True,
+        }
+        e.ticker = lambda instrument: {"mark_price":"100"}
+        e._currency_usd_rate = lambda currency: Decimal("1") if currency == "USDC" else self.fail(currency)
+        amount = e.amount_for_usd("SOL","1")
+        self.assertEqual(amount,Decimal("0.01"))
+        with self.assertRaisesRegex(RuntimeError,"BELOW_MIN_TRADE_AMOUNT"):
+            e.normalize_order_amount("SOL_USDC-PERPETUAL",amount)
+
     def test_amount_for_usd_rejects_notional_above_50_usd_cap(self):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
             instrument_map={"BTC":"BTC-PERPETUAL"})
