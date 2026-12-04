@@ -117,7 +117,13 @@ class DeribitLeaderBasket:
         except Exception as exc:
             return self.safe_hold("IN_FLIGHT_RECOVERY_EXCHANGE_UNAVAILABLE",
                                   intent_id=intent["intent_id"],error=type(exc).__name__)
-        if all_at_target:
+        with self.mirror.db() as conn:
+            journal_orders = [dict(x) for x in conn.execute(
+                "SELECT instrument_name,order_id,status FROM hl_deribit_execution_orders WHERE intent_id=?",
+                (intent["intent_id"],))]
+        journal_complete = (len(journal_orders) == len(plan) and
+            all(x.get("order_id") and x.get("status") == "FILLED" for x in journal_orders))
+        if all_at_target and journal_complete:
             self._commit_proposed_json(intent["proposed_json"])
             with self.mirror.db() as conn:
                 conn.execute("""UPDATE hl_deribit_execution_intents
