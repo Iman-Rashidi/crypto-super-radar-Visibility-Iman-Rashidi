@@ -4,6 +4,7 @@ Copy.top BUY/SELL tape is not an execution receipt. USD-only events remain pendi
 only fills with a transaction hash, quantity and execution price enter FIFO/FIRE.
 """
 import json
+import os
 import sqlite3
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
