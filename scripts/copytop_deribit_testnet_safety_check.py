@@ -40,36 +40,49 @@ def main():
                     })
         conn = connect_database()
         try:
+            tables = {r["name"] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()}
             meta = {}
-            for row in conn.execute(
-                "SELECT key,value FROM hl_mirror_meta WHERE key IN "
-                "('stage2_copy_test_lock','stage2_copy_cycle_lock')"
-            ).fetchall():
-                meta[row["key"]] = row["value"]
-            unresolved = [dict(r) for r in conn.execute(
-                "SELECT intent_id,status,error_code,created_at,updated_at "
-                "FROM hl_deribit_execution_intents "
-                "WHERE status NOT IN ('COMPLETE','COMPLETE_RECOVERED') "
-                "ORDER BY created_at"
-            ).fetchall()]
+            if "hl_mirror_meta" in tables:
+                for row in conn.execute(
+                    "SELECT key,value FROM hl_mirror_meta WHERE key IN "
+                    "('stage2_copy_test_lock','stage2_copy_cycle_lock')"
+                ).fetchall():
+                    meta[row["key"]] = row["value"]
+            journal_exists = "hl_deribit_execution_intents" in tables
+            unresolved = []
             order_rows = []
-            for intent in unresolved:
-                order_rows.extend([dict(r) for r in conn.execute(
-                    "SELECT intent_id,instrument_name,order_id,status,amount,reduce_only,filled_amount "
-                    "FROM hl_deribit_execution_orders WHERE intent_id=?",
-                    (intent["intent_id"],)
-                ).fetchall()])
-            recent_runs = [dict(r) for r in conn.execute(
-                "SELECT run_key,status,updated_at FROM hl_copy_test_runs "
-                "ORDER BY created_at DESC LIMIT 10"
-            ).fetchall()]
+            if journal_exists:
+                unresolved = [dict(r) for r in conn.execute(
+                    "SELECT intent_id,status,error_code,created_at,updated_at "
+                    "FROM hl_deribit_execution_intents "
+                    "WHERE status NOT IN ('COMPLETE','COMPLETE_RECOVERED') "
+                    "ORDER BY created_at"
+                ).fetchall()]
+                if "hl_deribit_execution_orders" in tables:
+                    for intent in unresolved:
+                        order_rows.extend([dict(r) for r in conn.execute(
+                            "SELECT intent_id,instrument_name,order_id,status,amount,reduce_only,filled_amount "
+                            "FROM hl_deribit_execution_orders WHERE intent_id=?",
+                            (intent["intent_id"],)
+                        ).fetchall()])
+            recent_runs = []
+            if "hl_copy_test_runs" in tables:
+                recent_runs = [dict(r) for r in conn.execute(
+                    "SELECT run_key,status,updated_at FROM hl_copy_test_runs "
+                    "ORDER BY created_at DESC LIMIT 10"
+                ).fetchall()]
         finally:
             conn.close()
+
         result = {
-            "status": "SAFE" if not positions and not open_orders and not any(meta.values()) and not unresolved else "SAFE_HOLD",
+            "status": "SAFE" if not positions and not open_orders and not any(meta.values()) and journal_exists and not unresolved and not any(r.get("status") == "RUNNING" for r in recent_runs) else "SAFE_HOLD",
             "storage_backend": storage_backend(),
             "deribit_positions": positions,
             "deribit_open_orders": open_orders,
+            "turso_tables_present": sorted(tables),
+            "execution_journal_table_present": journal_exists,
             "turso_locks": meta,
             "unresolved_execution_intents": unresolved,
             "unresolved_order_rows": order_rows,
