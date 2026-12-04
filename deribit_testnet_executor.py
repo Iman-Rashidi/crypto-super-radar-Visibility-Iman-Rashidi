@@ -415,34 +415,54 @@ class DeribitTestnetExecutor:
         return result["trades"]
 
     def amount_for_usd(self, symbol, notional_usd):
-        """Convert a USD cap into the instrument's native amount without rounding up."""
+        """Convert a USD notional cap into Deribit's native order-amount unit."""
         key = str(symbol or "").upper()
         instrument = self.resolve_instrument(key)
         self._require_allowlisted_instrument(instrument)
         details = self.instrument_details(instrument)
         if details.get("state") != "open" or details.get("is_active") is not True:
             raise RuntimeError("DERIBIT_INSTRUMENT_NOT_TRADABLE")
-        amount_type = str(details.get("instrument_type") or details.get("future_type") or "").lower()
+
+        instrument_type = str(details.get("instrument_type") or details.get("future_type") or "").lower()
+        is_inverse = instrument_type == "reversed"
+        if instrument_type not in {"reversed", "linear"}:
+            raise RuntimeError("DERIBIT_CONTRACT_METADATA_UNSUPPORTED")
         contract_size = self._decimal(details.get("contract_size"), "contract_size")
         minimum = self._decimal(details.get("min_trade_amount"), "min_trade_amount")
-        if amount_type not in {"reversed", "linear"} or contract_size <= 0 or minimum <= 0:
+        base_currency = str(details.get("base_currency") or "").upper()
+        quote_currency = str(details.get("quote_currency") or "").upper()
+        settlement_currency = str(details.get("settlement_currency") or "").upper()
+        if (contract_size <= 0 or minimum <= 0 or not base_currency
+                or not quote_currency or not settlement_currency):
             raise RuntimeError("DERIBIT_CONTRACT_METADATA_UNSUPPORTED")
+        if is_inverse and quote_currency != "USD":
+            raise RuntimeError("DERIBIT_INVERSE_QUOTE_CURRENCY_UNSUPPORTED")
+
+        notional = self._decimal(notional_usd, "notional_usd")
+        if notional <= 0:
+            raise ValueError("positive notional is required")
+        if notional > self.max_order_usd:
+            raise RuntimeError("DERIBIT_ORDER_USD_CAP_EXCEEDED")
+
         quote = self.ticker(instrument)
         price = self._decimal(quote.get("mark_price") or quote.get("last_price"), "mark_price")
-        notional = self._decimal(notional_usd, "notional_usd")
-        if price <= 0 or notional <= 0:
-            raise ValueError("positive price and notional are required")
-        settlement = str(details.get("settlement_currency") or "").upper()
-        if settlement not in {"BTC", "ETH", "USDC", "USDT"}:
-            raise RuntimeError("DERIBIT_ORDER_SETTLEMENT_CURRENCY_UNSUPPORTED")
-        fx_rate = Decimal("1") if amount_type == "reversed" else self._currency_usd_rate(settlement)
-        raw = notional if amount_type == "reversed" else notional / (price * fx_rate)
-        amount = (raw / contract_size).to_integral_value(rounding=__import__("decimal").ROUND_DOWN) * contract_size
+        if price <= 0:
+            raise RuntimeError("DERIBIT_ORDER_MARK_UNAVAILABLE")
+        quote_usd_rate = self._currency_usd_rate(quote_currency)
+
+        # Inverse order amounts are already USD-denominated. Linear amounts
+        # are denominated in base_currency and must be converted from quote
+        # notional using the instrument's actual quote currency.
+        amount = notional if is_inverse else notional / (price * quote_usd_rate)
         if amount < minimum:
             raise ValueError("DERIBIT_ORDER_BELOW_MINIMUM")
-        actual_usd = amount if amount_type == "reversed" else amount * price * fx_rate
-        if actual_usd > notional:
-            raise RuntimeError("DERIBIT_AMOUNT_ROUNDED_ABOVE_USD_CAP")
+
+        actual_usd = amount if is_inverse else amount * price * quote_usd_rate
+        if actual_usd > notional or actual_usd > self.max_order_usd:
+            raise RuntimeError("DERIBIT_ORDER_USD_CAP_EXCEEDED")
+        # contract_size is metadata for the value/multiplier of one contract;
+        # it is not an amount increment. Deribit explicitly allows fractional
+        # contracts when min_trade_amount is below contract_size.
         return amount
 
     def order_notional_usd(self, instrument_name, amount):
