@@ -69,6 +69,20 @@ class JournalLeaseTests(unittest.TestCase):
         self.assertFalse(snapshot["inactive"])
         self.assertIsNone(snapshot["last_activity_at"])
 
+    def test_both_legacy_locks_recover_from_same_stale_witness(self):
+        self.db.execute("INSERT INTO hl_mirror_meta VALUES('stage2_copy_test_lock','old-test-token')")
+        self.db.execute("INSERT INTO hl_mirror_meta VALUES('stage2_copy_cycle_lock','old-cycle-token')")
+        old=(self.now-timedelta(minutes=16)).isoformat()
+        self.db.execute("INSERT INTO hl_copy_test_runs VALUES(?,?,?,?,?)",
+                        ("old-run","RUNNING",old,old,"{}"))
+        result=recover_stale_locks(self.db,account_flat=True,worker_inactive=True,
+                                   allow_legacy=True,now=self.now)
+        self.assertEqual(result["status"],"SAFE")
+        self.assertEqual(result["cleared"],["stage2_copy_test_lock","stage2_copy_cycle_lock"])
+        remaining=self.db.execute("SELECT COUNT(*) FROM hl_mirror_meta WHERE key IN "
+                                  "('stage2_copy_test_lock','stage2_copy_cycle_lock')").fetchone()[0]
+        self.assertEqual(remaining,0)
+
     def test_legacy_lock_without_timestamp_is_recovered_only_when_safe(self):
         self.db.execute("INSERT INTO hl_mirror_meta VALUES('stage2_copy_cycle_lock','old-token')")
         old=(self.now-timedelta(minutes=16)).isoformat()
