@@ -25,6 +25,8 @@ on:
     branches:
       - independent-radar/stage2-evidence-journal-2026-12-01
     paths:
+      - "independent_radar/deribit_leader_basket.py"
+      - "tests/test_deribit_leader_basket.py"
       - "deribit_testnet_executor.py"
       - "copytop_hyperliquid_mirror.py"
       - "independent_radar/app.py"
