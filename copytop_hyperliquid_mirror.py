@@ -379,19 +379,24 @@ class CopyTopHyperliquidMirror:
         positions = live.get("positions")
         if not isinstance(positions, list):
             return "REJECTED_POSITIONS_INVALID"
-        supported = []
+        # Consider every non-zero Hyperliquid position that resolves to an
+        # active Deribit linear/inverse future. This is deliberately dynamic:
+        # no hard-coded BTC/ETH/SOL/XRP-only execution allowlist.
+        # Hyperliquid DEX-prefixed assets are excluded because they do not map
+        # safely to Deribit instruments through the standard symbol resolver.
         for pos in positions:
             if not isinstance(pos, dict):
                 continue
             coin = str(pos.get("coin") or "").upper()
             dex = str(pos.get("dex") or "")
-            if coin not in SUPPORTED_SYMBOLS or dex or _decimal(pos.get("size")) == 0:
+            if not coin or dex or ":" in coin or _decimal(pos.get("size")) == 0:
                 continue
-            supported.append(pos)
+            if not self._instrument(coin):
+                continue
             if _decimal(pos.get("leverage")) > MAX_SOURCE_LEVERAGE:
                 return "REJECTED_SUPPORTED_ASSET_LEVERAGE_ABOVE_LIMIT"
-        # A trader may be selected with no currently copyable legs; all
-        # non-shared assets are ignored, and only supported assets are mirrored.
+        # Unsupported/unlisted source assets are ignored, never guessed or
+        # mapped to a different contract. Eligible assets are resolved live.
         wallet = str(row.get("address") or "").lower()
         if len(wallet) != 42 or not wallet.startswith("0x"):
             return "REJECTED_INVALID_WALLET"
