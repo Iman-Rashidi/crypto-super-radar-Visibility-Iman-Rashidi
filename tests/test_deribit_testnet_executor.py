@@ -175,7 +175,7 @@ class Tests(unittest.TestCase):
         e.instrument_details = lambda instrument: {
             "instrument_type":"linear","base_currency":"SOL","quote_currency":"USDC",
             "settlement_currency":"USDC","contract_size":"0.1","min_trade_amount":"0.01",
-            "amount_step":"0.01","state":"open","is_active":True,
+            "state":"open","is_active":True,
         }
         e.ticker = lambda instrument: {"mark_price":"100"}
         e._currency_usd_rate = lambda currency: Decimal("1") if currency == "USDC" else self.fail(currency)
@@ -206,21 +206,19 @@ class Tests(unittest.TestCase):
 
 
 
-    def test_contract_amount_normalization_requires_explicit_step_and_uses_minimum(self):
+    def test_inverse_fractional_contract_amount_uses_minimum_not_contract_size(self):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
             instrument_map={"BTC":"BTC-PERPETUAL"})
         e.instrument_details = lambda instrument: {
             "instrument_type":"reversed","contract_size":"10",
             "min_trade_amount":"0.1","state":"open","is_active":True,
         }
-        with self.assertRaisesRegex(RuntimeError, "UNSUPPORTED_AMOUNT_STEP"):
-            e.normalize_order_amount("BTC-PERPETUAL", "10.5")
-        e.instrument_details = lambda instrument: {
-            "instrument_type":"reversed","contract_size":"10",
-            "min_trade_amount":"0.1","amount_step":"0.1",
-            "state":"open","is_active":True,
-        }
-        self.assertEqual(e.normalize_order_amount("BTC-PERPETUAL", "10.5"), Decimal("10.5"))
+        self.assertEqual(
+            e.normalize_order_amount("BTC-PERPETUAL", "10.5"), Decimal("10.5")
+        )
+        self.assertEqual(
+            e.normalize_order_amount("BTC-PERPETUAL", "0.1"), Decimal("0.1")
+        )
         with self.assertRaisesRegex(RuntimeError, "BELOW_MIN_TRADE_AMOUNT"):
             e.normalize_order_amount("BTC-PERPETUAL", "0.05")
 
