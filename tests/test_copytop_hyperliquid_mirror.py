@@ -385,6 +385,29 @@ class HyperliquidMirrorTests(unittest.TestCase):
         self.assertEqual(mirror.execution_gate_error, "DURABLE_TURSO_STORAGE_REQUIRED")
         self.assertEqual(mirror.storage_backend, "LOCAL_SQLITE")
 
+    def test_environment_flags_arm_testnet_copy_only_with_durable_storage(self):
+        with patch.dict("os.environ", {
+            "DERIBIT_TESTNET_COPY_ENABLED": "true",
+            "DERIBIT_TESTNET_ORDERS_ENABLED": "true",
+        }, clear=False), patch("copytop_hyperliquid_mirror.storage_backend", return_value="TURSO_CLOUD_SQLITE"):
+            mirror = CopyTopHyperliquidMirror(
+                self.db_path, session=FakeSession({WALLET_A: profile(WALLET_A)}),
+                executor=FakeExecutor(), require_durable_storage=True,
+                now_fn=lambda: self.now, sleeper=lambda _: None,
+            )
+        self.assertTrue(mirror.execute_enabled)
+        self.assertTrue(mirror.executor.orders_enabled)
+        self.assertEqual(mirror.execution_gate_error, "")
+        self.assertEqual(mirror.max_position_usd, Decimal("50"))
+        self.assertEqual(mirror.copy_multiplier, Decimal("0.25"))
+
+    def test_app_does_not_override_environment_armed_copy_execution(self):
+        from pathlib import Path
+        source = (Path(__file__).resolve().parents[1] / "independent_radar" / "app.py").read_text(encoding="utf-8")
+        self.assertNotIn("AUDIT_READ_ONLY_UNTIL_STAGE_9", source)
+        self.assertNotIn("HYPERLIQUID_DERIBIT_MIRROR.execute_enabled=False", source)
+        self.assertNotIn("HYPERLIQUID_DERIBIT_MIRROR.executor.orders_enabled=False", source)
+
     def test_execution_requires_explicit_order_gate(self):
         mirror = CopyTopHyperliquidMirror(
             self.db_path, session=FakeSession({WALLET_A: profile(WALLET_A)}),
