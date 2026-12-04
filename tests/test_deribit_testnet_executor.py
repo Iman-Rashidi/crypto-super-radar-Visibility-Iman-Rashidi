@@ -61,20 +61,36 @@ class Tests(unittest.TestCase):
 
 
     def test_inverse_contract_amount_unit_is_usd(self):
-        spec={"instrument_name":"BTC-PERPETUAL","kind":"future","state":"open","is_active":True,"instrument_type":"reversed","contract_size":10,"min_trade_amount":10,"tick_size":0.5}
+        spec={"instrument_name":"BTC-PERPETUAL","kind":"future","state":"open","is_active":True,"instrument_type":"reversed","base_currency":"BTC","quote_currency":"USD","settlement_currency":"BTC","contract_size":10,"min_trade_amount":10,"tick_size":0.5}
         result=DeribitTestnetExecutor.validate_instrument_spec(spec)
         self.assertEqual(result["status"],"CONTRACT_METADATA_VALIDATED_NOT_ORDER_READY")
         self.assertEqual(result["amount_unit"],"USD")
         self.assertFalse(result["order_submission_enabled"])
 
     def test_linear_contract_amount_unit_is_base_currency(self):
-        spec={"instrument_name":"BTC_USDC-PERPETUAL","kind":"future","state":"open","is_active":True,"instrument_type":"linear","contract_size":0.001,"min_trade_amount":0.001,"tick_size":0.5}
+        spec={"instrument_name":"BTC_USDC-PERPETUAL","kind":"future","state":"open","is_active":True,"instrument_type":"linear","base_currency":"BTC","quote_currency":"USDC","settlement_currency":"USDC","contract_size":0.001,"min_trade_amount":0.001,"tick_size":0.5}
         result=DeribitTestnetExecutor.validate_instrument_spec(spec)
         self.assertEqual(result["amount_unit"],"base_currency")
 
     def test_closed_instrument_rejected(self):
-        spec={"instrument_name":"BTC-PERPETUAL","kind":"future","state":"halted","is_active":True,"instrument_type":"reversed","contract_size":10,"min_trade_amount":10,"tick_size":0.5}
+        spec={"instrument_name":"BTC-PERPETUAL","kind":"future","state":"halted","is_active":True,"instrument_type":"reversed","base_currency":"BTC","quote_currency":"USD","settlement_currency":"BTC","contract_size":10,"min_trade_amount":10,"tick_size":0.5}
         self.assertEqual(DeribitTestnetExecutor.validate_instrument_spec(spec)["status"],"REJECTED_INSTRUMENT_NOT_OPEN")
+
+    def test_validate_instrument_spec_returns_all_eight_required_metadata_fields(self):
+        spec = {
+            "instrument_name":"SOL_USDC-PERPETUAL","kind":"future","state":"open",
+            "is_active":True,"instrument_type":"linear","is_inverse":False,
+            "contract_size":"0.001","min_trade_amount":"0.0001","tick_size":"0.001",
+            "base_currency":"SOL","quote_currency":"USDC","settlement_currency":"USDC",
+        }
+        result = DeribitTestnetExecutor.validate_instrument_spec(spec)
+        self.assertEqual(result["status"],"CONTRACT_METADATA_VALIDATED_NOT_ORDER_READY")
+        for field in ("instrument_name","kind","is_inverse","contract_size",
+                      "min_trade_amount","tick_size","settlement_currency",
+                      "base_currency","quote_currency"):
+            self.assertEqual(result[field], spec[field] if field in {
+                "instrument_name","kind","base_currency","quote_currency","settlement_currency"
+            } else str(spec[field]) if field in {"contract_size","min_trade_amount","tick_size"} else False)
 
     def test_incomplete_instrument_metadata_stays_pending(self):
         self.assertEqual(DeribitTestnetExecutor.validate_instrument_spec({"instrument_name":"BTC-PERPETUAL"})["status"],"PENDING_INCOMPLETE_CONTRACT_METADATA")
