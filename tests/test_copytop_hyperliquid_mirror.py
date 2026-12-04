@@ -483,6 +483,17 @@ class HyperliquidMirrorTests(unittest.TestCase):
         self.assertEqual(self.executor.orders, before_orders)
         self.assertEqual(self.executor.positions["BTC-PERPETUAL"], Decimal("25"))
 
+    def test_existing_distributed_cycle_lease_blocks_overlap(self):
+        mirror = self.make_mirror({WALLET_A: profile(WALLET_A)}, execute=True)
+        with mirror.db() as conn:
+            conn.execute("""INSERT INTO hl_mirror_meta(key,value)
+                VALUES('stage2_copy_cycle_lock','other-worker')
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value""")
+        result = mirror.cycle()
+        self.assertEqual(result["status"], "SAFE_HOLD")
+        self.assertEqual(result["reason"], "COPYTOP_CYCLE_ALREADY_RUNNING")
+        self.assertEqual(self.executor.orders, [])
+
     def test_external_one_shot_test_lock_holds_background_cycle(self):
         mirror = self.make_mirror({WALLET_A: profile(WALLET_A)}, execute=True)
         with mirror.db() as conn:

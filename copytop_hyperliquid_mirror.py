@@ -14,6 +14,7 @@ import json
 import os
 import sqlite3
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_DOWN
@@ -711,9 +712,22 @@ class CopyTopHyperliquidMirror:
         if test_lock and test_lock["value"] and test_lock["value"] != self._one_shot_lock_token:
             return {"status":"SAFE_HOLD","reason":"COPYTOP_ONE_SHOT_TEST_LOCKED",
                     "orders_submitted":0,"execution_enabled":bool(self.execute_enabled)}
-        if not hasattr(self, "_stage2_basket"):
-            self._stage2_basket = DeribitLeaderBasket(self)
-        return self._stage2_basket.cycle()
+        cycle_token = self._one_shot_lock_token or uuid.uuid4().hex
+        with self.db() as conn:
+            active_cycle = conn.execute("SELECT value FROM hl_mirror_meta WHERE key='stage2_copy_cycle_lock'").fetchone()
+            if active_cycle and active_cycle["value"]:
+                return {"status":"SAFE_HOLD","reason":"COPYTOP_CYCLE_ALREADY_RUNNING",
+                        "orders_submitted":0,"execution_enabled":bool(self.execute_enabled)}
+            conn.execute("""INSERT INTO hl_mirror_meta(key,value) VALUES('stage2_copy_cycle_lock',?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (cycle_token,))
+        try:
+            if not hasattr(self, "_stage2_basket"):
+                self._stage2_basket = DeribitLeaderBasket(self)
+            return self._stage2_basket.cycle()
+        finally:
+            with self.db() as conn:
+                conn.execute("DELETE FROM hl_mirror_meta WHERE key='stage2_copy_cycle_lock' AND value=?",
+                             (cycle_token,))
 
     def dashboard_html(self):
         summary = self.summary()
