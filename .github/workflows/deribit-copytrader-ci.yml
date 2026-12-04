@@ -1,6 +1,21 @@
 name: Independent Radar Deribit Copy-Trader CI
 
 on:
+  push:
+    branches:
+      - independent-radar/stage9-turso-evidence-stacked-2026-12-04
+    paths:
+      - copytop_hyperliquid_mirror.py
+      - deribit_testnet_executor.py
+      - independent_radar/deribit_journal.py
+      - independent_radar/deribit_leader_basket.py
+      - tests/test_copytop_hyperliquid_mirror.py
+      - tests/test_deribit_testnet_executor.py
+      - tests/test_deribit_journal.py
+      - tests/test_deribit_leader_basket.py
+      - scripts/deribit_testnet_roundtrip.py
+      - tests/test_deribit_testnet_roundtrip_journal.py
+      - .github/workflows/deribit-copytrader-ci.yml
   pull_request:
     branches:
       - independent-radar/telegram-digest-2026-12-01
