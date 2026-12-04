@@ -44,6 +44,7 @@ class DeribitTestnetExecutor:
         self._ws = None
         self._dynamic_instruments = set()
         self._instrument_cache = {}
+        self._market_catalog_cache = {}
         self.rpc_timeout = max(1, int(rpc_timeout))
 
     @staticmethod
@@ -190,10 +191,12 @@ class DeribitTestnetExecutor:
             return self._instrument_cache[key]
         candidates = []
         for settlement in ("BTC", "ETH", "USDC", "USDT"):
-            rows = self.instruments(settlement, "future")
-            if not isinstance(rows, list):
-                raise RuntimeError("DERIBIT_INSTRUMENT_DISCOVERY_INVALID")
-            for row in rows:
+            if settlement not in self._market_catalog_cache:
+                rows = self.instruments(settlement, "future")
+                if not isinstance(rows, list):
+                    raise RuntimeError("DERIBIT_INSTRUMENT_DISCOVERY_INVALID")
+                self._market_catalog_cache[settlement] = rows
+            for row in self._market_catalog_cache[settlement]:
                 if not isinstance(row, dict):
                     continue
                 name = str(row.get("instrument_name") or "")
@@ -206,6 +209,7 @@ class DeribitTestnetExecutor:
                         and settle in {"BTC", "ETH", "USDC", "USDT"}):
                     candidates.append(row)
         if not candidates:
+            self._instrument_cache[key] = None
             raise ValueError(f"DERIBIT_NO_ACTIVE_SUPPORTED_FUTURE:{key}")
         candidates.sort(key=lambda row: (
             0 if str(row.get("instrument_name", "")).endswith("-PERPETUAL") else 1,
