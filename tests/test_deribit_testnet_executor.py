@@ -229,7 +229,7 @@ class Tests(unittest.TestCase):
         def rpc(method, params, authenticated=False):
             if method == "public/get_instrument":
                 return {"instrument_type": "reversed" if params["instrument_name"] == "BTC-PERPETUAL" else "linear",
-                        "settlement_currency": "USDC"}
+                        "settlement_currency": "BTC" if params["instrument_name"] == "BTC-PERPETUAL" else "USDC"}
             if method == "public/ticker":
                 return {"mark_price": "50000"}
             raise AssertionError(method)
