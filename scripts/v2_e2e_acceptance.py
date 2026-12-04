@@ -19,7 +19,7 @@ from crypto_super_radar.database import connect_database, storage_backend
 from crypto_super_radar.blofin_demo_smoke_test import run_blofin_demo_roundtrip_smoke
 from crypto_super_radar.telegram_notifier import TelegramNotifier
 
-LOCK_KEY = "v2-end-to-end-acceptance-2026-11-25-v1"
+LOCK_KEY = "v2-end-to-end-acceptance-2026-12-04-v2"
 STAGING_URL = "https://crypto-super-radar-unlimited-demo-staging.onrender.com"
 REPORT_PATH = Path(os.getenv("CSR_ACCEPTANCE_REPORT", "v2-e2e-acceptance-report.json"))
 
