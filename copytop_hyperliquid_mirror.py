@@ -75,9 +75,11 @@ class CopyTopHyperliquidMirror:
         max_position_usd=MAX_POSITION_USD, max_leaders=MAX_LEADERS,
         now_fn=None, sleeper=None, hyperliquid_url=HYPERLIQUID_INFO_URL,
         api_request_interval=HYPERLIQUID_REQUEST_INTERVAL_SECONDS,
+        require_durable_storage=False,
     ):
         self.path = str(db_path)
         self.storage_backend = storage_backend()
+        self.require_durable_storage = bool(require_durable_storage)
         if self.storage_backend == "LOCAL_SQLITE": Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.session = session or requests.Session()
         self.base_url = base_url.rstrip("/")
@@ -96,9 +98,12 @@ class CopyTopHyperliquidMirror:
             if execute_enabled is None else bool(execute_enabled)
         )
         self.execution_gate_error = ""
-        if copy_requested and not getattr(self.executor, "orders_enabled", False):
+        durable_storage_ok = (not self.require_durable_storage or self.storage_backend == "TURSO_CLOUD_SQLITE")
+        if copy_requested and not durable_storage_ok:
+            self.execution_gate_error = "DURABLE_TURSO_STORAGE_REQUIRED"
+        elif copy_requested and not getattr(self.executor, "orders_enabled", False):
             self.execution_gate_error = "DERIBIT_TESTNET_ORDER_GATE_CLOSED"
-        self.execute_enabled = bool(copy_requested and getattr(self.executor, "orders_enabled", False))
+        self.execute_enabled = bool(copy_requested and durable_storage_ok and getattr(self.executor, "orders_enabled", False))
         self.copy_multiplier = _decimal(copy_multiplier)
         self.max_position_usd = _decimal(max_position_usd)
         self.max_leaders = max(1, min(int(max_leaders), 10))
