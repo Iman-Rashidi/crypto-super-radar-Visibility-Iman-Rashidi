@@ -173,16 +173,33 @@ class Tests(unittest.TestCase):
 
 
 
-    def test_contract_amount_normalization_rounds_down_and_enforces_minimum(self):
+    def test_contract_amount_normalization_uses_minimum_not_contract_size(self):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
             instrument_map={"BTC":"BTC-PERPETUAL"})
         e.instrument_details = lambda instrument: {
             "instrument_type":"reversed","contract_size":"10",
-            "min_trade_amount":"10","state":"open","is_active":True,
+            "min_trade_amount":"0.1","state":"open","is_active":True,
         }
-        self.assertEqual(e.normalize_order_amount("BTC-PERPETUAL", "29"), Decimal("20"))
-        with self.assertRaisesRegex(RuntimeError, "ORDER_BELOW_MINIMUM"):
-            e.normalize_order_amount("BTC-PERPETUAL", "9")
+        self.assertEqual(e.normalize_order_amount("BTC-PERPETUAL", "10.5"), Decimal("10.5"))
+        with self.assertRaisesRegex(RuntimeError, "BELOW_MIN_TRADE_AMOUNT"):
+            e.normalize_order_amount("BTC-PERPETUAL", "0.05")
+
+    def test_explicit_amount_step_rounds_down_without_rounding_up(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"})
+        e.instrument_details = lambda instrument: {
+            "instrument_type":"reversed","contract_size":"10",
+            "min_trade_amount":"0.1","amount_step":"0.1",
+            "state":"open","is_active":True,
+        }
+        self.assertEqual(e.normalize_order_amount("BTC-PERPETUAL", "0.29"), Decimal("0.2"))
+        e.instrument_details = lambda instrument: {
+            "instrument_type":"reversed","contract_size":"10",
+            "min_trade_amount":"0.1","amount_step":"0",
+            "state":"open","is_active":True,
+        }
+        with self.assertRaisesRegex(RuntimeError, "UNSUPPORTED_AMOUNT_STEP"):
+            e.normalize_order_amount("BTC-PERPETUAL", "0.29")
 
     def test_linear_usdt_sizing_uses_usd_fx_and_contract_increment(self):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
