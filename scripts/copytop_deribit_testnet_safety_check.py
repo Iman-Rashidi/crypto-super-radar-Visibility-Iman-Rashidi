@@ -42,6 +42,7 @@ def main():
     progress("TURSO_CONNECT_INITIAL_OK")
     try:
         ensure_journal_tables(conn)
+        conn.commit()
         progress("JOURNAL_SCHEMA_READY")
     finally:
         conn.close()
@@ -124,6 +125,10 @@ def main():
             progress("SAFETY_RESULT", status=result["status"], worker_inactive=inactive, last_activity_at=activity.get("last_activity_at"), activity_age_seconds=activity.get("age_seconds"), locks=meta)
             if result["status"]!="SAFE":
                 raise RuntimeError("POST_CANCELLATION_STATE_REQUIRES_MANUAL_RECONCILIATION")
+            # Persist stale-lock recovery before reporting SAFE; closing a Turso connection
+            # without commit can roll back the deletes while the in-transaction readback looks clean.
+            conn.commit()
+            progress("TURSO_RECOVERY_COMMITTED")
         finally:
             conn.close()
     finally:
