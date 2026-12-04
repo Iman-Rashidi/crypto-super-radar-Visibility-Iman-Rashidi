@@ -110,7 +110,13 @@ class DeribitTestnetExecutor:
         if response.get("error"):
             error = response["error"]
             code = error.get("code", "UNKNOWN") if isinstance(error, dict) else "UNKNOWN"
-            raise RuntimeError(f"DERIBIT_API_REJECTED_{code}")
+            # Deribit error messages identify invalid parameters (e.g. amount,
+            # instrument or margin validation). Keep the message bounded and
+            # avoid logging request parameters or authentication material.
+            message = error.get("message", "") if isinstance(error, dict) else ""
+            message = " ".join(str(message).split())[:160]
+            suffix = f":{message}" if message else ""
+            raise RuntimeError(f"DERIBIT_API_REJECTED_{code}{suffix}")
         if "result" not in response:
             raise RuntimeError("DERIBIT_MALFORMED_RESPONSE")
         return response["result"]
