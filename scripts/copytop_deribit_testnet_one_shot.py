@@ -231,9 +231,12 @@ def main():
                 WHERE intent_id IN (SELECT intent_id FROM hl_deribit_execution_intents WHERE created_at>=?)
                 ORDER BY updated_at""", (started_at,))]
             allocations_left = conn.execute("SELECT COUNT(*) FROM hl_deribit_leader_allocations").fetchone()[0]
+            exchange_ledger_left = conn.execute("SELECT COUNT(*) FROM hl_deribit_positions").fetchone()[0]
+        if len(intents) != 2 or any(x["status"] not in {"COMPLETE","COMPLETE_RECOVERED"} for x in intents):
+            raise RuntimeError("TURSO_EXECUTION_INTENT_READBACK_FAILED")
         if len(order_rows) != 2 or any(x["status"] != "FILLED" or not x["order_id"] for x in order_rows):
             raise RuntimeError("TURSO_EXECUTION_JOURNAL_READBACK_FAILED")
-        if sum(int(x["reduce_only"]) for x in order_rows) != 1 or allocations_left != 0:
+        if sum(int(x["reduce_only"]) for x in order_rows) != 1 or allocations_left != 0 or exchange_ledger_left != 0:
             raise RuntimeError("TURSO_RECONCILIATION_READBACK_FAILED")
         if {x["order_id"] for x in order_rows} != {entry_order_id, close_order_id}:
             raise RuntimeError("ORDER_ID_READBACK_MISMATCH")
