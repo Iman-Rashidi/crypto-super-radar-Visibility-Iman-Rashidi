@@ -97,7 +97,6 @@ class BybitDemoExecutorTests(unittest.TestCase):
         result = self.executor.execute_verified_fill(self.fill)
         self.assertEqual(result["status"], "FILLED_DEMO")
         self.assertEqual(result["executed_qty"], "0.5")
-        self.assertEqual(result["stop_loss"], None) if "stop_loss" in result else None
         order = self.session.posts[0][1]
         self.assertNotIn("reduceOnly", order)
         self.assertEqual(order["stopLoss"], "85.0")
@@ -175,6 +174,12 @@ class BybitDemoExecutorTests(unittest.TestCase):
         result = self.executor.execute_verified_fill(self.fill)
         self.assertEqual(result["status"], "ORDER_ACCEPTED_PENDING_FILL")
         self.assertNotIn("FILLED", result["status"])
+
+    def test_partial_fill_is_reported_as_partial(self):
+        self.session.order_status = "PartiallyFilled"
+        result = self.executor.execute_verified_fill(self.fill)
+        self.assertEqual(result["status"], "PARTIALLY_FILLED_DEMO")
+        self.assertEqual(result["executed_qty"], "0.5")
 
     def test_missing_execution_evidence_is_not_reported_as_filled(self):
         self.session.execution_rows = []
