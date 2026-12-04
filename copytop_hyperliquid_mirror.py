@@ -30,7 +30,7 @@ from independent_radar.deribit_journal import ensure_journal_tables, acquire_loc
 COPYTOP_BASE_URL = "https://copy.top/v1"
 HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
 HYPERLIQUID_REQUEST_INTERVAL_SECONDS = 0.2
-SUPPORTED_SYMBOLS = {"BTC", "ETH", "SOL", "XRP"}
+SUPPORTED_SYMBOLS = None  # Deribit-supported futures are discovered dynamically per source coin.
 POLL_SECONDS = 60
 MAX_LEADERS = 10
 MAX_SOURCE_LEVERAGE = Decimal("25")
@@ -429,6 +429,12 @@ class CopyTopHyperliquidMirror:
                 ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (wallet or "",))
 
     def _instrument(self, coin):
+        resolver = getattr(self.executor, "resolve_instrument", None)
+        if callable(resolver):
+            try:
+                return resolver(coin)
+            except (ValueError, RuntimeError):
+                return None
         mapping = getattr(self.executor, "instrument_map", {}) or {}
         return mapping.get(coin)
 
@@ -441,7 +447,7 @@ class CopyTopHyperliquidMirror:
             coin = str(pos.get("coin") or "").upper()
             dex = str(pos.get("dex") or "")
             size = _decimal(pos.get("size"))
-            if coin not in SUPPORTED_SYMBOLS or dex or size == 0:
+            if dex or size == 0:
                 continue
             mark = _decimal(pos.get("markPx"))
             value = abs(_decimal(pos.get("positionValue"))) or abs(size * mark)
