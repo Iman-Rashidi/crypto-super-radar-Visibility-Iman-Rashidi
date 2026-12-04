@@ -17,6 +17,7 @@ on:
       - scripts/deribit_testnet_roundtrip.py
       - tests/test_deribit_testnet_roundtrip_journal.py
       - .github/workflows/deribit-copytrader-ci.yml
+      - .github/workflows/deribit-testnet-adapter-ci.yml
 
 permissions:
   contents: read
