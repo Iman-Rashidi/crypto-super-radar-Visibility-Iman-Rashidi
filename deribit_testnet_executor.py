@@ -42,6 +42,8 @@ class DeribitTestnetExecutor:
         self._token_expires_at = 0.0
         self._rpc_id = 0
         self._ws = None
+        self._dynamic_instruments = set()
+        self._instrument_cache = {}
         self.rpc_timeout = max(1, int(rpc_timeout))
 
     @staticmethod
@@ -162,16 +164,78 @@ class DeribitTestnetExecutor:
         return result
 
     def _currency_usd_rate(self, currency):
-        currency = str(currency).upper()
+        """Return a USD conversion only for supported Deribit settlement currencies."""
+        currency = str(currency or "").upper()
         if currency in {"USD", "USDC", "USDT"}:
             return Decimal("1")
         if currency in {"BTC", "ETH"}:
             quote = self._rpc("public/ticker", {"instrument_name": f"{currency}-PERPETUAL"})
+            if not isinstance(quote, dict):
+                raise RuntimeError("DERIBIT_COLLATERAL_FX_UNAVAILABLE")
             price = self._decimal(quote.get("index_price") or quote.get("mark_price") or quote.get("last_price"), "index_price")
             if price <= 0:
                 raise RuntimeError("DERIBIT_COLLATERAL_FX_UNAVAILABLE")
             return price
-        raise RuntimeError("DERIBIT_COLLATERAL_CURRENCY_UNSUPPORTED")
+        raise RuntimeError(f"DERIBIT_COLLATERAL_CURRENCY_UNSUPPORTED:{currency or 'UNKNOWN'}")
+
+    def resolve_instrument(self, symbol):
+        """Discover an active linear/inverse future for a source coin, never an option."""
+        key = str(symbol or "").upper().strip()
+        if not key:
+            raise ValueError("instrument symbol is required")
+        configured = self.instrument_map.get(key)
+        if configured:
+            return str(configured)
+        if key in self._instrument_cache:
+            return self._instrument_cache[key]
+        candidates = []
+        for settlement in ("BTC", "ETH", "USDC", "USDT"):
+            rows = self.instruments(settlement, "future")
+            if not isinstance(rows, list):
+                raise RuntimeError("DERIBIT_INSTRUMENT_DISCOVERY_INVALID")
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                name = str(row.get("instrument_name") or "")
+                base = str(row.get("base_currency") or "").upper()
+                kind = str(row.get("instrument_type") or "").lower()
+                settle = str(row.get("settlement_currency") or settlement).upper()
+                if (base == key and name and row.get("state") == "open"
+                        and row.get("is_active") is True
+                        and kind in {"reversed", "linear"}
+                        and settle in {"BTC", "ETH", "USDC", "USDT"}):
+                    candidates.append(row)
+        if not candidates:
+            raise ValueError(f"DERIBIT_NO_ACTIVE_SUPPORTED_FUTURE:{key}")
+        candidates.sort(key=lambda row: (
+            0 if str(row.get("instrument_name", "")).endswith("-PERPETUAL") else 1,
+            0 if str(row.get("settlement_currency", "")).upper() in {"USDC", "USDT"} else 1,
+            str(row.get("instrument_name", "")),
+        ))
+        selected = candidates[0]
+        instrument = str(selected["instrument_name"])
+        self.instrument_map[key] = instrument
+        self._instrument_cache[key] = instrument
+        self._dynamic_instruments.add(instrument)
+        self._instrument_cache[instrument] = instrument
+        return instrument
+
+    def normalize_order_amount(self, instrument_name, amount):
+        """Round a native order amount down to the exchange's contract increment."""
+        self._require_allowlisted_instrument(instrument_name)
+        details = self.instrument_details(instrument_name)
+        kind = str(details.get("instrument_type") or details.get("future_type") or "").lower()
+        step = self._decimal(details.get("contract_size"), "contract_size")
+        minimum = self._decimal(details.get("min_trade_amount"), "min_trade_amount")
+        qty = self._decimal(amount, "amount")
+        if kind not in {"reversed", "linear"} or step <= 0 or minimum <= 0:
+            raise RuntimeError("DERIBIT_CONTRACT_METADATA_UNSUPPORTED")
+        if qty == 0:
+            return Decimal("0")
+        rounded = (qty / step).to_integral_value(rounding=__import__("decimal").ROUND_DOWN) * step
+        if rounded < minimum:
+            raise RuntimeError("DERIBIT_ORDER_BELOW_MINIMUM")
+        return rounded
 
     def effective_leverage_snapshot(self, instrument_name, amount):
         """Calculate account-wide leverage in USD; missing margin or position data blocks entry."""
@@ -302,8 +366,10 @@ class DeribitTestnetExecutor:
         })
 
     def _require_allowlisted_instrument(self, instrument_name):
-        if not instrument_name or instrument_name not in set(self.instrument_map.values()):
-            raise ValueError("instrument is not explicitly allowlisted")
+        if (not instrument_name
+                or (instrument_name not in set(self.instrument_map.values())
+                    and instrument_name not in self._dynamic_instruments)):
+            raise ValueError("instrument is not explicitly mapped or dynamically discovered")
 
     def instrument_details(self, instrument_name):
         self._require_allowlisted_instrument(instrument_name)
@@ -347,7 +413,7 @@ class DeribitTestnetExecutor:
     def amount_for_usd(self, symbol, notional_usd):
         """Convert a USD cap into the instrument's native amount without rounding up."""
         key = str(symbol or "").upper()
-        instrument = str(self.instrument_map.get(key, "")).strip()
+        instrument = self.resolve_instrument(key)
         self._require_allowlisted_instrument(instrument)
         details = self.instrument_details(instrument)
         if details.get("state") != "open" or details.get("is_active") is not True:
@@ -362,11 +428,15 @@ class DeribitTestnetExecutor:
         notional = self._decimal(notional_usd, "notional_usd")
         if price <= 0 or notional <= 0:
             raise ValueError("positive price and notional are required")
-        raw = notional if amount_type == "reversed" else notional / price
+        settlement = str(details.get("settlement_currency") or "").upper()
+        if settlement not in {"BTC", "ETH", "USDC", "USDT"}:
+            raise RuntimeError("DERIBIT_ORDER_SETTLEMENT_CURRENCY_UNSUPPORTED")
+        fx_rate = self._currency_usd_rate(settlement)
+        raw = notional if amount_type == "reversed" else notional / (price * fx_rate)
         amount = (raw / contract_size).to_integral_value(rounding=__import__("decimal").ROUND_DOWN) * contract_size
         if amount < minimum:
             raise ValueError("DERIBIT_ORDER_BELOW_MINIMUM")
-        actual_usd = amount if amount_type == "reversed" else amount * price
+        actual_usd = amount if amount_type == "reversed" else amount * price * fx_rate
         if actual_usd > notional:
             raise RuntimeError("DERIBIT_AMOUNT_ROUNDED_ABOVE_USD_CAP")
         return amount
@@ -382,6 +452,8 @@ class DeribitTestnetExecutor:
         qty = self._decimal(amount, "amount")
         if mark <= 0 or qty <= 0:
             raise RuntimeError("DERIBIT_ORDER_MARK_UNAVAILABLE")
+        if self.normalize_order_amount(instrument_name, qty) != qty:
+            raise RuntimeError("DERIBIT_ORDER_AMOUNT_NOT_ALIGNED_TO_CONTRACT_STEP")
         kind = str(spec.get("instrument_type") or "").lower()
         if kind == "reversed":
             notional = qty
