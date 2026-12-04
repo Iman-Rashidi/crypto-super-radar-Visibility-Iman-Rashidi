@@ -101,6 +101,21 @@ def recover_stale_locks(conn, *, account_flat, worker_inactive, allow_legacy=Fal
     now = now or datetime.now(timezone.utc)
     if not account_flat or not worker_inactive:
         return {"status":"SAFE_HOLD","cleared":[],"reason":"ACCOUNT_OR_WORKER_NOT_VERIFIED_SAFE"}
+    # Capture the legacy RUNNING-record age witness before mutating any run rows.
+    # Otherwise clearing the test lock changes RUNNING -> EXPIRED_RECOVERED and
+    # accidentally removes the evidence needed to recover the cycle lock.
+    tables = {r["name"] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    legacy_witness_expired = False
+    if allow_legacy and "hl_copy_test_runs" in tables:
+        witness = conn.execute("SELECT MIN(updated_at) AS stamp FROM hl_copy_test_runs "
+                               "WHERE status='RUNNING'").fetchone()
+        try:
+            legacy_witness_expired = bool(witness and witness["stamp"] and
+                datetime.fromisoformat(witness["stamp"]) <= now - timedelta(minutes=15))
+        except (TypeError, ValueError):
+            legacy_witness_expired = False
+
     cleared = []
     for key in LOCK_KEYS:
         row = conn.execute("SELECT value FROM hl_mirror_meta WHERE key=?", (key,)).fetchone()
@@ -116,17 +131,9 @@ def recover_stale_locks(conn, *, account_flat, worker_inactive, allow_legacy=Fal
                 expired = datetime.fromisoformat(lease["expires_at_utc"]) <= now
             except (TypeError, ValueError):
                 expired = False
-        elif allow_legacy and "hl_copy_test_runs" in {r["name"] for r in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}:
-            # Legacy locks have no lease timestamp. Use the oldest RUNNING record
-            # as a conservative age witness; never guess when no witness exists.
-            witness = conn.execute("SELECT MIN(updated_at) AS stamp FROM hl_copy_test_runs "
-                                   "WHERE status='RUNNING'").fetchone()
-            try:
-                expired = bool(witness and witness["stamp"] and
-                    datetime.fromisoformat(witness["stamp"]) <= now - timedelta(minutes=15))
-            except (TypeError, ValueError):
-                expired = False
+        elif allow_legacy:
+            # Reuse the pre-mutation witness for every legacy lock in this recovery pass.
+            expired = legacy_witness_expired
         if not expired:
             continue
         conn.execute("DELETE FROM hl_mirror_meta WHERE key=? AND value=?", (key, row["value"]))
