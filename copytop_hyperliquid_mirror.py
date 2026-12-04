@@ -25,6 +25,7 @@ import requests
 from deribit_testnet_executor import DeribitTestnetExecutor
 from crypto_super_radar.database import connect_database, storage_backend
 from independent_radar.deribit_leader_basket import DeribitLeaderBasket
+from independent_radar.deribit_journal import ensure_journal_tables, acquire_lock, release_lock
 
 COPYTOP_BASE_URL = "https://copy.top/v1"
 HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -719,20 +720,19 @@ class CopyTopHyperliquidMirror:
                     "orders_submitted":0,"execution_enabled":bool(self.execute_enabled)}
         cycle_token = self._one_shot_lock_token or uuid.uuid4().hex
         with self.db() as conn:
+            ensure_journal_tables(conn)
             active_cycle = conn.execute("SELECT value FROM hl_mirror_meta WHERE key='stage2_copy_cycle_lock'").fetchone()
             if active_cycle and active_cycle["value"]:
                 return {"status":"SAFE_HOLD","reason":"COPYTOP_CYCLE_ALREADY_RUNNING",
                         "orders_submitted":0,"execution_enabled":bool(self.execute_enabled)}
-            conn.execute("""INSERT INTO hl_mirror_meta(key,value) VALUES('stage2_copy_cycle_lock',?)
-                ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (cycle_token,))
+            acquire_lock(conn, "stage2_copy_cycle_lock", cycle_token, ttl_seconds=600)
         try:
             if not hasattr(self, "_stage2_basket"):
                 self._stage2_basket = DeribitLeaderBasket(self)
             return self._stage2_basket.cycle()
         finally:
             with self.db() as conn:
-                conn.execute("DELETE FROM hl_mirror_meta WHERE key='stage2_copy_cycle_lock' AND value=?",
-                             (cycle_token,))
+                release_lock(conn, "stage2_copy_cycle_lock", cycle_token)
 
     def dashboard_html(self):
         summary = self.summary()
