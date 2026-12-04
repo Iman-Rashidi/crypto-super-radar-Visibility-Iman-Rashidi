@@ -271,6 +271,38 @@ class Tests(unittest.TestCase):
         self.assertEqual(snapshot["equity_usd"], Decimal("500"))
         self.assertEqual(snapshot["margin_balance_usd"], Decimal("500"))
 
+    def test_usd_btc_and_usdc_collateral_are_supported_for_btc_perpetual(self):
+        e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
+            instrument_map={"BTC":"BTC-PERPETUAL"})
+        e.account_summaries = lambda: [
+            {"currency":"BTC", "equity":"0.1", "margin_balance":"0.1",
+             "available_funds":"0.1", "initial_margin":"0",
+             "cross_collateral_enabled":False},
+            {"currency":"USDC", "equity":"1000", "margin_balance":"1000",
+             "available_funds":"1000", "initial_margin":"0",
+             "cross_collateral_enabled":False},
+            {"currency":"USD", "equity":"500", "margin_balance":"500",
+             "available_funds":"500", "initial_margin":"0",
+             "cross_collateral_enabled":False},
+        ]
+        e._currency_usd_rate = lambda currency: {
+            "BTC": Decimal("50000"), "USDC": Decimal("1"),
+            "USD": Decimal("1"),
+        }[currency]
+        e.get_positions = lambda currency, kind: []
+        def rpc(method, params, authenticated=False):
+            if method == "public/get_instrument":
+                return {"instrument_type":"reversed", "settlement_currency":"BTC"}
+            if method == "public/ticker":
+                return {"mark_price":"50000"}
+            raise AssertionError(method)
+        e._rpc = rpc
+        snapshot = e.effective_leverage_snapshot("BTC-PERPETUAL", "10")
+        self.assertEqual(snapshot["equity_usd"], Decimal("6500"))
+        self.assertEqual(snapshot["margin_balance_usd"], Decimal("6500"))
+        self.assertEqual(snapshot["available_funds_usd"], Decimal("6500"))
+        self.assertEqual(e._currency_usd_rate("USD"), Decimal("1"))
+
     def test_nonzero_unsupported_currency_exposure_blocks_entry(self):
         e = DeribitTestnetExecutor(client_id="id", client_secret="secret",
             instrument_map={"BTC":"BTC-PERPETUAL"})
