@@ -28,6 +28,27 @@ def main() -> int:
         summary = executor.account_summary("BTC")
         if not isinstance(summary, dict) or not summary:
             raise RuntimeError("DERIBIT_TESTNET_ACCOUNT_SUMMARY_INVALID")
+        summaries = executor.account_summaries()
+        if not isinstance(summaries, list) or not summaries:
+            raise RuntimeError("DERIBIT_TESTNET_ACCOUNT_SUMMARIES_INVALID")
+        # Diagnostic metadata only: never print balances, equity, or credentials.
+        currencies = sorted({str(row.get("currency") or "UNKNOWN").upper() for row in summaries if isinstance(row, dict)})
+        cross_flags = sorted({str(row.get("cross_collateral_enabled", "MISSING")) for row in summaries if isinstance(row, dict)})
+        supported = {"BTC", "ETH", "USDC", "USDT", "USD"}
+        margin_fields = ("equity", "margin_balance", "available_funds", "initial_margin")
+        unsupported_nonzero = []
+        for row in summaries:
+            if not isinstance(row, dict):
+                continue
+            currency = str(row.get("currency") or "UNKNOWN").upper()
+            if currency in supported:
+                continue
+            values = [executor._decimal(row.get(key), key) for key in margin_fields if row.get(key) is not None]
+            if any(value != 0 for value in values):
+                unsupported_nonzero.append(currency)
+        print("DERIBIT_ACCOUNT_SUMMARY_CURRENCIES=" + ",".join(currencies))
+        print("DERIBIT_CROSS_COLLATERAL_FLAGS=" + ",".join(cross_flags))
+        print("DERIBIT_UNSUPPORTED_NONZERO_CURRENCIES=" + ",".join(sorted(set(unsupported_nonzero))))
         print("DERIBIT_TESTNET_AUTH=SUCCESS")
         print("DERIBIT_TESTNET_ACCOUNT_SUMMARY=READ_ONLY_SUCCESS")
         print("DERIBIT_TESTNET_ORDERS_ENABLED=false")
