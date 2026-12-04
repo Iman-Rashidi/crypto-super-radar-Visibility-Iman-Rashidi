@@ -14,13 +14,27 @@ class ChainReceiptVerifier:
     """Verifies EVM ERC-20 net wallet flow against a successful on-chain receipt.
 
     Configure CHAIN_RPC_URLS_JSON and CHAIN_STABLECOINS_JSON as JSON objects keyed
-    by Copy.top chain name (e.g. ethereum, base). Unsupported chains stay PENDING.
+    by Copy.top chain name (e.g. ethereum, base). Missing/blank configuration
+    safely leaves chains unsupported; malformed or non-object JSON is rejected.
     """
+    @staticmethod
+    def _load_config(name):
+        raw = os.getenv(name)
+        if raw is None or not raw.strip():
+            return {}
+        try:
+            value = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{name} must contain a valid JSON object") from exc
+        if not isinstance(value, dict):
+            raise ValueError(f"{name} must contain a JSON object")
+        return value
+
     def __init__(self, session=None, rpc_urls=None, stablecoins=None, chain_ids=None):
         self.session = session or requests.Session()
-        self.rpc_urls = rpc_urls if rpc_urls is not None else json.loads(os.getenv("CHAIN_RPC_URLS_JSON", "{}"))
-        self.stablecoins = stablecoins if stablecoins is not None else json.loads(os.getenv("CHAIN_STABLECOINS_JSON", "{}"))
-        self.chain_ids = chain_ids if chain_ids is not None else json.loads(os.getenv("CHAIN_IDS_JSON", "{}"))
+        self.rpc_urls = rpc_urls if rpc_urls is not None else self._load_config("CHAIN_RPC_URLS_JSON")
+        self.stablecoins = stablecoins if stablecoins is not None else self._load_config("CHAIN_STABLECOINS_JSON")
+        self.chain_ids = chain_ids if chain_ids is not None else self._load_config("CHAIN_IDS_JSON")
 
     def _rpc(self, url, method, params):
         if not isinstance(url, str) or not url.startswith("https://"):
