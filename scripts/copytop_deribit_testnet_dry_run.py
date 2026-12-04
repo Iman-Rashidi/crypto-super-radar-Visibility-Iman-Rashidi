@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -96,7 +97,17 @@ def main():
         if method in {"private/buy", "private/sell"}:
             raise RuntimeError("DRY_RUN_ORDER_RPC_FORBIDDEN")
         rpc_methods.append(str(method))
-        return original_rpc(method, params, authenticated=authenticated)
+        for attempt in range(4):
+            try:
+                return original_rpc(method, params, authenticated=authenticated)
+            except RuntimeError as exc:
+                # Retry only idempotent public market-data calls on explicit
+                # rate-limit responses. Never replay any private method.
+                if (not str(method).startswith("public/")
+                        or "DERIBIT_API_REJECTED_10028" not in str(exc)
+                        or attempt == 3):
+                    raise
+                time.sleep(2 ** attempt)
 
     executor._rpc = guarded_rpc
 
