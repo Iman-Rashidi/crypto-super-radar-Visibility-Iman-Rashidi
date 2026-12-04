@@ -215,6 +215,20 @@ class BasketTests(unittest.TestCase):
         allocations={row["coin"]:Decimal(row["target_amount"]) for row in restarted.allocations()}
         self.assertEqual(allocations,{"BTC":Decimal("20"),"ETH":Decimal("20")})
 
+    def test_basket_quantizes_each_virtual_target_to_contract_increment(self):
+        executor=FakeExecutor(0)
+        executor.normalize_order_amount = lambda instrument, amount: (
+            (Decimal(str(amount)) / Decimal("5")).to_integral_value(rounding="ROUND_DOWN") * Decimal("5")
+        )
+        basket=self.make(executor)
+        result=basket.reconcile({
+            ("leader-a","BTC"):{"instrument_name":"BTC-PERPETUAL","signed_amount":Decimal("13")}
+        })
+        self.assertEqual(result["status"],"MIRROR_CYCLE_COMPLETE")
+        self.assertEqual(executor.orders[0]["amount"],Decimal("10"))
+        allocation=basket.allocations()[0]
+        self.assertEqual(Decimal(allocation["target_amount"]),Decimal("10"))
+
     def test_failed_no_exchange_order_intent_is_terminal_and_not_recovered(self):
         executor=FakeExecutor(0)
         basket=self.make(executor)
