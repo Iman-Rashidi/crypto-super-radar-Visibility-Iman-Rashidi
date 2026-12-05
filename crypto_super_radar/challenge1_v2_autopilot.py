@@ -774,6 +774,8 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
             notifier = None
     # Existing positions are managed before the entry circuit breaker is consulted.
     exit_summary=manage_open_positions(client,executor.store,notifier=notifier,connection=connection) if trading_active else {"positions_checked":0,"results":[]}
+    # End any Turso read/write transaction before the long market-data scan.
+    connection.commit()
     rows=[]
     api_error_count = _api_error_streak(connection)
     safe_mode_active = False
@@ -826,6 +828,9 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
         learning_context_by_symbol=learning_contexts,
     )
     ordered_symbols = ranked_symbols
+    # alpha_learning_context performs remote Turso reads; do not carry that
+    # interactive transaction into the per-symbol Groq/network review phase.
+    connection.commit()
 
     for symbol in ordered_symbols:
         if safe_mode_active:
@@ -850,6 +855,9 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
                 raise TypeError("V2 analyzer returned a non-mapping result")
             result["opportunity_ranking"] = alpha_ranks.get(symbol, {"status": "UNAVAILABLE", "rank_score": None})
             if symbol in deferred_groq_symbols and apply_challenge1_v2_groq_review is not None:
+                # Groq can take minutes. Keep no interactive Turso transaction
+                # open while waiting on the external reviewer.
+                connection.commit()
                 result = apply_challenge1_v2_groq_review(result)
             # A successful analyzer response means the preceding API failure streak is broken.
             api_error_count = 0
@@ -898,6 +906,9 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
             try:
                 record_alpha_decision(connection, cycle_id=cycle_id, symbol=symbol, result=safe)
                 safe["learning_memory_status"] = "DECISION_RECORDED"
+                # Persist the learning decision before any exchange order call;
+                # do not leave Turso's interactive transaction idle over HTTP.
+                connection.commit()
             except Exception as memory_exc:
                 safe["learning_memory_status"] = "WRITE_FAILED"
                 logging.getLogger(__name__).warning("ALPHA_LEARNING_DECISION_WRITE_FAILED error_type=%s", type(memory_exc).__name__)
