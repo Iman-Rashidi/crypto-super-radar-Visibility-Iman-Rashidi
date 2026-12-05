@@ -164,6 +164,15 @@ class DeribitTestnetExecutor:
             raise RuntimeError("DERIBIT_POSITIONS_RESPONSE_INVALID")
         return result
 
+    def get_open_orders(self, currency="BTC", kind="future"):
+        if currency not in {"BTC", "ETH", "USDC", "USDT"} or kind not in {"future", "option", "spot"}:
+            raise ValueError("unsupported open-order query")
+        result = self._rpc("private/get_open_orders_by_currency",
+                           {"currency": currency, "kind": kind}, authenticated=True)
+        if not isinstance(result, list):
+            raise RuntimeError("DERIBIT_OPEN_ORDERS_RESPONSE_INVALID")
+        return result
+
     def _currency_usd_rate(self, currency):
         """Read the live Deribit Testnet index conversion for supported currencies."""
         currency = str(currency or "").upper()
