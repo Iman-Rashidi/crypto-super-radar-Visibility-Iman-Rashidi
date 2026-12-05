@@ -8,7 +8,7 @@ on:
       - ".github/workflows/independent-radar-hf-keepalive.yml"
   schedule:
     - cron: "*/15 * * * *"
-    # Stage 2 execution uses the dedicated independent-radar branch checkout below.
+    # Stage 2 execution is single-owner: GitHub Actions only (HF UI is read-only).
   workflow_dispatch:
 
 permissions:
