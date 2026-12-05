@@ -590,6 +590,35 @@ def render_independent_radar_tab():
         scoped_css = scoped_css.replace(".gradio-container *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}", "#ir-shell *{font-family:Vazirmatn,Tahoma,Arial,sans-serif}")
         scoped_css += "\n#paper-mirror-controls,#paper-mirror-controls *{color:#f8fafc!important}#paper-mirror-controls button{color:#f8fafc!important}#paper-mirror-controls .prose,#paper-mirror-controls .markdown{background:#0b1728!important;color:#f8fafc!important;border-color:#334155!important}#paper-mirror-controls p,#paper-mirror-controls li,#paper-mirror-controls strong,#paper-mirror-controls b,#paper-mirror-controls h1,#paper-mirror-controls h2,#paper-mirror-controls h3{color:#f8fafc!important}\n#ir-shell .notice,#ir-shell .notice *{background:#0b1728!important;color:#f8fafc!important;border-color:#334155!important}#ir-shell .token-report{background:#0b1728!important;color:#f8fafc!important;border:1px solid #334155!important}#ir-shell .token-report *{color:#f8fafc!important}#ir-shell .token-report h3,#ir-shell .token-report p,#ir-shell .token-report b,#ir-shell .token-report strong,#ir-shell .token-report span,#ir-shell .token-report li{color:#f8fafc!important}#ir-shell .token-report a{color:#7dd3fc!important}#ir-shell .token-report .muted{color:#cbd5e1!important}\n#ir-status,#ir-status *{background:#0b1728!important;color:#f8fafc!important;border-color:#334155!important}\n#ir-shell #paper-mirror-ledger,#ir-shell #paper-mirror-ledger *{color:#f8fafc!important}#ir-shell #paper-mirror-ledger th,#ir-shell #paper-mirror-ledger td,#ir-shell #paper-mirror-ledger p,#ir-shell #paper-mirror-ledger h3,#ir-shell #paper-mirror-ledger h4,#ir-shell #paper-mirror-ledger b{color:#f8fafc!important}#ir-shell #paper-mirror-ledger table{width:100%;border-collapse:collapse}#ir-shell #paper-mirror-ledger th,#ir-shell #paper-mirror-ledger td{border:1px solid #334155;padding:8px;text-align:right}#ir-shell #paper-mirror-ledger{background:#0b1728;border:1px solid #334155;border-radius:14px;padding:14px}\n"
         scoped_css += "\n#ir-shell .token-report{background:#0b1728!important;color:#f8fafc!important}#ir-shell .token-report *{color:#f8fafc!important}\n"
+        scoped_css += """
+/* Mobile/system dark-mode override: keep the complete Copy Mirror panel and live dashboard readable. */
+#paper-mirror-controls,#paper-mirror-controls *{color:#0f172a!important;color-scheme:light!important}
+#paper-mirror-controls{background:#f8fafc!important;border:1px solid #cbd5e1!important;border-radius:14px!important;padding:14px!important}
+#paper-mirror-controls .prose,#paper-mirror-controls .markdown,#paper-mirror-controls p,
+#paper-mirror-controls li,#paper-mirror-controls strong,#paper-mirror-controls b,
+#paper-mirror-controls h1,#paper-mirror-controls h2,#paper-mirror-controls h3{
+  background:#f8fafc!important;color:#0f172a!important
+}
+#paper-mirror-controls button{background:#2563eb!important;color:#ffffff!important;border:1px solid #1d4ed8!important}
+#ir-dashboard{background:#f8fafc!important;color:#0f172a!important;color-scheme:light!important}
+#ir-dashboard,#ir-dashboard *{forced-color-adjust:none}
+#ir-dashboard .card,#ir-dashboard .market,#ir-dashboard .table-wrap,
+#ir-dashboard .token-report,#ir-dashboard .notice,#ir-dashboard #ir-status,
+#ir-dashboard #paper-mirror-ledger{
+  background:#ffffff!important;color:#0f172a!important;border-color:#cbd5e1!important
+}
+#ir-dashboard .card *,#ir-dashboard .market *,#ir-dashboard .table-wrap *,
+#ir-dashboard .token-report *,#ir-dashboard .notice *,#ir-dashboard #ir-status *,
+#ir-dashboard #paper-mirror-ledger *{color:#0f172a!important}
+#ir-dashboard th{background:#e2e8f0!important;color:#0f172a!important}
+#ir-dashboard td{background:#ffffff!important;color:#0f172a!important}
+#ir-dashboard a{color:#075985!important}
+@media(max-width:600px){
+  #paper-mirror-controls{padding:12px!important;margin:8px 0!important}
+  #ir-dashboard{overflow-x:hidden!important}
+  #ir-dashboard .table-wrap{max-width:100%!important;overflow-x:auto!important}
+}
+"""
         gr.HTML("<style>" + scoped_css + "</style>")
         status=gr.Markdown("آماده؛ موتور مستقل و بدون اتصال معاملاتی.",elem_id="ir-status")
         with gr.Row(elem_id="ir-controls"):
