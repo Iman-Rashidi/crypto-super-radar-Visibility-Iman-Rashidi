@@ -815,12 +815,14 @@ class CopyTopHyperliquidMirror:
     def _deribit_account_flat_and_no_open_orders(self):
         """Fail closed unless all Testnet futures currencies are flat and order-free."""
         for currency in ("BTC", "ETH", "USDC", "USDT"):
+            print("COPYTOP_ACCOUNT_CHECK_START:" + currency, flush=True)
             positions = self.executor.get_positions(currency=currency, kind="future")
             if not isinstance(positions, list):
                 raise RuntimeError("DERIBIT_POSITIONS_RESPONSE_INVALID")
             if any(_decimal(item.get("size")) != 0 for item in positions if isinstance(item, dict)):
                 return False
             open_orders = self.executor.get_open_orders(currency=currency, kind="future")
+            print("COPYTOP_ACCOUNT_CHECK_DONE:" + currency + ":positions=" + str(len(positions)) + ":open_orders=" + str(len(open_orders) if isinstance(open_orders, list) else -1), flush=True)
             if not isinstance(open_orders, list):
                 raise RuntimeError("DERIBIT_OPEN_ORDERS_RESPONSE_INVALID")
             if open_orders:
@@ -842,8 +844,10 @@ class CopyTopHyperliquidMirror:
                                                 stale_after_minutes=5) if active_cycle and active_cycle["value"] else None
         lock_recovery = None
         if active_cycle and active_cycle["value"]:
+            print("COPYTOP_STALE_LOCK_RECOVERY_START", flush=True)
             try:
                 account_flat = self._deribit_account_flat_and_no_open_orders()
+                print("COPYTOP_STALE_LOCK_ACCOUNT_VERIFIED:" + str(account_flat), flush=True)
                 with self.db() as conn:
                     if has_unresolved_execution_intents(conn):
                         return {"status":"SAFE_HOLD","reason":"UNRESOLVED_DERIBIT_EXECUTION_INTENT",
@@ -852,6 +856,7 @@ class CopyTopHyperliquidMirror:
                         conn, account_flat=account_flat,
                         worker_inactive=bool(activity and activity.get("inactive")),
                         allow_legacy=False, now=self.now_fn().astimezone(timezone.utc))
+                print("COPYTOP_STALE_LOCK_RECOVERY_RESULT:" + json.dumps(lock_recovery, sort_keys=True), flush=True)
                 if lock_recovery.get("status") != "SAFE":
                     return {"status":"SAFE_HOLD","reason":"COPYTOP_CYCLE_ALREADY_RUNNING",
                             "lock_recovery":lock_recovery,"worker_activity":activity,
@@ -878,9 +883,12 @@ class CopyTopHyperliquidMirror:
         heartbeat_thread = threading.Thread(target=heartbeat_loop, name="stage2-copy-lock-heartbeat", daemon=True)
         heartbeat_thread.start()
         try:
+            print("COPYTOP_CYCLE_LOCK_ACQUIRED", flush=True)
             if not hasattr(self, "_stage2_basket"):
                 self._stage2_basket = DeribitLeaderBasket(self)
+            print("COPYTOP_BASKET_CYCLE_START", flush=True)
             result = self._stage2_basket.cycle()
+            print("COPYTOP_BASKET_CYCLE_DONE:" + str(result.get("status")), flush=True)
             if result.get("status") in {"SAFE_HOLD", "SAFE_HOLD_ON_DATA_ERROR"}:
                 diagnostic = {key: result.get(key) for key in
                     ("status", "reason", "intent_id", "instrument", "error_type",
