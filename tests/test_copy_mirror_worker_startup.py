@@ -57,7 +57,8 @@ class CopyMirrorWorkerStartupTests(unittest.TestCase):
         self.assertIn("time.sleep(15)", delayed_source)
         self.assertIn("start_background_scanner()", delayed_source)
         self.assertNotIn("start_background_copy_mirror()", delayed_source)
-        self.assertIn("GitHub Actions cron worker", delayed_source)
+        self.assertIn("copy_worker_status", source)
+        self.assertIn("_load_copy_mirror_worker_state", source)
 
         schedule = next(node for node in tree.body
                         if isinstance(node, ast.FunctionDef)
