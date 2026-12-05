@@ -201,11 +201,20 @@ def _load_copy_mirror_worker_state():
 
 def _background_copy_mirror_loop():
     global _LAST_COPY_MIRROR_STATUS
+    _persist_copy_mirror_worker_state({"status":"STARTING","source":"HF_PROCESS_START"},"STARTING")
     while True:
+        cleanup = HYPERLIQUID_DERIBIT_MIRROR.cleanup_synthetic_issue115_leader()
+        if cleanup.get("status") != "CLEANED":
+            _LAST_COPY_MIRROR_STATUS=json.dumps({"status":"SAFE_HOLD","cleanup":cleanup},ensure_ascii=False,sort_keys=True,default=str)
+            _persist_copy_mirror_worker_state({"status":"SAFE_HOLD","cleanup":cleanup},"SAFE_HOLD")
+            time.sleep(60)
+            continue
         cycle_started=time.monotonic()
+        _persist_copy_mirror_worker_state({"status":"RUNNING","phase":"CYCLE_START","cleanup":cleanup},"RUNNING")
         try:
             with _COPY_MIRROR_LOCK:
                 result=HYPERLIQUID_DERIBIT_MIRROR.cycle()
+            result={"cleanup":cleanup,"cycle":result}
             _LAST_COPY_MIRROR_STATUS=json.dumps(result,ensure_ascii=False,sort_keys=True,default=str)
             _persist_copy_mirror_worker_state(result,"RUNNING")
         except Exception as exc:
@@ -597,7 +606,7 @@ def add_watch(chain,address):
         return f"افزودن ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
 
 def _delayed_background_worker_start():
-    """Start network-facing workers only after Gradio has served its first page."""
+    """Start network-facing workers after the Hugging Face Space process bootstraps."""
     time.sleep(15)
     try:
         start_background_scanner()
@@ -610,7 +619,7 @@ def _delayed_background_worker_start():
 
 
 def _schedule_background_workers():
-    """Schedule one delayed daemon bootstrap from Gradio's post-launch load event."""
+    """Schedule one delayed daemon bootstrap from the host Space entrypoint."""
     global _BACKGROUND_START_SCHEDULED
     with _BACKGROUND_START_LOCK:
         if _BACKGROUND_START_SCHEDULED:

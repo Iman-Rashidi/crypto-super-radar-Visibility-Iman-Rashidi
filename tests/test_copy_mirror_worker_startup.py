@@ -57,6 +57,11 @@ class CopyMirrorWorkerStartupTests(unittest.TestCase):
         self.assertIn("time.sleep(15)", delayed_source)
         self.assertIn("start_background_scanner()", delayed_source)
         self.assertIn("start_background_copy_mirror()", delayed_source)
+        loop_start = source.index("def _background_copy_mirror_loop():")
+        loop_end = source.index("def _copy_mirror_worker_started():", loop_start)
+        loop_source = source[loop_start:loop_end]
+        self.assertIn("cleanup_synthetic_issue115_leader()", loop_source)
+        self.assertIn('"STARTING"', loop_source)
         self.assertIn("copy_worker_status", source)
         self.assertIn("_load_copy_mirror_worker_state", source)
 
