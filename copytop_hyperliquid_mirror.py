@@ -14,6 +14,7 @@ import json
 import os
 import sqlite3
 import time
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -799,6 +800,18 @@ class CopyTopHyperliquidMirror:
             conn.execute("DELETE FROM hl_mirror_meta WHERE key=?", (f"baseline:{wallet}",))
         return {"status": "CLEANED", "wallet": wallet, "deleted_rows": deleted}
 
+    def _refresh_cycle_lock(self, owner_id):
+        """Extend the active cycle lease while this process is alive."""
+        stamp = datetime.now(timezone.utc)
+        with self.db() as conn:
+            cur = conn.execute(
+                "UPDATE hl_deribit_lock_leases SET updated_at_utc=?,expires_at_utc=? "
+                "WHERE lock_key='stage2_copy_cycle_lock' AND owner_id=?",
+                (stamp.isoformat(), (stamp + __import__("datetime").timedelta(seconds=300)).isoformat(), owner_id),
+            )
+            if cur.rowcount != 1:
+                raise RuntimeError("COPYTOP_CYCLE_LOCK_HEARTBEAT_LOST")
+
     def _deribit_account_flat_and_no_open_orders(self):
         """Fail closed unless all Testnet futures currencies are flat and order-free."""
         for currency in ("BTC", "ETH", "USDC", "USDT"):
@@ -854,6 +867,16 @@ class CopyTopHyperliquidMirror:
                 return {"status":"SAFE_HOLD","reason":"COPYTOP_CYCLE_ALREADY_RUNNING",
                         "orders_submitted":0,"execution_enabled":bool(self.execute_enabled)}
             acquire_lock(conn, "stage2_copy_cycle_lock", cycle_token, ttl_seconds=300)
+        heartbeat_stop = threading.Event()
+        def heartbeat_loop():
+            while not heartbeat_stop.wait(60):
+                try:
+                    self._refresh_cycle_lock(cycle_token)
+                except Exception as heartbeat_error:
+                    print("COPYTOP_CYCLE_HEARTBEAT_ERROR:" + type(heartbeat_error).__name__, flush=True)
+                    return
+        heartbeat_thread = threading.Thread(target=heartbeat_loop, name="stage2-copy-lock-heartbeat", daemon=True)
+        heartbeat_thread.start()
         try:
             if not hasattr(self, "_stage2_basket"):
                 self._stage2_basket = DeribitLeaderBasket(self)
@@ -869,6 +892,8 @@ class CopyTopHyperliquidMirror:
                       json.dumps(diagnostic, ensure_ascii=False, sort_keys=True), flush=True)
             return result
         finally:
+            heartbeat_stop.set()
+            heartbeat_thread.join(timeout=2)
             with self.db() as conn:
                 release_lock(conn, "stage2_copy_cycle_lock", cycle_token)
 
