@@ -89,6 +89,12 @@ class FakeExecutor:
         return Decimal(str(amount))
     def get_position(self, instrument):
         return {"size": float(self.positions.get(instrument, Decimal("0")))}
+
+    def get_positions(self, currency="BTC", kind="future"):
+        return [{"size": str(size)} for size in self.positions.values() if Decimal(str(size)) != 0]
+
+    def get_open_orders(self, currency="BTC", kind="future"):
+        return list(getattr(self, "open_orders", []))
     def submit_order(self, *, instrument_name, side, amount, label, reduce_only=False):
         amount = Decimal(str(amount))
         old = self.positions.get(instrument_name, Decimal("0"))
@@ -170,6 +176,15 @@ class HyperliquidMirrorTests(unittest.TestCase):
             "positionValue": float(value), "markPx": float(mark),
             "entryPx": float(mark), "leverage": leverage,
         }
+
+    def test_stale_lock_account_check_requires_no_positions_and_no_open_orders(self):
+        mirror = self.make_mirror({WALLET_A: profile(WALLET_A)})
+        self.assertTrue(mirror._deribit_account_flat_and_no_open_orders())
+        self.executor.positions["BTC-PERPETUAL"] = Decimal("1")
+        self.assertFalse(mirror._deribit_account_flat_and_no_open_orders())
+        self.executor.positions.clear()
+        self.executor.open_orders = [{"order_id": "pending"}]
+        self.assertFalse(mirror._deribit_account_flat_and_no_open_orders())
 
     def test_inverse_copy_target_passes_usd_notional_directly_to_executor(self):
         mirror = self.make_mirror({WALLET_A: profile(WALLET_A)})
