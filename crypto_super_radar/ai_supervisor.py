@@ -177,28 +177,41 @@ def _groq_json_review(system_prompt: str, user_payload: dict[str, Any], *, http_
         # parts or the reasoning field. Reuse the bounded parser already covered
         # by the AI response tests; every candidate still needs a JSON object and
         # the exact side/signal/wave echoes validated below.
-        candidates = _ai._message_content_candidates(message)
+        try:
+            candidates = _ai._message_content_candidates(message)
+        except (TypeError, ValueError, AttributeError):
+            candidates = []
         if not candidates:
-            raise ValueError("GROQ_RESPONSE_CONTENT_MISSING")
+            return {"status": "ERROR", "error_type": "GROQ_RESPONSE_CONTENT_MISSING",
+                "error_code": "GROQ_RESPONSE_CONTENT_MISSING", "http_status": http_status,
+                "request_attempted": True, "response_source": "LIVE_API",
+                "response_validated": False, "model_verified": False}
         document = None
         for candidate in candidates:
+            if not isinstance(candidate, str) or not candidate.strip():
+                continue
             try:
                 parsed = _ai._extract_json(candidate)
-            except ValueError:
+            except (TypeError, ValueError, AttributeError, json.JSONDecodeError):
                 continue
             if isinstance(parsed, dict):
                 document = parsed
                 break
         if document is None:
-            raise ValueError("GROQ_RESPONSE_JSON_MISSING")
+            return {"status": "ERROR", "error_type": "GROQ_RESPONSE_JSON_MISSING",
+                "error_code": "GROQ_RESPONSE_JSON_MISSING", "http_status": http_status,
+                "request_attempted": True, "response_source": "LIVE_API",
+                "response_validated": False, "model_verified": False}
         return {"status": "RESPONSE_RECEIVED", "document": document, "model": requested_model,
             "returned_model": returned_model, "model_verified": verified_model,
             "request_attempted": True, "response_source": "LIVE_API",
             "response_validated": True, "http_status": http_status}
     except Exception as exc:
-        return {"status": "ERROR", "error_type": type(exc).__name__,
-            "error_code": str(exc)[:80] if isinstance(exc, ValueError) else type(exc).__name__,
-            "http_status": locals().get("http_status"),
+        # Keep provider/parser failures bounded and machine-readable. Never let a
+        # malformed model response surface as a raw ValueError to the caller.
+        error_type = "GROQ_RESPONSE_PARSE_ERROR" if isinstance(exc, (TypeError, ValueError, AttributeError, json.JSONDecodeError)) else type(exc).__name__
+        return {"status": "ERROR", "error_type": error_type,
+            "error_code": error_type, "http_status": locals().get("http_status"),
             "request_attempted": True, "response_source": "LIVE_API",
             "response_validated": False, "model_verified": False}
 
