@@ -387,3 +387,105 @@ class GroqParserFallbackRegressionTests(unittest.TestCase):
         result = self._call({"content": [{"type": "json", "json": document}]})
         self.assertTrue(result["response_validated"])
         self.assertEqual(result["document"], document)
+
+
+class GroqJsonHardeningEightTests(unittest.TestCase):
+    def _response(self, message, *, model="openai/gpt-oss-20b", finish_reason="stop", status=200):
+        return type("Response", (), {
+            "status_code": status,
+            "json": lambda _self: {
+                "model": model,
+                "choices": [{"finish_reason": finish_reason, "message": message}],
+            },
+        })()
+
+    def _run(self, responses, *, capture=None):
+        queue = list(responses)
+        def fake_post(*args, **kwargs):
+            if capture is not None:
+                capture.append(dict(kwargs["payload"]))
+            return queue.pop(0)
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test-key"}, clear=True), patch(
+            "crypto_super_radar.ai_supervisor._ai._post_groq_with_rate_limit",
+            side_effect=fake_post,
+        ):
+            return _groq_json_review("Return the review", {"signal_id": "test-signal"})
+
+    def test_01_clean_json_in_content_and_required_request_controls(self):
+        doc = {"decision": "APPROVE", "signal_id": "test-signal"}
+        captures = []
+        result = self._run([self._response({"content": json.dumps(doc)})], capture=captures)
+        self.assertTrue(result["response_validated"])
+        self.assertEqual(result["document"], doc)
+        request = captures[0]
+        self.assertEqual(request["response_format"], {"type": "json_object"})
+        self.assertEqual(request["reasoning_effort"], "low")
+        self.assertEqual(request["max_completion_tokens"], 2048)
+        self.assertEqual(request["temperature"], 0)
+
+    def test_02_json_inside_markdown_code_fence(self):
+        doc = {"decision": "VETO", "signal_id": "test-signal"}
+        fence = chr(96) * 3
+        result = self._run([self._response({"content": fence + "json\\n" + json.dumps(doc) + "\\n" + fence})])
+        self.assertTrue(result["response_validated"])
+        self.assertEqual(result["document"], doc)
+
+    def test_03_think_tags_are_removed_before_json_extraction(self):
+        doc = {"decision": "APPROVE", "signal_id": "test-signal"}
+        content = "<think>internal reasoning with braces {not json}</think>\\n" + json.dumps(doc)
+        result = self._run([self._response({"content": content})])
+        self.assertTrue(result["response_validated"])
+        self.assertEqual(result["document"], doc)
+
+    def test_04_empty_content_uses_json_from_reasoning(self):
+        doc = {"decision": "VETO", "signal_id": "test-signal"}
+        result = self._run([self._response({"content": "", "reasoning": "<think>" + json.dumps(doc) + "</think>"})])
+        self.assertTrue(result["response_validated"])
+        self.assertEqual(result["document"], doc)
+        self.assertTrue(result["reasoning_present"])
+
+    def test_05_finish_reason_length_is_reported_and_fails_closed(self):
+        partial = '{"decision":"APPROVE","signal_id":'
+        result = self._run([
+            self._response({"content": partial}, finish_reason="length"),
+            self._response({"content": partial}, finish_reason="length"),
+            self._response({"content": partial}, model="qwen/qwen3.8-27b", finish_reason="length"),
+        ])
+        self.assertFalse(result["response_validated"])
+        self.assertEqual(result["error_type"], "GROQ_RESPONSE_TRUNCATED")
+        self.assertEqual(result["finish_reason"], "length")
+
+    def test_06_retries_primary_once_then_uses_approved_fallback(self):
+        doc = {"decision": "APPROVE", "signal_id": "test-signal"}
+        captures = []
+        result = self._run([
+            self._response({"content": "not json"}),
+            self._response({"content": "still not json"}),
+            self._response({"content": json.dumps(doc)}, model="qwen/qwen3.8-27b"),
+        ], capture=captures)
+        self.assertTrue(result["response_validated"])
+        self.assertEqual([x["model"] for x in captures], [
+            "openai/gpt-oss-20b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"
+        ])
+
+    def test_07_no_json_after_all_attempts_remains_fail_closed(self):
+        result = self._run([
+            self._response({"content": "no json"}),
+            self._response({"content": "still no json"}),
+            self._response({"content": "also no json"}, model="qwen/qwen3.8-27b"),
+        ])
+        self.assertFalse(result["response_validated"])
+        self.assertFalse(result["model_verified"])
+        self.assertEqual(result["error_type"], "GROQ_RESPONSE_JSON_MISSING")
+
+    def test_08_http_400_json_mode_retries_same_model_without_response_format(self):
+        doc = {"decision": "VETO", "signal_id": "test-signal"}
+        captures = []
+        result = self._run([
+            self._response({"content": "unsupported"}, status=400),
+            self._response({"content": json.dumps(doc)}),
+        ], capture=captures)
+        self.assertTrue(result["response_validated"])
+        self.assertIn("response_format", captures[0])
+        self.assertNotIn("response_format", captures[1])
+        self.assertEqual(captures[1]["model"], "openai/gpt-oss-20b")

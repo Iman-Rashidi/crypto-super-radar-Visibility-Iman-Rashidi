@@ -139,81 +139,153 @@ def _parse_groq_response_body(response: Any) -> dict[str, Any] | None:
     return body if isinstance(body, dict) else None
 
 
+def _groq_response_document(message: Any) -> dict[str, Any] | None:
+    """Extract the first complete JSON object from Groq content/reasoning safely."""
+    try:
+        candidates = _message_text_candidates(message)
+    except (TypeError, ValueError, AttributeError):
+        candidates = []
+    for candidate in candidates:
+        if not isinstance(candidate, str) or not candidate.strip():
+            continue
+        cleaned = re.sub(r"</?think(?:\s[^>]*)?>", "", candidate, flags=re.IGNORECASE)
+        cleaned = re.sub(r"```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = cleaned.replace("```", "").strip()
+        if not cleaned or len(cleaned) > _ai.MAX_RESPONSE_CHARS:
+            continue
+        try:
+            parsed = _ai._extract_json(cleaned)
+        except (TypeError, ValueError, AttributeError, json.JSONDecodeError):
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
 def _groq_json_review(system_prompt: str, user_payload: dict[str, Any], *, http_post=None) -> dict[str, Any]:
-    """Call the sole approved Groq endpoint and verify returned model identity."""
+    """Call Groq with bounded retries, robust JSON extraction, and fail-closed validation."""
     key = (os.getenv("GROQ_API_KEY") or "").strip()
     if not key:
         return {"status": "ERROR", "error_type": "GROQ_API_KEY_MISSING",
                 "request_attempted": False, "response_source": "NONE",
                 "response_validated": False, "model_verified": False}
-    payload = {"model": _ai.GROQ_DEFAULT_MODEL,
-        "messages": [{"role": "system", "content": system_prompt},
-            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False, sort_keys=True, default=str)[:10000]}],
-        "temperature": 0, "max_tokens": 500}
-    try:
-        response = _ai._post_groq_with_rate_limit(
-            http_post or requests.post, "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            payload=payload, timeout=(8, 25), allow_redirects=False)
-        http_status = int(getattr(response, "status_code", 0) or 0)
-        if http_status != 200:
-            return {"status": "ERROR", "http_status": http_status, "error_type": "GROQ_HTTP_ERROR",
-                "request_attempted": True, "response_source": "LIVE_API",
-                "response_validated": False, "model_verified": False}
-        body = _parse_groq_response_body(response)
-        if body is None:
-            return {"status": "ERROR", "error_type": "GROQ_RESPONSE_BODY_INVALID",
-                "http_status": http_status, "request_attempted": True,
-                "response_source": "LIVE_API", "response_validated": False,
-                "model_verified": False}
-        returned_model = str(body.get("model") or "").strip()
-        requested_model = str(payload.get("model") or "").strip()
-        verified_model = bool(returned_model and
-            normalize_groq_model_id(returned_model) == normalize_groq_model_id(requested_model) and
-            normalize_groq_model_id(requested_model) in {normalize_groq_model_id(x) for x in GROQ_ALLOWED_MODELS})
-        choices = body.get("choices") if isinstance(body, dict) else None
-        message = choices[0].get("message") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
-        # Groq/OpenAI-compatible models can return text in structured content
-        # parts or the reasoning field. Reuse the bounded parser already covered
-        # by the AI response tests; every candidate still needs a JSON object and
-        # the exact side/signal/wave echoes validated below.
-        try:
-            candidates = _ai._message_content_candidates(message)
-        except (TypeError, ValueError, AttributeError):
-            candidates = []
-        if not candidates:
-            return {"status": "ERROR", "error_type": "GROQ_RESPONSE_CONTENT_MISSING",
-                "error_code": "GROQ_RESPONSE_CONTENT_MISSING", "http_status": http_status,
-                "request_attempted": True, "response_source": "LIVE_API",
-                "response_validated": False, "model_verified": False}
-        document = None
-        for candidate in candidates:
-            if not isinstance(candidate, str) or not candidate.strip():
-                continue
+    json_instruction = (
+        " Return exactly one valid JSON object and nothing else. "
+        "Do not include Markdown, explanations, or surrounding text."
+    )
+    messages = [
+        {"role": "system", "content": (system_prompt or "") + json_instruction},
+        {"role": "user", "content": json.dumps(
+            user_payload, ensure_ascii=False, sort_keys=True, default=str
+        )[:10000]},
+    ]
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    post = http_post or requests.post
+    attempts = [
+        (_ai.GROQ_DEFAULT_MODEL, True),
+        (_ai.GROQ_DEFAULT_MODEL, True),
+        (_ai.GROQ_FALLBACK_MODEL, True),
+    ]
+    last_error = "GROQ_RESPONSE_JSON_MISSING"
+    last_http_status = None
+    last_telemetry = {"finish_reason": None, "content_length": 0, "reasoning_present": False}
+    request_attempted = False
+
+    for model_index, (model, use_json_format) in enumerate(attempts):
+        formats_to_try = [use_json_format, False] if use_json_format else [False]
+        for include_json_format in formats_to_try:
+            payload = {
+                "model": model, "messages": messages, "temperature": 0,
+                "max_completion_tokens": 2048, "reasoning_effort": "low",
+            }
+            if include_json_format:
+                payload["response_format"] = {"type": "json_object"}
             try:
-                parsed = _ai._extract_json(candidate)
-            except (TypeError, ValueError, AttributeError, json.JSONDecodeError):
-                continue
-            if isinstance(parsed, dict):
-                document = parsed
+                request_attempted = True
+                response = _ai._post_groq_with_rate_limit(
+                    post, "https://api.groq.com/openai/v1/chat/completions",
+                    headers=headers, payload=payload, timeout=(8, 25), allow_redirects=False,
+                )
+                http_status = int(getattr(response, "status_code", 0) or 0)
+                last_http_status = http_status
+                if http_status == 400 and include_json_format:
+                    continue
+                if http_status != 200:
+                    last_error = "GROQ_HTTP_ERROR"
+                    break
+                body = _parse_groq_response_body(response)
+                if body is None:
+                    last_error = "GROQ_RESPONSE_BODY_INVALID"
+                    break
+                choices = body.get("choices")
+                choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+                message = choice.get("message") if isinstance(choice, dict) else None
+                message = message if isinstance(message, dict) else {}
+                content = message.get("content")
+                if isinstance(content, str):
+                    content_length = len(content)
+                elif isinstance(content, (dict, list)):
+                    try:
+                        content_length = len(json.dumps(content, ensure_ascii=False))
+                    except (TypeError, ValueError):
+                        content_length = 0
+                else:
+                    content_length = 0
+                telemetry = {
+                    "finish_reason": str(choice.get("finish_reason") or "")[:80] or None,
+                    "content_length": content_length,
+                    "reasoning_present": bool(message.get("reasoning") or message.get("reasoning_details")),
+                }
+                last_telemetry = telemetry
+                import logging
+                logging.getLogger(__name__).info(
+                    "Groq response finish_reason=%s content_length=%d reasoning_present=%s",
+                    telemetry["finish_reason"], telemetry["content_length"], telemetry["reasoning_present"],
+                )
+                try:
+                    response_candidates = _message_text_candidates(message)
+                except (TypeError, ValueError, AttributeError):
+                    response_candidates = []
+                document = _groq_response_document(message)
+                returned_model = str(body.get("model") or "").strip()
+                requested_model = str(payload.get("model") or model).strip()
+                verified_model = bool(
+                    returned_model
+                    and normalize_groq_model_id(returned_model) == normalize_groq_model_id(requested_model)
+                    and normalize_groq_model_id(requested_model)
+                    in {normalize_groq_model_id(x) for x in GROQ_ALLOWED_MODELS}
+                )
+                if document is not None:
+                    return {
+                        "status": "RESPONSE_RECEIVED", "document": document,
+                        "model": requested_model, "returned_model": returned_model,
+                        "model_verified": verified_model, "request_attempted": True,
+                        "response_source": "LIVE_API", "response_validated": True,
+                        "http_status": http_status, **telemetry,
+                    }
+                if telemetry["finish_reason"] == "length":
+                    last_error = "GROQ_RESPONSE_TRUNCATED"
+                elif not response_candidates:
+                    last_error = "GROQ_RESPONSE_CONTENT_MISSING"
+                else:
+                    last_error = "GROQ_RESPONSE_JSON_MISSING"
                 break
-        if document is None:
-            return {"status": "ERROR", "error_type": "GROQ_RESPONSE_JSON_MISSING",
-                "error_code": "GROQ_RESPONSE_JSON_MISSING", "http_status": http_status,
-                "request_attempted": True, "response_source": "LIVE_API",
-                "response_validated": False, "model_verified": False}
-        return {"status": "RESPONSE_RECEIVED", "document": document, "model": requested_model,
-            "returned_model": returned_model, "model_verified": verified_model,
-            "request_attempted": True, "response_source": "LIVE_API",
-            "response_validated": True, "http_status": http_status}
-    except Exception as exc:
-        # Keep provider/parser failures bounded and machine-readable. Never let a
-        # malformed model response surface as a raw ValueError to the caller.
-        error_type = "GROQ_RESPONSE_PARSE_ERROR" if isinstance(exc, (TypeError, ValueError, AttributeError, json.JSONDecodeError)) else type(exc).__name__
-        return {"status": "ERROR", "error_type": error_type,
-            "error_code": error_type, "http_status": locals().get("http_status"),
-            "request_attempted": True, "response_source": "LIVE_API",
-            "response_validated": False, "model_verified": False}
+            except Exception as exc:
+                last_error = (
+                    "GROQ_RESPONSE_PARSE_ERROR"
+                    if isinstance(exc, (TypeError, ValueError, AttributeError, json.JSONDecodeError))
+                    else type(exc).__name__
+                )
+                break
+        if model_index == 0:
+            continue
+
+    return {
+        "status": "ERROR", "error_type": last_error, "error_code": last_error,
+        "http_status": last_http_status, "request_attempted": request_attempted,
+        "response_source": "LIVE_API" if request_attempted else "NONE",
+        "response_validated": False, "model_verified": False, **last_telemetry,
+    }
 
 
 def _run_groq_entry_review(analysis: Any, asset: Any, *, review_role: str = "SOLE ALPHA ENTRY SUPERVISOR", signal_id: str | None = None) -> dict[str, Any]:
