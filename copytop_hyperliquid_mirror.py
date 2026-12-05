@@ -736,66 +736,6 @@ class CopyTopHyperliquidMirror:
             raise RuntimeError("COPYTOP_HYPERLIQUID_PROFILE_DEGRADED")
         return self._source_position_map(live)
 
-
-    def cleanup_synthetic_issue115_leader(self):
-        """Remove only the exact Issue-115 synthetic identity, never live exposure or execution evidence."""
-        wallet = "0x0000000000000000000000000000000000000115"
-        with self.db() as conn:
-            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-            def rows(table):
-                if table not in tables:
-                    return []
-                return [dict(row) for row in conn.execute(f"SELECT * FROM {table} WHERE wallet=?", (wallet,)).fetchall()]
-            allocations, positions = rows("hl_deribit_leader_allocations"), rows("hl_deribit_positions")
-            sources, exchange_fills = rows("hl_source_positions"), rows("hl_deribit_fills")
-            meta_decisions = {}
-            for key in ("last_leader_decisions", "copy_worker_leader_decisions"):
-                meta = conn.execute("SELECT value FROM hl_mirror_meta WHERE key=?", (key,)).fetchone()
-                if meta:
-                    try:
-                        meta_decisions[key] = json.loads(meta["value"])
-                    except (TypeError, ValueError):
-                        return {"status": "SAFE_HOLD", "reason": "SYNTHETIC_LEADER_DECISION_JSON_INVALID", "meta_key": key}
-            if any(_decimal(row.get("target_amount")) != 0 for row in allocations + positions):
-                return {"status": "SAFE_HOLD", "reason": "SYNTHETIC_LEADER_HAS_NONZERO_DERIBIT_ALLOCATION"}
-            if any(_decimal(row.get("source_size")) != 0 or int(row.get("mirror_armed") or 0) != 0 for row in sources):
-                return {"status": "SAFE_HOLD", "reason": "SYNTHETIC_LEADER_HAS_ACTIVE_SOURCE_POSITION"}
-            if exchange_fills:
-                return {"status": "SAFE_HOLD", "reason": "SYNTHETIC_LEADER_HAS_DERIBIT_FILL_HISTORY"}
-            instruments = sorted({str(row.get("instrument_name") or "") for row in allocations + positions if row.get("instrument_name")})
-        for instrument in instruments:
-            try:
-                actual = _decimal(self.executor.get_position(instrument).get("size"))
-            except Exception as exc:
-                return {"status": "SAFE_HOLD", "reason": "SYNTHETIC_LEADER_EXCHANGE_STATE_UNAVAILABLE",
-                        "instrument": instrument, "error_type": type(exc).__name__}
-            if actual != 0:
-                return {"status": "SAFE_HOLD", "reason": "SYNTHETIC_LEADER_EXCHANGE_POSITION_NOT_FLAT",
-                        "instrument": instrument, "actual_size": str(actual)}
-        deleted = {}
-        with self.db() as conn:
-            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-            for table in ("hl_mirror_leaders", "hl_mirror_fills", "hl_source_positions",
-                          "hl_deribit_positions", "hl_deribit_leader_allocations", "hl_mirror_events"):
-                if table in tables:
-                    deleted[table] = int(conn.execute(f"DELETE FROM {table} WHERE wallet=?", (wallet,)).rowcount or 0)
-            for key in ("active_wallet", "mirror_armed_wallet"):
-                row = conn.execute("SELECT value FROM hl_mirror_meta WHERE key=?", (key,)).fetchone()
-                if row and row["value"]:
-                    remaining = [item for item in str(row["value"]).split(",") if item.strip().lower() != wallet]
-                    value = ",".join(remaining)
-                    if value:
-                        conn.execute("UPDATE hl_mirror_meta SET value=? WHERE key=?", (value, key))
-                    else:
-                        conn.execute("DELETE FROM hl_mirror_meta WHERE key=?", (key,))
-            for key, decisions in meta_decisions.items():
-                if isinstance(decisions, list):
-                    decisions = [item for item in decisions if str(item.get("wallet") or "").lower() != wallet]
-                    conn.execute("UPDATE hl_mirror_meta SET value=? WHERE key=?",
-                                 (json.dumps(decisions, ensure_ascii=False, sort_keys=True), key))
-            conn.execute("DELETE FROM hl_mirror_meta WHERE key=?", (f"baseline:{wallet}",))
-        return {"status": "CLEANED", "wallet": wallet, "deleted_rows": deleted}
-
     def cycle(self):
         """Run the isolated Stage 2 five-leader virtual allocation basket."""
         with self.db() as conn:

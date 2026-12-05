@@ -183,22 +183,6 @@ def _persist_copy_mirror_worker_state(result, worker_status="RUNNING"):
         _LAST_COPY_MIRROR_WORKER_STATUS="HEARTBEAT_PERSIST_FAILED:"+type(exc).__name__
         _LOGGER.exception("Copy mirror worker heartbeat persistence failed")
 
-
-def _load_copy_mirror_worker_state():
-    """Refresh worker status written by the independent GitHub Actions cron process."""
-    global _LAST_COPY_MIRROR_STATUS, _LAST_COPY_MIRROR_HEARTBEAT_AT, _LAST_COPY_MIRROR_WORKER_STATUS
-    try:
-        with HYPERLIQUID_DERIBIT_MIRROR.db() as conn:
-            rows = conn.execute("SELECT key,value FROM hl_mirror_meta WHERE key IN "
-                "('copy_worker_heartbeat_at','copy_worker_status','copy_worker_last_result')").fetchall()
-        state = {str(row["key"]): str(row["value"]) for row in rows}
-        if state.get("copy_worker_status"): _LAST_COPY_MIRROR_WORKER_STATUS = state["copy_worker_status"]
-        if state.get("copy_worker_heartbeat_at"): _LAST_COPY_MIRROR_HEARTBEAT_AT = state["copy_worker_heartbeat_at"]
-        if state.get("copy_worker_last_result"): _LAST_COPY_MIRROR_STATUS = state["copy_worker_last_result"]
-    except Exception as exc:
-        _LOGGER.warning("Could not refresh scheduled copy worker state: %s", type(exc).__name__)
-
-
 def _background_copy_mirror_loop():
     global _LAST_COPY_MIRROR_STATUS
     while True:
@@ -353,7 +337,6 @@ def render_viral_section():
 
 
 def dashboard_html(engine=ENGINE):
-    _load_copy_mirror_worker_state()
     discoveries=engine.get_discoveries()
     watchlist=engine.get_watchlist()
     copy_execution_armed = bool(HYPERLIQUID_DERIBIT_MIRROR.execute_enabled)
@@ -603,8 +586,10 @@ def _delayed_background_worker_start():
         start_background_scanner()
     except Exception:
         _LOGGER.exception("Independent Radar scanner startup failed safely")
-    # Copy execution is owned by the independent GitHub Actions cron worker.
-    # Do not start a second scheduler from browser page-load events.
+    try:
+        start_background_copy_mirror()
+    except Exception:
+        _LOGGER.exception("Hyperliquid -> Deribit mirror worker startup failed safely")
 
 
 def _schedule_background_workers():

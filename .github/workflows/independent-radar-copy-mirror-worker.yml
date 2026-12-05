@@ -11,6 +11,7 @@ on:
       - "independent_radar/deribit_leader_basket.py"
       - "scripts/run_copy_mirror_cycle.py"
       - "tests/test_copytop_hyperliquid_mirror_cleanup.py"
+      - "tests/test_copy_mirror_worker_startup.py"
       - ".github/workflows/independent-radar-copy-mirror-worker.yml"
   workflow_dispatch:
 permissions:
