@@ -90,6 +90,14 @@ class CopyMirrorWorkerStartupTests(unittest.TestCase):
                            and isinstance(node.func, ast.Name)
                            and node.func.id == "_schedule_background_workers"]
         self.assertEqual(len(bootstrap_calls), 1)
+        host_app = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+        host_tree = ast.parse(host_app)
+        host_build = next(node for node in host_tree.body
+                          if isinstance(node, ast.FunctionDef) and node.name == "build_app")
+        self.assertTrue(any(isinstance(node, ast.Call)
+                            and isinstance(node.func, ast.Name)
+                            and node.func.id == "_schedule_background_workers"
+                            for node in ast.walk(host_build)))
 
     def test_dashboard_updates_hide_progress_and_never_dim_html(self):
         source = (Path(__file__).resolve().parents[1] /

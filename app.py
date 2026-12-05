@@ -407,7 +407,7 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 
 def build_app():
     import gradio as gr
-    from independent_radar.app import render_independent_radar_tab
+    from independent_radar.app import render_independent_radar_tab, _schedule_background_workers
 
     css = "body,.gradio-container{background:#0b1120!important;direction:rtl!important;text-align:right!important}.gradio-container{max-width:1440px!important;margin:auto!important}footer{display:none!important}.gradio-container [role=tablist]{display:flex!important;position:sticky!important;top:0!important;z-index:30!important;background:#0b1120!important;border-bottom:1px solid #334155!important;padding:8px 12px!important;gap:8px!important}.gradio-container [role=tab]{color:#e2e8f0!important;background:#17263f!important;border:1px solid #334155!important;border-radius:10px 10px 0 0!important;font-weight:800!important}.gradio-container [role=tab][aria-selected=true]{color:#f8fafc!important;background:#1e3a8a!important;border-color:#60a5fa!important}"
     with gr.Blocks(title="CRYPTO SUPER RADAR — داشبورد + Independent Radar", css=css, theme=gr.themes.Base()) as demo:
@@ -434,6 +434,8 @@ def build_app():
                 refresh_timer = gr.Timer(60)
                 refresh_timer.tick(refresh_view, outputs=[status, dashboard])
             render_independent_radar_tab()
+        # Start the copy worker from the actual Space entrypoint; no browser session is required.
+        _schedule_background_workers()
     return demo
 
 

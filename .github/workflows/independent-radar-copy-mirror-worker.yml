@@ -4,6 +4,7 @@ on:
     branches:
       - independent-radar/stage2-evidence-journal-2026-12-01
     paths:
+      - "app.py"
       - "copytop_hyperliquid_mirror.py"
       - "independent_radar/app.py"
       - "independent_radar/deribit_leader_basket.py"
