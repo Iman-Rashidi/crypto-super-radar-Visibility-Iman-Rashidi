@@ -56,7 +56,8 @@ class CopyMirrorWorkerStartupTests(unittest.TestCase):
         delayed_source = ast.get_source_segment(source, delayed)
         self.assertIn("time.sleep(15)", delayed_source)
         self.assertIn("start_background_scanner()", delayed_source)
-        self.assertIn("start_background_copy_mirror()", delayed_source)
+        self.assertNotIn("start_background_copy_mirror()", delayed_source)
+        self.assertIn("GitHub Actions is the sole scheduled copy executor", delayed_source)
         loop_start = source.index("def _background_copy_mirror_loop():")
         loop_end = source.index("def _copy_mirror_worker_started():", loop_start)
         loop_source = source[loop_start:loop_end]
