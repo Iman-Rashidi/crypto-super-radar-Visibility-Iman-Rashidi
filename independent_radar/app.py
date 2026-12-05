@@ -29,6 +29,8 @@ HYPERLIQUID_DERIBIT_MIRROR=CopyTopHyperliquidMirror(MIRROR.path,require_durable_
 X_VIRAL_RADAR=XViralRadar()
 _SCANNER_STARTED=False
 _SCANNER_LOCK=threading.Lock()
+_BACKGROUND_START_SCHEDULED=False
+_BACKGROUND_START_LOCK=threading.Lock()
 _COPY_MIRROR_STARTED=False
 _COPY_MIRROR_START_LOCK=threading.Lock()
 _COPY_MIRROR_LOCK=threading.Lock()
@@ -577,10 +579,36 @@ def add_watch(chain,address):
     except Exception as exc:
         return f"افزودن ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
 
+def _delayed_background_worker_start():
+    """Start network-facing workers only after Gradio has served its first page."""
+    time.sleep(15)
+    try:
+        start_background_scanner()
+    except Exception:
+        _LOGGER.exception("Independent Radar scanner startup failed safely")
+    try:
+        start_background_copy_mirror()
+    except Exception:
+        _LOGGER.exception("Hyperliquid -> Deribit mirror worker startup failed safely")
+
+
+def _schedule_background_workers():
+    """Schedule one delayed daemon bootstrap from Gradio's post-launch load event."""
+    global _BACKGROUND_START_SCHEDULED
+    with _BACKGROUND_START_LOCK:
+        if _BACKGROUND_START_SCHEDULED:
+            return False
+        _BACKGROUND_START_SCHEDULED = True
+        threading.Thread(
+            target=_delayed_background_worker_start,
+            name="independent-radar-worker-bootstrap",
+            daemon=True,
+        ).start()
+    return True
+
+
 def render_independent_radar_tab():
     """Mount the independent radar as a sibling tab in the host Gradio Blocks."""
-    start_background_scanner()
-    start_background_copy_mirror()
     with gr.Tab("📡 Independent Radar · رادار مستقل"):
         # Keep the light theme scoped to this tab; do not override the legacy dashboard.
         scoped_css = CSS.replace(
@@ -668,6 +696,9 @@ def build_app():
         theme=gr.themes.Soft(primary_hue="blue",secondary_hue="slate",neutral_hue="slate")) as demo:
         with gr.Tabs():
             render_independent_radar_tab()
+    # Gradio invokes this callback only after the web app has been launched
+    # and a browser has loaded the page; the callback itself returns immediately.
+    demo.load(_schedule_background_workers, inputs=None, outputs=None, show_progress="hidden")
     return demo
 
 if __name__=="__main__":
