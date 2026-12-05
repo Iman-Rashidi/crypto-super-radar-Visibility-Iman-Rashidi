@@ -489,3 +489,23 @@ class GroqJsonHardeningEightTests(unittest.TestCase):
         self.assertIn("response_format", captures[0])
         self.assertNotIn("response_format", captures[1])
         self.assertEqual(captures[1]["model"], "openai/gpt-oss-20b")
+
+    def test_09_qwen_http_400_retry_drops_json_mode_and_reasoning_effort(self):
+        doc = {"decision": "VETO", "signal_id": "test-signal"}
+        captures = []
+        result = self._run([
+            self._response({"content": "not json"}),
+            self._response({"content": "still not json"}),
+            self._response({"content": "unsupported"}, model="qwen/qwen3.8-27b", status=400),
+            self._response({"content": json.dumps(doc)}, model="qwen/qwen3.8-27b"),
+        ], capture=captures)
+        self.assertTrue(result["response_validated"])
+        self.assertEqual(result["document"], doc)
+        self.assertEqual(captures[2]["model"], "qwen/qwen3.8-27b")
+        self.assertIn("response_format", captures[2])
+        self.assertEqual(captures[2]["reasoning_effort"], "low")
+        self.assertEqual(captures[3]["model"], "qwen/qwen3.8-27b")
+        self.assertNotIn("response_format", captures[3])
+        self.assertNotIn("reasoning_effort", captures[3])
+        self.assertEqual(captures[3]["max_completion_tokens"], 2048)
+        self.assertEqual(captures[3]["temperature"], 0)
