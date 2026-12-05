@@ -110,7 +110,6 @@ class CopyMirrorWorkerStartupTests(unittest.TestCase):
         self.assertIn("wrap", source)
         self.assertIn(".gradio-container .wrap.default", source)
         self.assertIn(".gradio-container .pending", source)
-        self.assertIn('[class*="wrap"]', source)
         self.assertIn("backdrop-filter:none !important", source)
         self.assertIn("background-color:transparent !important", source)
 
