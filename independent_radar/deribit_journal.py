@@ -97,10 +97,6 @@ def worker_activity_snapshot(conn, *, now=None, stale_after_minutes=15):
         except (TypeError, ValueError):
             continue
         observations.append((stamp, table, column))
-    if not observations:
-        return {"inactive": False, "last_activity_at": None, "age_seconds": None,
-                "stale_after_seconds": int(stale_after_minutes * 60), "sources": [],
-                "reason": "NO_VALID_WORKER_ACTIVITY_TIMESTAMP"}
     # The worker heartbeat is the primary liveness signal; table activity remains
     # a secondary witness so an idle but healthy worker is not mistaken for dead.
     if "hl_mirror_meta" in tables:
@@ -117,6 +113,10 @@ def worker_activity_snapshot(conn, *, now=None, stale_after_minutes=15):
                     observations.append((stamp.astimezone(timezone.utc), "hl_mirror_meta", "copy_worker_heartbeat_at"))
                 except (TypeError, ValueError):
                     pass
+    if not observations:
+        return {"inactive": False, "last_activity_at": None, "age_seconds": None,
+                "stale_after_seconds": int(stale_after_minutes * 60), "sources": [],
+                "reason": "NO_VALID_WORKER_ACTIVITY_TIMESTAMP"}
     latest = max(item[0] for item in observations)
     age = max(0, int((now - latest).total_seconds()))
     stale_seconds = int(stale_after_minutes * 60)
