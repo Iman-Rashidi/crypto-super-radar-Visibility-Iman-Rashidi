@@ -69,6 +69,67 @@ class GroqStructuredResponseParsingTests(unittest.TestCase):
         self.assertTrue(result["response_validated"])
         self.assertEqual(result["document"], document)
 
+    def test_groq_recovers_valid_raw_json_when_response_json_decoder_raises(self):
+        document = {
+            "decision": "APPROVE", "expected_side": "LONG", "trader_proposal": "LONG",
+            "signal_id": "test-signal", "elliott_wave_phase": "WAVE_3_CONFIRMED",
+            "elliott_wave_direction": "BULLISH", "reason": "Recovered from raw body",
+        }
+        envelope = json.dumps({
+            "model": "openai/gpt-oss-20b",
+            "choices": [{"message": {"content": json.dumps(document)}}],
+        })
+        def broken_json(_self):
+            raise ValueError("simulated JSON decoder failure")
+        response = type("RawResponse", (), {
+            "status_code": 200, "text": envelope, "json": broken_json,
+        })()
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test-key"}, clear=True), patch(
+            "crypto_super_radar.ai_supervisor._ai._post_groq_with_rate_limit",
+            return_value=response,
+        ):
+            result = _groq_json_review("system", {"signal_id": "test-signal"})
+        self.assertTrue(result["response_validated"])
+        self.assertTrue(result["model_verified"])
+        self.assertEqual(result["document"], document)
+
+    def test_groq_recovers_wrapped_raw_json_after_strict_decode_failure(self):
+        document = {"decision": "VETO", "signal_id": "test-signal"}
+        envelope = (
+            "Provider response envelope follows:\\n"
+            "```json\\n"
+            + json.dumps({"model": "openai/gpt-oss-20b",
+                "choices": [{"message": {"content": json.dumps(document)}}]})
+            + "\\n```"
+        )
+        def broken_json(_self):
+            raise ValueError("simulated JSON decoder failure")
+        response = type("WrappedRawResponse", (), {
+            "status_code": 200, "text": envelope, "json": broken_json,
+        })()
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test-key"}, clear=True), patch(
+            "crypto_super_radar.ai_supervisor._ai._post_groq_with_rate_limit",
+            return_value=response,
+        ):
+            result = _groq_json_review("system", {"signal_id": "test-signal"})
+        self.assertTrue(result["response_validated"])
+        self.assertEqual(result["document"], document)
+
+    def test_groq_unrecoverable_raw_body_returns_bounded_error_not_value_error(self):
+        def broken_json(_self):
+            raise ValueError("simulated JSON decoder failure")
+        response = type("InvalidRawResponse", (), {
+            "status_code": 200, "text": "not a JSON response", "json": broken_json,
+        })()
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test-key"}, clear=True), patch(
+            "crypto_super_radar.ai_supervisor._ai._post_groq_with_rate_limit",
+            return_value=response,
+        ):
+            result = _groq_json_review("system", {"signal_id": "test-signal"})
+        self.assertFalse(result["response_validated"])
+        self.assertEqual(result["error_type"], "GROQ_RESPONSE_BODY_INVALID")
+        self.assertEqual(result["http_status"], 200)
+
     def test_groq_invalid_response_fails_closed_with_safe_diagnostic(self):
         with patch.dict(os.environ, {"GROQ_API_KEY": "test-key"}, clear=True), patch(
             "crypto_super_radar.ai_supervisor._ai._post_groq_with_rate_limit",
