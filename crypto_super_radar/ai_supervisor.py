@@ -115,6 +115,30 @@ def _demo_ai_review_approved(review: Any) -> bool:
     )
 
 
+def _parse_groq_response_body(response: Any) -> dict[str, Any] | None:
+    """Decode an OpenAI-compatible Groq envelope without leaking JSONDecodeError.
+
+    Prefer the HTTP client's JSON decoder. If the body decoder fails, retry the
+    raw response text with strict JSON parsing, then bounded object extraction
+    for harmless wrappers such as prose or Markdown fences. Never accept a
+    non-object envelope.
+    """
+    try:
+        body = response.json()
+    except (TypeError, ValueError):
+        raw_text = getattr(response, "text", "")
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            return None
+        try:
+            body = json.loads(raw_text)
+        except (TypeError, ValueError):
+            try:
+                body = _ai._extract_json(raw_text)
+            except (TypeError, ValueError):
+                return None
+    return body if isinstance(body, dict) else None
+
+
 def _groq_json_review(system_prompt: str, user_payload: dict[str, Any], *, http_post=None) -> dict[str, Any]:
     """Call the sole approved Groq endpoint and verify returned model identity."""
     key = (os.getenv("GROQ_API_KEY") or "").strip()
@@ -136,8 +160,13 @@ def _groq_json_review(system_prompt: str, user_payload: dict[str, Any], *, http_
             return {"status": "ERROR", "http_status": http_status, "error_type": "GROQ_HTTP_ERROR",
                 "request_attempted": True, "response_source": "LIVE_API",
                 "response_validated": False, "model_verified": False}
-        body = response.json()
-        returned_model = str(body.get("model") or "").strip() if isinstance(body, dict) else ""
+        body = _parse_groq_response_body(response)
+        if body is None:
+            return {"status": "ERROR", "error_type": "GROQ_RESPONSE_BODY_INVALID",
+                "http_status": http_status, "request_attempted": True,
+                "response_source": "LIVE_API", "response_validated": False,
+                "model_verified": False}
+        returned_model = str(body.get("model") or "").strip()
         requested_model = str(payload.get("model") or "").strip()
         verified_model = bool(returned_model and
             normalize_groq_model_id(returned_model) == normalize_groq_model_id(requested_model) and
