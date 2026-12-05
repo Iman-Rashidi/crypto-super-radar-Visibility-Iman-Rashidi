@@ -101,6 +101,22 @@ def worker_activity_snapshot(conn, *, now=None, stale_after_minutes=15):
         return {"inactive": False, "last_activity_at": None, "age_seconds": None,
                 "stale_after_seconds": int(stale_after_minutes * 60), "sources": [],
                 "reason": "NO_VALID_WORKER_ACTIVITY_TIMESTAMP"}
+    # The worker heartbeat is the primary liveness signal; table activity remains
+    # a secondary witness so an idle but healthy worker is not mistaken for dead.
+    if "hl_mirror_meta" in tables:
+        meta_columns = {r["name"] for r in conn.execute("PRAGMA table_info(hl_mirror_meta)").fetchall()}
+        if {"key", "value"} <= meta_columns:
+            heartbeat = conn.execute(
+                "SELECT value FROM hl_mirror_meta WHERE key='copy_worker_heartbeat_at'"
+            ).fetchone()
+            if heartbeat and heartbeat["value"]:
+                try:
+                    stamp = datetime.fromisoformat(str(heartbeat["value"]).replace("Z", "+00:00"))
+                    if stamp.tzinfo is None:
+                        stamp = stamp.replace(tzinfo=timezone.utc)
+                    observations.append((stamp.astimezone(timezone.utc), "hl_mirror_meta", "copy_worker_heartbeat_at"))
+                except (TypeError, ValueError):
+                    pass
     latest = max(item[0] for item in observations)
     age = max(0, int((now - latest).total_seconds()))
     stale_seconds = int(stale_after_minutes * 60)
