@@ -281,6 +281,49 @@ class Challenge1V2EntryIntegrationTests(unittest.TestCase):
         self.assertEqual(store.state["sl_tpsl_id"],"tpsl-1")
         db.close()
 
+
+    def test_turso_transaction_is_committed_before_deferred_groq_review(self):
+        class TrackingConnection:
+            def __init__(self):
+                self.inner = sqlite3.connect(":memory:")
+                self.commit_count = 0
+            def commit(self):
+                self.commit_count += 1
+                return self.inner.commit()
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+        db = TrackingConnection()
+        def analyze(_client, _symbol, defer_groq_review=False):
+            self.assertTrue(defer_groq_review)
+            return {
+                "execution_profile": "CHALLENGE_1_V2",
+                "signal": "NO_TRADE",
+                "status": "NO_TRADE",
+                "reason": "transaction-boundary regression",
+            }
+        def review(result):
+            self.assertGreater(
+                db.commit_count, 0,
+                "Turso transaction must be closed before waiting for Groq",
+            )
+            return result
+
+        with patch(
+            "crypto_super_radar.challenge1_v2_orchestration.analyze_challenge1_v2_market",
+            side_effect=analyze,
+        ), patch(
+            "crypto_super_radar.challenge1_v2_orchestration.apply_challenge1_v2_groq_review",
+            side_effect=review,
+        ):
+            payload = run_cycle(
+                object(), db, symbols=("BTC-USDT",), environ={},
+            )
+        self.assertEqual(payload["status"], "CYCLE_COMPLETED")
+        self.assertFalse(payload["orders_submitted"])
+        self.assertGreaterEqual(db.commit_count, 2)
+        db.close()
+
 if __name__=="__main__": unittest.main()
 
 
