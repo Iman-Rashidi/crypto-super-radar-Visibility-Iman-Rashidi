@@ -42,12 +42,16 @@ def run_cycle():
     if not mirror.execute_enabled or not mirror.executor.orders_enabled:
         raise RuntimeError(mirror.execution_gate_error or "DERIBIT_TESTNET_EXECUTION_NOT_ARMED")
     try:
+        print("STAGE2_WORKER_CLEANUP_START", flush=True)
         cleanup = mirror.cleanup_synthetic_issue115_leader()
+        print("STAGE2_WORKER_CLEANUP_DONE:" + str(cleanup.get("status")), flush=True)
         if cleanup.get("status") != "CLEANED":
             result = {"status": "SAFE_HOLD", "cleanup": cleanup, "orders_submitted": 0}
             _persist_worker_state(mirror, result, "SAFE_HOLD")
             return result
+        print("STAGE2_WORKER_CYCLE_START", flush=True)
         cycle_result = mirror.cycle()
+        print("STAGE2_WORKER_CYCLE_DONE:" + str(cycle_result.get("status")), flush=True)
         result = {"cleanup": cleanup, "cycle": cycle_result}
         cycle_status = str(cycle_result.get("status") or "")
         if cycle_status in SUCCESS_STATUSES: worker_status = "GITHUB_ACTIONS_ACTIVE"
