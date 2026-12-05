@@ -17,7 +17,7 @@ import time
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN
 from pathlib import Path
 
@@ -807,7 +807,7 @@ class CopyTopHyperliquidMirror:
             cur = conn.execute(
                 "UPDATE hl_deribit_lock_leases SET updated_at_utc=?,expires_at_utc=? "
                 "WHERE lock_key='stage2_copy_cycle_lock' AND owner_id=?",
-                (stamp.isoformat(), (stamp + __import__("datetime").timedelta(seconds=300)).isoformat(), owner_id),
+                (stamp.isoformat(), (stamp + timedelta(seconds=300)).isoformat(), owner_id),
             )
             if cur.rowcount != 1:
                 raise RuntimeError("COPYTOP_CYCLE_LOCK_HEARTBEAT_LOST")
