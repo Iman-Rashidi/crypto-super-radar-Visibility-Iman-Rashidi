@@ -1,0 +1,77 @@
+name: Independent Radar — Hyperliquid to Deribit Testnet Copy Worker
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  push:
+    branches:
+      - independent-radar/stage2-evidence-journal-2026-12-01
+    paths:
+      - "copytop_hyperliquid_mirror.py"
+      - "independent_radar/app.py"
+      - "independent_radar/deribit_leader_basket.py"
+      - "scripts/run_copy_mirror_cycle.py"
+      - "tests/test_copytop_hyperliquid_mirror_cleanup.py"
+      - ".github/workflows/independent-radar-copy-mirror-worker.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: independent-radar-deribit-testnet-copy
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated worker dependencies
+        run: python -m pip install --disable-pip-version-check requests websockets turso_serverless
+      - name: Run copy mirror and cleanup regression tests
+        env:
+          PYTHONPATH: .
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s tests -p "test_copytop_hyperliquid_mirror.py" -v
+          python -m unittest discover -s tests -p "test_copytop_hyperliquid_mirror_cleanup.py" -v
+          python -m unittest discover -s tests -p "test_copy_mirror_worker_startup.py" -v
+  copy-cycle:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: .
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
+      DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
+      DERIBIT_TESTNET_COPY_ENABLED: "true"
+      DERIBIT_TESTNET_ORDERS_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Testnet worker dependencies
+        run: python -m pip install --disable-pip-version-check requests websockets turso_serverless
+      - name: Validate required secret names without exposing values
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, sys
+          required = ("TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN", "DERIBIT_TESTNET_CLIENT_ID", "DERIBIT_TESTNET_CLIENT_SECRET")
+          missing = [key for key in required if not os.getenv(key, "").strip()]
+          if missing:
+              print("Required GitHub Actions secrets are missing: " + ", ".join(missing))
+              sys.exit(2)
+          print("Required Turso and Deribit Testnet credential variables are present; values redacted.")
+          PY
+      - name: Run one durable Hyperliquid to Deribit Testnet cycle
+        run: python scripts/run_copy_mirror_cycle.py
