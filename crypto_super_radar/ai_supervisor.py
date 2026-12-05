@@ -192,12 +192,20 @@ def _groq_json_review(system_prompt: str, user_payload: dict[str, Any], *, http_
     request_attempted = False
 
     for model_index, (model, use_json_format) in enumerate(attempts):
-        formats_to_try = [use_json_format, False] if use_json_format else [False]
-        for include_json_format in formats_to_try:
+        # The approved Qwen fallback may reject both JSON mode and the
+        # reasoning_effort extension. On its HTTP 400 retry, drop both
+        # optional fields while retaining the bounded token/temperature controls.
+        if model == _ai.GROQ_FALLBACK_MODEL and use_json_format:
+            request_variants = [(True, True), (False, False)]
+        else:
+            request_variants = [(use_json_format, True), (False, True)] if use_json_format else [(False, True)]
+        for include_json_format, include_reasoning_effort in request_variants:
             payload = {
                 "model": model, "messages": messages, "temperature": 0,
-                "max_completion_tokens": 2048, "reasoning_effort": "low",
+                "max_completion_tokens": 2048,
             }
+            if include_reasoning_effort:
+                payload["reasoning_effort"] = "low"
             if include_json_format:
                 payload["response_format"] = {"type": "json_object"}
             try:
