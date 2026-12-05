@@ -391,14 +391,18 @@ class DeribitLeaderBasket:
                 "intent_id":intent_id}
     def cycle(self):
         try:
+            print("STAGE2_LEADERBOARD_START", flush=True)
             leaders = self.mirror.leaderboard()
+            print("STAGE2_LEADERBOARD_DONE:" + str(len(leaders)), flush=True)
             profiles, decisions = [], []
             for row in leaders[:10]:
                 wallet = str(row.get("address") or "").lower()
                 if not wallet:
                     decisions.append({"wallet":"","decision":"REJECTED_WALLET_MISSING"})
                     continue
+                print("STAGE2_LEADER_PROFILE_START:" + wallet[:10], flush=True)
                 data = self.mirror.official_trader_profile(wallet,row)
+                print("STAGE2_LEADER_PROFILE_DONE:" + wallet[:10], flush=True)
                 if not isinstance(data,dict) or (data.get("live") or {}).get("degraded") is True:
                     return self.safe_hold("LEADER_PROFILE_UNAVAILABLE",wallet=wallet)
                 self.mirror._upsert_leader(wallet,data)
@@ -411,6 +415,7 @@ class DeribitLeaderBasket:
                 if reason == "ELIGIBLE":
                     profiles.append((row,data,fill_result))
 
+            print("STAGE2_LEADER_EVALUATION_DONE:eligible=" + str(len(profiles)), flush=True)
             selected = self.rank_eligible(profiles,MAX_LEADERS)
             selected_wallets = {str(x[0].get("address") or "").lower() for x in selected}
             existing = self.allocations()
