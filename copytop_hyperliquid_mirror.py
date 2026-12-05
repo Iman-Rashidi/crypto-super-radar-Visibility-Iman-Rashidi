@@ -25,7 +25,10 @@ import requests
 from deribit_testnet_executor import DeribitTestnetExecutor
 from crypto_super_radar.database import connect_database, storage_backend
 from independent_radar.deribit_leader_basket import DeribitLeaderBasket
-from independent_radar.deribit_journal import ensure_journal_tables, acquire_lock, release_lock
+from independent_radar.deribit_journal import (
+    ensure_journal_tables, acquire_lock, release_lock,
+    worker_activity_snapshot, recover_stale_locks, has_unresolved_execution_intents,
+)
 
 COPYTOP_BASE_URL = "https://copy.top/v1"
 HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
@@ -796,6 +799,21 @@ class CopyTopHyperliquidMirror:
             conn.execute("DELETE FROM hl_mirror_meta WHERE key=?", (f"baseline:{wallet}",))
         return {"status": "CLEANED", "wallet": wallet, "deleted_rows": deleted}
 
+    def _deribit_account_flat_and_no_open_orders(self):
+        """Fail closed unless all Testnet futures currencies are flat and order-free."""
+        for currency in ("BTC", "ETH", "USDC", "USDT"):
+            positions = self.executor.get_positions(currency=currency, kind="future")
+            if not isinstance(positions, list):
+                raise RuntimeError("DERIBIT_POSITIONS_RESPONSE_INVALID")
+            if any(_decimal(item.get("size")) != 0 for item in positions if isinstance(item, dict)):
+                return False
+            open_orders = self.executor.get_open_orders(currency=currency, kind="future")
+            if not isinstance(open_orders, list):
+                raise RuntimeError("DERIBIT_OPEN_ORDERS_RESPONSE_INVALID")
+            if open_orders:
+                return False
+        return True
+
     def cycle(self):
         """Run the isolated Stage 2 five-leader virtual allocation basket."""
         with self.db() as conn:
@@ -807,10 +825,35 @@ class CopyTopHyperliquidMirror:
         with self.db() as conn:
             ensure_journal_tables(conn)
             active_cycle = conn.execute("SELECT value FROM hl_mirror_meta WHERE key='stage2_copy_cycle_lock'").fetchone()
+            activity = worker_activity_snapshot(conn, now=self.now_fn().astimezone(timezone.utc),
+                                                stale_after_minutes=5) if active_cycle and active_cycle["value"] else None
+        lock_recovery = None
+        if active_cycle and active_cycle["value"]:
+            try:
+                account_flat = self._deribit_account_flat_and_no_open_orders()
+                with self.db() as conn:
+                    if has_unresolved_execution_intents(conn):
+                        return {"status":"SAFE_HOLD","reason":"UNRESOLVED_DERIBIT_EXECUTION_INTENT",
+                                "orders_submitted":0,"execution_enabled":bool(self.execute_enabled)}
+                    lock_recovery = recover_stale_locks(
+                        conn, account_flat=account_flat,
+                        worker_inactive=bool(activity and activity.get("inactive")),
+                        allow_legacy=False, now=self.now_fn().astimezone(timezone.utc))
+                if lock_recovery.get("status") != "SAFE":
+                    return {"status":"SAFE_HOLD","reason":"COPYTOP_CYCLE_ALREADY_RUNNING",
+                            "lock_recovery":lock_recovery,"worker_activity":activity,
+                            "account_flat":account_flat,"orders_submitted":0,
+                            "execution_enabled":bool(self.execute_enabled)}
+            except Exception as exc:
+                return {"status":"SAFE_HOLD","reason":"STALE_LOCK_RECOVERY_VERIFICATION_FAILED",
+                        "error_type":type(exc).__name__,"orders_submitted":0,
+                        "execution_enabled":bool(self.execute_enabled)}
+        with self.db() as conn:
+            active_cycle = conn.execute("SELECT value FROM hl_mirror_meta WHERE key='stage2_copy_cycle_lock'").fetchone()
             if active_cycle and active_cycle["value"]:
                 return {"status":"SAFE_HOLD","reason":"COPYTOP_CYCLE_ALREADY_RUNNING",
                         "orders_submitted":0,"execution_enabled":bool(self.execute_enabled)}
-            acquire_lock(conn, "stage2_copy_cycle_lock", cycle_token, ttl_seconds=600)
+            acquire_lock(conn, "stage2_copy_cycle_lock", cycle_token, ttl_seconds=300)
         try:
             if not hasattr(self, "_stage2_basket"):
                 self._stage2_basket = DeribitLeaderBasket(self)
