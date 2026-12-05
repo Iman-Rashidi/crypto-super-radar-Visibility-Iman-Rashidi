@@ -152,13 +152,13 @@ class JournalLeaseTests(unittest.TestCase):
 
     def test_cycle_lock_recovers_only_after_more_than_300_seconds_with_stale_heartbeat(self):
         acquire_lock(self.db,"stage2_copy_cycle_lock","old-cycle",300,self.now)
-        heartbeat=(self.now-timedelta(seconds=299)).isoformat()
+        heartbeat=self.now.isoformat()
         self.db.execute("INSERT INTO hl_mirror_meta VALUES('copy_worker_heartbeat_at',?)",(heartbeat,))
         recent=worker_activity_snapshot(self.db,now=self.now,stale_after_minutes=5)
         self.assertFalse(recent["inactive"])
         blocked=recover_stale_locks(self.db,account_flat=True,worker_inactive=recent["inactive"],now=self.now)
         self.assertEqual(blocked["status"],"SAFE_HOLD")
-        stale_now=self.now+timedelta(seconds=2)
+        stale_now=self.now+timedelta(seconds=301)
         stale=worker_activity_snapshot(self.db,now=stale_now,stale_after_minutes=5)
         self.assertTrue(stale["inactive"])
         recovered=recover_stale_locks(self.db,account_flat=True,worker_inactive=stale["inactive"],now=stale_now)
