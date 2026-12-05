@@ -37,7 +37,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: hf-space-read-only-dashboard
+  group: hf-space-motor2-deploy-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
