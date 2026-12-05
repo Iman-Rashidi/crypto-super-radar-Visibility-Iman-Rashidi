@@ -315,6 +315,9 @@ class Challenge1V2EntryIntegrationTests(unittest.TestCase):
         ), patch(
             "crypto_super_radar.challenge1_v2_orchestration.apply_challenge1_v2_groq_review",
             side_effect=review,
+        ), patch(
+            "crypto_super_radar.challenge1_v2_autopilot.record_alpha_decision",
+            return_value=None,
         ):
             payload = run_cycle(
                 object(), db, symbols=("BTC-USDT",), environ={},
