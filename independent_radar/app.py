@@ -619,6 +619,7 @@ def render_independent_radar_tab():
   #ir-dashboard .table-wrap{max-width:100%!important;overflow-x:auto!important}
 }
 """
+        scoped_css += "\n/* Never dim the dashboard while Gradio refreshes its HTML output. */\n#ir-dashboard,\n#ir-dashboard.pending,\n#ir-dashboard.generating,\n#ir-dashboard.loading,\n#ir-dashboard .pending,\n#ir-dashboard .generating,\n#ir-dashboard .loading,\n#ir-dashboard [data-testid=\"html\"]{\n  opacity:1 !important;\n  filter:none !important;\n  -webkit-filter:none !important;\n}\n#ir-dashboard *,#ir-dashboard *::before,#ir-dashboard *::after{\n  opacity:1 !important;\n  filter:none !important;\n  -webkit-filter:none !important;\n}\n"
         gr.HTML("<style>" + scoped_css + "</style>")
         status=gr.Markdown("آماده؛ موتور مستقل و بدون اتصال معاملاتی.",elem_id="ir-status")
         with gr.Row(elem_id="ir-controls"):
@@ -646,18 +647,18 @@ def render_independent_radar_tab():
             gr.Markdown("منبع: Copy.top Hyperliquid · حداکثر ۵ تریدر منتخب هم‌زمان با دفتر تخصیص مجازی؛ پوزیشن‌های صرافی به‌صورت Netting تجمیع می‌شوند · Copy **0.25x** · سقف هر پوزیشن **50 USD** · FIRE AT **2 L** · Poll هر **۶۰ ثانیه**. وضعیت Mirror و ژورنال اجرا در Turso پایدار ذخیره می‌شود. انتساب PnL از نوع **basket-only** است و سود/زیان لیدر مجزا ادعا نمی‌شود. پوزیشن‌های موجود در اولین Snapshot فقط Baseline می‌شوند و تعقیب نمی‌شوند؛ تغییرات بعدی با قرارداد دقیق Deribit همگام می‌شوند. بدون SL/TP مستقل؛ خروج تابع کاهش/بسته‌شدن پوزیشن اصلی است. ارسال سفارش فقط با هر دو قفل صریح DERIBIT_TESTNET_COPY_ENABLED=true و DERIBIT_TESTNET_ORDERS_ENABLED=true و کلیدهای Testnet امکان‌پذیر است.")
             copytop_sync_btn=gr.Button("اجرای چرخه Hyperliquid → Deribit اکنون",variant="primary")
         dashboard=gr.HTML(dashboard_html(),elem_id="ir-dashboard")
-        copytop_sync_btn.click(sync_copytop_view,outputs=[status,dashboard])
-        search_btn.click(do_search,inputs=query,outputs=[status,dashboard])
-        scan_btn.click(do_scan,outputs=[status,dashboard])
-        alert_btn.click(do_alerts,outputs=[status,dashboard])
-        test_telegram_btn.click(do_telegram_test,outputs=[status,dashboard])
-        intel_btn.click(do_market_intelligence,inputs=[intel_symbol,intel_chain,intel_address],outputs=[status,dashboard,intel_report])
-        news_btn.click(do_news_scan,outputs=[status,dashboard])
-        sample_news_btn.click(do_sample_news,outputs=[status,dashboard])
-        refresh_btn.click(refresh_view,outputs=[status,dashboard])
-        add_btn.click(add_watch,inputs=[chain,address],outputs=[status,dashboard])
+        copytop_sync_btn.click(sync_copytop_view,outputs=[status,dashboard],show_progress="hidden")
+        search_btn.click(do_search,inputs=query,outputs=[status,dashboard],show_progress="hidden")
+        scan_btn.click(do_scan,outputs=[status,dashboard],show_progress="hidden")
+        alert_btn.click(do_alerts,outputs=[status,dashboard],show_progress="hidden")
+        test_telegram_btn.click(do_telegram_test,outputs=[status,dashboard],show_progress="hidden")
+        intel_btn.click(do_market_intelligence,inputs=[intel_symbol,intel_chain,intel_address],outputs=[status,dashboard,intel_report],show_progress="hidden")
+        news_btn.click(do_news_scan,outputs=[status,dashboard],show_progress="hidden")
+        sample_news_btn.click(do_sample_news,outputs=[status,dashboard],show_progress="hidden")
+        refresh_btn.click(refresh_view,outputs=[status,dashboard],show_progress="hidden")
+        add_btn.click(add_watch,inputs=[chain,address],outputs=[status,dashboard],show_progress="hidden")
         timer=gr.Timer(60)
-        timer.tick(refresh_view,outputs=[status,dashboard])
+        timer.tick(refresh_view,outputs=[status,dashboard],show_progress="hidden")
 
 
 def build_app():
