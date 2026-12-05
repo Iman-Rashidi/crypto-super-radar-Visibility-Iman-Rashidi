@@ -35,20 +35,54 @@ class CopyMirrorWorkerStartupTests(unittest.TestCase):
         )
         worker.start.assert_called_once_with()
 
-    def test_dashboard_tab_starts_copy_worker(self):
+    def test_background_workers_are_deferred_until_gradio_page_load(self):
         source = (Path(__file__).resolve().parents[1] /
                   "independent_radar" / "app.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         render = next(node for node in tree.body
                       if isinstance(node, ast.FunctionDef)
                       and node.name == "render_independent_radar_tab")
-        calls = [
+        direct_worker_calls = [
             node for node in ast.walk(render)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
-            and node.func.id == "start_background_copy_mirror"
+            and node.func.id in {"start_background_scanner", "start_background_copy_mirror"}
         ]
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(direct_worker_calls, [])
+
+        delayed = next(node for node in tree.body
+                       if isinstance(node, ast.FunctionDef)
+                       and node.name == "_delayed_background_worker_start")
+        delayed_source = ast.get_source_segment(source, delayed)
+        self.assertIn("time.sleep(15)", delayed_source)
+        self.assertIn("start_background_scanner()", delayed_source)
+        self.assertIn("start_background_copy_mirror()", delayed_source)
+
+        schedule = next(node for node in tree.body
+                        if isinstance(node, ast.FunctionDef)
+                        and node.name == "_schedule_background_workers")
+        thread_calls = [node for node in ast.walk(schedule)
+                        if isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "Thread"]
+        self.assertEqual(len(thread_calls), 1)
+        self.assertTrue(any(keyword.arg == "daemon"
+                            and isinstance(keyword.value, ast.Constant)
+                            and keyword.value.value is True
+                            for keyword in thread_calls[0].keywords))
+
+        build = next(node for node in tree.body
+                     if isinstance(node, ast.FunctionDef)
+                     and node.name == "build_app")
+        load_calls = [node for node in ast.walk(build)
+                      if isinstance(node, ast.Call)
+                      and isinstance(node.func, ast.Attribute)
+                      and node.func.attr == "load"]
+        self.assertTrue(any(
+            any(isinstance(arg, ast.Name) and arg.id == "_schedule_background_workers"
+                for arg in call.args)
+            for call in load_calls
+        ))
 
     def test_dashboard_updates_hide_progress_and_never_dim_html(self):
         source = (Path(__file__).resolve().parents[1] /
