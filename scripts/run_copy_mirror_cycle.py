@@ -1,4 +1,5 @@
 """One-shot GitHub Actions worker for Hyperliquid -> Deribit Testnet copy mirror."""
+# One-shot verification trigger: stale-lock recovery and stage diagnostics are active.
 from __future__ import annotations
 import json, os, sys
 from datetime import datetime, timezone
