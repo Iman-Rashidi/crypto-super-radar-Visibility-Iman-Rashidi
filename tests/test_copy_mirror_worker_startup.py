@@ -50,6 +50,29 @@ class CopyMirrorWorkerStartupTests(unittest.TestCase):
         ]
         self.assertEqual(len(calls), 1)
 
+    def test_dashboard_updates_hide_progress_and_never_dim_html(self):
+        source = (Path(__file__).resolve().parents[1] /
+                  "independent_radar" / "app.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        render = next(node for node in tree.body
+                      if isinstance(node, ast.FunctionDef)
+                      and node.name == "render_independent_radar_tab")
+        events = [node for node in ast.walk(render)
+                  if isinstance(node, ast.Call)
+                  and isinstance(node.func, ast.Attribute)
+                  and node.func.attr in {"click", "tick"}]
+        self.assertGreaterEqual(len(events), 10)
+        for event in events:
+            self.assertTrue(any(keyword.arg == "show_progress"
+                                and isinstance(keyword.value, ast.Constant)
+                                and keyword.value.value == "hidden"
+                                for keyword in event.keywords),
+                            ast.get_source_segment(source, event))
+        self.assertIn("opacity:1 !important", source)
+        self.assertIn("filter:none !important", source)
+        self.assertIn("#ir-dashboard.pending", source)
+        self.assertIn("#ir-dashboard.generating", source)
+
     def test_worker_heartbeat_is_persisted_and_cycle_is_60_seconds(self):
         source = (Path(__file__).resolve().parents[1] /
                   "independent_radar" / "app.py").read_text(encoding="utf-8")
