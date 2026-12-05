@@ -348,3 +348,42 @@ class Challenge1V2EasyDemoGroqApprovalTests(unittest.TestCase):
         self.assertTrue(result["ai_consensus"]["groq_approval_positive"])
         self.assertTrue(result["ai_consensus"]["single_reviewer_approval"])
         self.assertTrue(result["ai_consensus"]["elliott_is_advisory"])
+
+
+class GroqParserFallbackRegressionTests(unittest.TestCase):
+    def _call(self, message):
+        response = type("Response", (), {
+            "status_code": 200,
+            "json": lambda _self: {
+                "model": "openai/gpt-oss-20b",
+                "choices": [{"message": message}],
+            },
+        })()
+        with patch.dict(os.environ, {"GROQ_API_KEY": "test-key"}, clear=True), patch(
+            "crypto_super_radar.ai_supervisor._ai._post_groq_with_rate_limit",
+            return_value=response,
+        ):
+            return _groq_json_review("system", {"signal_id": "test-signal"})
+
+    def test_missing_content_returns_stable_error_code_not_value_error(self):
+        result = self._call({"content": None})
+        self.assertFalse(result["response_validated"])
+        self.assertEqual(result["error_type"], "GROQ_RESPONSE_CONTENT_MISSING")
+        self.assertNotEqual(result["error_type"], "ValueError")
+
+    def test_non_json_content_returns_stable_error_code_not_value_error(self):
+        result = self._call({"content": "The answer is unavailable."})
+        self.assertFalse(result["response_validated"])
+        self.assertEqual(result["error_type"], "GROQ_RESPONSE_JSON_MISSING")
+
+    def test_json_object_in_markdown_fence_is_recovered(self):
+        document = {"decision": "VETO", "signal_id": "test-signal"}
+        result = self._call({"content": "```json\n" + json.dumps(document) + "\n```"})
+        self.assertTrue(result["response_validated"])
+        self.assertEqual(result["document"], document)
+
+    def test_structured_json_content_part_is_recovered(self):
+        document = {"decision": "VETO", "signal_id": "test-signal"}
+        result = self._call({"content": [{"type": "json", "json": document}]})
+        self.assertTrue(result["response_validated"])
+        self.assertEqual(result["document"], document)
