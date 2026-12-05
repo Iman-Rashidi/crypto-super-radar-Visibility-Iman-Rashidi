@@ -72,6 +72,12 @@ class CopyMirrorWorkerStartupTests(unittest.TestCase):
         self.assertIn("filter:none !important", source)
         self.assertIn("#ir-dashboard.pending", source)
         self.assertIn("#ir-dashboard.generating", source)
+        self.assertIn(".gradio-container .wrap", source)
+        self.assertIn(".gradio-container .wrap.default", source)
+        self.assertIn(".gradio-container .pending", source)
+        self.assertIn('[class*="wrap"]', source)
+        self.assertIn("backdrop-filter:none !important", source)
+        self.assertIn("background-color:transparent !important", source)
 
     def test_worker_heartbeat_is_persisted_and_cycle_is_60_seconds(self):
         source = (Path(__file__).resolve().parents[1] /
