@@ -16,7 +16,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: independent-radar-deribit-testnet-copy
+  group: independent-radar-copy-worker-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   verify:
@@ -40,7 +40,11 @@ jobs:
           python -m unittest discover -s tests -p "test_copytop_hyperliquid_mirror_cleanup.py" -v
           python -m unittest discover -s tests -p "test_copy_mirror_worker_startup.py" -v
   copy-cycle:
+    if: github.event_name == 'workflow_dispatch'
     needs: verify
+    concurrency:
+      group: deribit-testnet-exclusive-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:

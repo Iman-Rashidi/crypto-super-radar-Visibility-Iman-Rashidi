@@ -41,8 +41,8 @@ on:
       - ".github/workflows/deribit-testnet-adapter-ci.yml"
       - "scripts/deribit_testnet_roundtrip.py"
 concurrency:
-  group: independent-radar-deribit-testnet-${{ github.ref }}
-  cancel-in-progress: true
+  group: deribit-testnet-exclusive-${{ github.ref }}
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -61,6 +61,7 @@ jobs:
       - run: python -m unittest discover -s tests -p "test_deribit_leader_basket.py" -v
       - run: python -m unittest discover -s tests -p "test_deribit_journal.py" -v
       - name: Authenticated Deribit Testnet read-only account smoke test
+        if: github.event_name == 'workflow_dispatch'
         env:
           DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
           DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
@@ -68,6 +69,7 @@ jobs:
           PYTHONPATH: .
         run: python scripts/deribit_testnet_readonly_smoke.py
       - name: Deribit and Turso post-cancellation safety reconciliation (read-only)
+        if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 4
         env:
           DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
@@ -79,6 +81,7 @@ jobs:
           PYTHONPATH: .
         run: python scripts/copytop_deribit_testnet_safety_check.py
       - name: Hyperliquid to Deribit Testnet read-only dry-run with Turso readback
+        if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 5
         env:
           DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
@@ -89,12 +92,14 @@ jobs:
           PYTHONPATH: .
         run: python scripts/copytop_deribit_testnet_dry_run.py
       - name: Independent Stage 8 Turso dry-run journal audit (read-only)
+        if: github.event_name == 'workflow_dispatch'
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           PYTHONPATH: .
         run: python scripts/copytop_deribit_testnet_stage8_audit.py
       - name: Post dry-run Deribit account and Turso Safety verification (read-only)
+        if: github.event_name == 'workflow_dispatch'
         timeout-minutes: 4
         env:
           DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
