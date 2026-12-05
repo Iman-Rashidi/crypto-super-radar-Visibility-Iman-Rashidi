@@ -13,6 +13,7 @@ from copytop_hyperliquid_mirror import CopyTopHyperliquidMirror
 from notion_mirror_reporter import flush_notion_mirror_outbox
 from independent_radar.telegram_digest import send_cycle_digest
 from independent_radar.x_viral_radar import XViralRadar
+from independent_radar.worker_lifecycle import start_thread_once
 
 ENGINE=RadarEngine()
 INTELLIGENCE=MarketIntelligence(session=ENGINE.session)
@@ -29,8 +30,11 @@ X_VIRAL_RADAR=XViralRadar()
 _SCANNER_STARTED=False
 _SCANNER_LOCK=threading.Lock()
 _COPY_MIRROR_STARTED=False
+_COPY_MIRROR_START_LOCK=threading.Lock()
 _COPY_MIRROR_LOCK=threading.Lock()
 _LAST_COPY_MIRROR_STATUS="هنوز چرخه Hyperliquid ثبت نشده است."
+_LAST_COPY_MIRROR_HEARTBEAT_AT=""
+_LAST_COPY_MIRROR_WORKER_STATUS="NOT_STARTED"
 _LAST_SCAN_STATUS="هنوز اسکن خودکار ثبت نشده است."
 _LOGGER=logging.getLogger("independent_radar.background")
 
@@ -155,23 +159,59 @@ def start_background_scanner():
     # CopyTop execution is intentionally not started as an always-on worker.
     # Stage 7 uses a separate explicit dry-run; Stage 9 uses its gated workflow.
 
+def _persist_copy_mirror_worker_state(result, worker_status="RUNNING"):
+    global _LAST_COPY_MIRROR_HEARTBEAT_AT, _LAST_COPY_MIRROR_WORKER_STATUS
+    stamp=datetime.now(timezone.utc).isoformat()
+    safe_result=result if isinstance(result,dict) else {"status":worker_status}
+    try:
+        summary=HYPERLIQUID_DERIBIT_MIRROR.summary()
+        decisions=summary.get("leader_decisions",[])
+        payloads={
+            "copy_worker_heartbeat_at":stamp,
+            "copy_worker_status":worker_status,
+            "copy_worker_last_result":json.dumps(safe_result,ensure_ascii=False,sort_keys=True,default=str),
+            "copy_worker_leader_decisions":json.dumps(decisions,ensure_ascii=False,sort_keys=True,default=str),
+        }
+        with HYPERLIQUID_DERIBIT_MIRROR.db() as conn:
+            for key,value in payloads.items():
+                conn.execute("INSERT INTO hl_mirror_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(key,value))
+        _LAST_COPY_MIRROR_HEARTBEAT_AT=stamp
+        _LAST_COPY_MIRROR_WORKER_STATUS=worker_status
+    except Exception as exc:
+        _LAST_COPY_MIRROR_WORKER_STATUS="HEARTBEAT_PERSIST_FAILED:"+type(exc).__name__
+        _LOGGER.exception("Copy mirror worker heartbeat persistence failed")
+
 def _background_copy_mirror_loop():
     global _LAST_COPY_MIRROR_STATUS
     while True:
+        cycle_started=time.monotonic()
         try:
             with _COPY_MIRROR_LOCK:
                 result=HYPERLIQUID_DERIBIT_MIRROR.cycle()
-                _LAST_COPY_MIRROR_STATUS=json.dumps(result,ensure_ascii=False,sort_keys=True)
+            _LAST_COPY_MIRROR_STATUS=json.dumps(result,ensure_ascii=False,sort_keys=True,default=str)
+            _persist_copy_mirror_worker_state(result,"RUNNING")
         except Exception as exc:
             _LAST_COPY_MIRROR_STATUS="ERROR:"+type(exc).__name__
+            _persist_copy_mirror_worker_state({"status":"ERROR","reason":type(exc).__name__},"ERROR")
             _LOGGER.exception("Hyperliquid -> Deribit mirror cycle failed")
-        time.sleep(60)
+        time.sleep(max(0,60-(time.monotonic()-cycle_started)))
+
+def _copy_mirror_worker_started():
+    return _COPY_MIRROR_STARTED
+
+def _set_copy_mirror_worker_started(value):
+    global _COPY_MIRROR_STARTED
+    _COPY_MIRROR_STARTED=bool(value)
 
 def start_background_copy_mirror():
-    global _COPY_MIRROR_STARTED
-    if not _COPY_MIRROR_STARTED:
-        _COPY_MIRROR_STARTED=True
-        threading.Thread(target=_background_copy_mirror_loop,name="hyperliquid-deribit-mirror",daemon=True).start()
+    return start_thread_once(
+        _COPY_MIRROR_START_LOCK,
+        _copy_mirror_worker_started,
+        _set_copy_mirror_worker_started,
+        threading.Thread,
+        _background_copy_mirror_loop,
+        "hyperliquid-deribit-mirror",
+    )
 
 CSS="""
 @import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap');
@@ -405,6 +445,7 @@ def dashboard_html(engine=ENGINE):
  {SIGNAL_VALIDATOR.dashboard_html()}
  {HYPERLIQUID_DERIBIT_MIRROR.dashboard_html()}
  <div class="muted" style="margin-top:8px">آخرین چرخه Hyperliquid → Deribit: {esc(_LAST_COPY_MIRROR_STATUS)}</div>
+ <div class="muted" style="margin-top:6px">Worker: {esc(_LAST_COPY_MIRROR_WORKER_STATUS)} · آخرین Heartbeat: {esc(_LAST_COPY_MIRROR_HEARTBEAT_AT or "هنوز ثبت نشده")}</div>
  <div class="notice" style="margin-top:18px">موتور کپی فقط فید عمومی Hyperliquid را می‌خواند و در صورت فعال‌بودن قفل‌های صریح، به Deribit Testnet متصل می‌شود. هیچ مسیر Production یا سفارش Mainnet در این ماژول وجود ندارد.</div>
  <div class="muted" style="margin-top:10px">آخرین رندر داشبورد: {stamp} · منبع داده: DexScreener و CoinGecko · {esc(market_error)}</div>
  <div id="ir-status" style="margin-top:8px">وضعیت اسکن خودکار: {esc(_LAST_SCAN_STATUS)}</div>
@@ -539,6 +580,7 @@ def add_watch(chain,address):
 def render_independent_radar_tab():
     """Mount the independent radar as a sibling tab in the host Gradio Blocks."""
     start_background_scanner()
+    start_background_copy_mirror()
     with gr.Tab("📡 Independent Radar · رادار مستقل"):
         # Keep the light theme scoped to this tab; do not override the legacy dashboard.
         scoped_css = CSS.replace(
@@ -585,7 +627,7 @@ def render_independent_radar_tab():
         sample_news_btn.click(do_sample_news,outputs=[status,dashboard])
         refresh_btn.click(refresh_view,outputs=[status,dashboard])
         add_btn.click(add_watch,inputs=[chain,address],outputs=[status,dashboard])
-        timer=gr.Timer(300)
+        timer=gr.Timer(60)
         timer.tick(refresh_view,outputs=[status,dashboard])
 
 
