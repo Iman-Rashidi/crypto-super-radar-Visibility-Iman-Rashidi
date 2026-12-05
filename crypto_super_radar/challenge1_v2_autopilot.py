@@ -280,6 +280,15 @@ def _exit_id(prefix: str, position_id: str) -> str:
     return (prefix + hashlib.sha256(position_id.encode()).hexdigest()[:20])[:32]
 
 
+def _strict_exchange_rows(value: Any, label: str) -> list[Mapping[str, Any]]:
+    """Accept only a complete list-shaped exchange response; malformed data fails closed."""
+    if isinstance(value, Mapping) and "data" in value:
+        value = value["data"]
+    if not isinstance(value, list) or any(not isinstance(row, Mapping) for row in value):
+        raise ValueError(f"{label.upper()}_RESPONSE_INVALID")
+    return value
+
+
 def manage_open_positions(client: Any, store: Any, *, now_ms: int | None = None, notifier: Any | None = None, connection: Any | None = None) -> dict[str, Any]:
     """Manage exact Turso-journaled V2 positions; ambiguous state never triggers a write."""
     now_ms = int(now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000)
@@ -292,18 +301,52 @@ def manage_open_positions(client: Any, store: Any, *, now_ms: int | None = None,
             pid, inst = str(state.get("position_id") or ""), str(state.get("instrument_id") or "").upper()
             if not pid or not inst or state.get("status") in {"HALTED", "CLOSED"}:
                 continue
-            positions = _rows(client.get_positions(inst_id=inst))
-            exact = [p for p in positions if str(p.get("positionId") or "") == pid
-                and str(p.get("instId") or "").upper() == inst
-                and str(p.get("positionSide") or "").lower() == "net"
-                and Decimal(str(p.get("positions") or "0")) != 0]
+            positions = _strict_exchange_rows(
+                client.get_positions(inst_id=inst), "positions"
+            )
+            for position_row in positions:
+                if not all(key in position_row for key in ("positionId", "instId", "positionSide", "positions")):
+                    raise ValueError("POSITIONS_RESPONSE_MISSING_REQUIRED_FIELDS")
+                position_size = Decimal(str(position_row["positions"]))
+                if not position_size.is_finite():
+                    raise ValueError("POSITIONS_RESPONSE_NONFINITE_SIZE")
+            open_symbol_positions = [
+                p for p in positions
+                if str(p.get("instId") or "").upper() == inst
+                and Decimal(str(p["positions"])) != 0
+            ]
+            exact = [p for p in open_symbol_positions
+                if str(p.get("positionId") or "") == pid
+                and str(p.get("positionSide") or "").lower() == "net"]
             if len(exact) != 1:
+                if not exact and open_symbol_positions:
+                    results.append({"position_id":pid,"status":"OTHER_OPEN_POSITION_REMAINS",
+                        "open_positions":len(open_symbol_positions)})
+                    continue
                 # A missing live position is not proof of closure. Reconcile exact
                 # positionId against Demo partial/closed history before recording.
                 if not exact:
                     try:
-                        partial_rows = _rows(client.get_positions_history(inst_id=inst, state="partially_closed", limit=100))
-                        closed_rows = _rows(client.get_positions_history(inst_id=inst, state="closed", limit=100))
+                        # Require complete, read-only exchange snapshots for both regular
+                        # orders and exchange-managed TP/SL orders before releasing exposure.
+                        open_orders = _strict_exchange_rows(
+                            client.get_open_orders(inst_id=inst), "open_orders"
+                        )
+                        open_tpsl = _strict_exchange_rows(
+                            client.get_open_tpsl_orders(inst_id=inst, limit=100), "open_tpsl_orders"
+                        )
+                        if open_orders or open_tpsl:
+                            results.append({"position_id":pid,"status":"EXCHANGE_CLOSED_BUT_ORDERS_REMAIN",
+                                "open_orders":len(open_orders),"open_tpsl_orders":len(open_tpsl)})
+                            continue
+                        partial_rows = _strict_exchange_rows(
+                            client.get_positions_history(inst_id=inst, state="partially_closed", limit=100),
+                            "partial_position_history",
+                        )
+                        closed_rows = _strict_exchange_rows(
+                            client.get_positions_history(inst_id=inst, state="closed", limit=100),
+                            "closed_position_history",
+                        )
                         lot_size = None
                         try:
                             contract = client.get_tradable_instrument(inst)
@@ -316,7 +359,8 @@ def manage_open_positions(client: Any, store: Any, *, now_ms: int | None = None,
                         outcome = store.record_closed_position_outcome(
                             instrument_id=inst, history_rows=closed_rows, partial_rows=partial_rows,
                             client_order_id=str(state.get("client_order_id") or ""), position_id=pid,
-                            position_confirmed_closed=True, lot_size=lot_size,
+                            position_confirmed_closed=True, no_open_orders_confirmed=True,
+                            lot_size=lot_size,
                         )
                         if isinstance(outcome, Mapping) and outcome.get("status") == "RECORDED":
                             history = [r for r in (partial_rows + closed_rows)
@@ -353,6 +397,14 @@ def manage_open_positions(client: Any, store: Any, *, now_ms: int | None = None,
                             results.append({"position_id":pid,"status":"CLOSED_RECONCILED","exit_reason":exit_reason})
                             continue
                         outcome_status = str((outcome or {}).get("status") or "CLOSE_HISTORY_NOT_RECONCILED")
+                        if outcome_status == "EXCHANGE_CLOSED_PENDING_OUTCOME":
+                            state.update(status="EXCHANGE_CLOSED_PENDING_OUTCOME",
+                                exit_reason="EXCHANGE_CLOSED",
+                                outcome_reconciliation_pending=True)
+                            store.save_v2_position_exit_state(state)
+                            results.append({"position_id":pid,"status":outcome_status,
+                                "exposure_released":True,"outcome_recorded":False})
+                            continue
                         if outcome_status == "RECONCILE_STUCK" and notifier is not None:
                             try:
                                 recipient = notifier.resolve_recipient()

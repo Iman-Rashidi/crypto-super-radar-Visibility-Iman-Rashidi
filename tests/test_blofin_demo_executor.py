@@ -955,6 +955,44 @@ class BloFinDemoEventStoreTests(unittest.TestCase):
             equity_usdt=1000,
         )
 
+    def test_exchange_closed_pending_outcome_releases_reservations_but_keeps_learning_queue(self):
+        plan = self._plan()
+        experience_id = self.store.record_challenge1_decision(
+            instrument_id="BTC-USDT", challenge_record=signal_record(),
+        )
+        plan["experience_id"] = experience_id
+        self.assertTrue(self.store.reserve_order(plan))
+        self.store.update_order(plan["client_order_id"], "FILLED", exchange_order_id="closed-proof-order")
+        self.assertTrue(self.store.attach_position_id(experience_id, "closed-proof-position"))
+
+        blocked = self.store.mark_exchange_closed_pending_outcome(
+            client_order_id=plan["client_order_id"], instrument_id="BTC-USDT",
+            position_id="closed-proof-position", no_open_position_confirmed=True,
+            no_open_orders_confirmed=False,
+        )
+        self.assertEqual(blocked["status"], "EXCHANGE_CLOSURE_NOT_FULLY_CONFIRMED")
+        self.assertEqual(self.store.get_order(plan["client_order_id"])["status"], "FILLED")
+
+        released = self.store.mark_exchange_closed_pending_outcome(
+            client_order_id=plan["client_order_id"], instrument_id="BTC-USDT",
+            position_id="closed-proof-position", no_open_position_confirmed=True,
+            no_open_orders_confirmed=True,
+        )
+        self.assertEqual(released["status"], "EXCHANGE_CLOSED_PENDING_OUTCOME")
+        budget = self.store.trade_budget_status()
+        self.assertEqual(budget["unresolved_orders"], 0)
+        self.assertEqual(budget["active_reservations"], 0)
+        self.assertEqual(budget["aggregate_reserved_risk_usdt"], "0")
+        self.assertEqual(budget["aggregate_reserved_margin_usdt"], "0")
+        self.assertEqual(self.store.pending_learning_outcome_count(), 1)
+        self.assertEqual(len(self.store.orders_pending_learning_outcome()), 1)
+
+        next_plan = self._plan()
+        next_plan["client_order_id"] = "new-entry-after-closed-proof"
+        next_plan["signal_id"] = "new-entry-after-closed-proof-signal"
+        self.assertTrue(self.store.reserve_order(next_plan))
+        self.assertEqual(self.store.get_order(next_plan["client_order_id"])["status"], "RESERVED")
+
     def test_reservation_is_atomic_and_duplicate_safe(self):
         plan = self._plan()
         self.assertTrue(self.store.reserve_order(plan))

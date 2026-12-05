@@ -1984,7 +1984,7 @@ class BloFinDemoEventStore:
         allowed = {
             "LEVERAGE_SET", "PENDING_RECONCILE", "ACCEPTED", "PARTIALLY_FILLED",
             "FILLED", "CRITICAL_UNPROTECTED", "CANCELED", "REJECTED",
-            "UNKNOWN", "CLOSED",
+            "UNKNOWN", "CLOSED", "EXCHANGE_CLOSED_PENDING_OUTCOME",
         }
         if status not in allowed:
             raise ValueError("Unsupported order status update.")
@@ -2042,7 +2042,7 @@ class BloFinDemoEventStore:
         exit_order_id = str(state.get("exit_order_id") or "").strip() or None
         sl_tpsl_id = str(state.get("sl_tpsl_id") or "").strip() or None
         status = str(state.get("status") or "OPEN").strip().upper()
-        if status not in {"OPEN", "TP1_PENDING", "TP1_EXECUTED", "TIME_EXIT_PENDING", "CLOSED", "HALTED"}:
+        if status not in {"OPEN", "TP1_PENDING", "TP1_EXECUTED", "TIME_EXIT_PENDING", "EXCHANGE_CLOSED_PENDING_OUTCOME", "CLOSED", "HALTED"}:
             raise ValueError("Unsupported V2 exit state status.")
         safe = dict(state)
         safe.update({
@@ -2489,10 +2489,54 @@ class BloFinDemoEventStore:
         experience = self.learning_memory.get_experience(experience_id)
         return any(event.get("event_type") == "OUTCOME_LABELLED" for event in experience["events"])
 
+    def mark_exchange_closed_pending_outcome(
+        self, *, client_order_id: str, instrument_id: str, position_id: str,
+        no_open_position_confirmed: bool, no_open_orders_confirmed: bool,
+    ) -> dict[str, Any]:
+        """Release exposure only after exact identity and complete exchange-flat checks."""
+        client_key = str(client_order_id or "").strip()
+        instrument = str(instrument_id or "").strip().upper()
+        pid = str(position_id or "").strip()
+        if not client_key or not instrument or not pid:
+            return {"status": "IDENTITY_REQUIRED"}
+        if no_open_position_confirmed is not True or no_open_orders_confirmed is not True:
+            return {"status": "EXCHANGE_CLOSURE_NOT_FULLY_CONFIRMED"}
+        now = int(time.time())
+        with self._lock, self._db:
+            row = self._db.execute(
+                "SELECT position_id, instrument_id, status, outcome_recorded_at "
+                "FROM blofin_demo_orders WHERE client_order_id=?",
+                (client_key,),
+            ).fetchone()
+            if row is None:
+                return {"status": "LOCAL_ORDER_NOT_FOUND"}
+            if str(row["instrument_id"] or "").upper() != instrument or str(row["position_id"] or "") != pid:
+                return {"status": "POSITION_IDENTITY_MISMATCH"}
+            if row["outcome_recorded_at"] is not None:
+                return {"status": "ALREADY_RECORDED"}
+            if str(row["status"] or "") not in {
+                "ACCEPTED", "PARTIALLY_FILLED", "FILLED", "RECONCILE_STUCK",
+                "EXCHANGE_CLOSED_PENDING_OUTCOME",
+            }:
+                return {"status": "ORDER_NOT_ELIGIBLE", "current_status": str(row["status"] or "")}
+            if str(row["status"] or "") != "EXCHANGE_CLOSED_PENDING_OUTCOME":
+                self._db.execute(
+                    "UPDATE blofin_demo_orders SET status='EXCHANGE_CLOSED_PENDING_OUTCOME',updated_at=? "
+                    "WHERE client_order_id=?",
+                    (now, client_key),
+                )
+                self._append_event(client_key, "EXCHANGE_CLOSED_PENDING_OUTCOME", {
+                    "instrument_id": instrument, "position_id": pid,
+                    "no_open_position_confirmed": True, "no_open_orders_confirmed": True,
+                    "outcome_recorded": False, "exposure_released": True,
+                })
+        return {"status": "EXCHANGE_CLOSED_PENDING_OUTCOME", "position_id": pid, "client_order_id": client_key}
+
     def record_closed_position_outcome(
         self, *, instrument_id: str, history_rows: Any, partial_rows: Any = None,
         client_order_id: str | None = None, position_id: str | None = None,
         position_confirmed_closed: bool = False,
+        no_open_orders_confirmed: bool = False,
         lot_size: Any = None,
     ) -> dict[str, Any] | None:
         """Reconcile exact BloFin position history; realizedPnl is net of fees and funding."""
@@ -2508,13 +2552,13 @@ class BloFinDemoEventStore:
                 order_row = self._db.execute(
                     "SELECT * FROM blofin_demo_orders WHERE client_order_id=? AND instrument_id=? "
                     "AND experience_id IS NOT NULL AND status IN "
-                    "('ACCEPTED','PARTIALLY_FILLED','FILLED','CLOSED','RECONCILE_STUCK')",
+                    "('ACCEPTED','PARTIALLY_FILLED','FILLED','CLOSED','RECONCILE_STUCK','EXCHANGE_CLOSED_PENDING_OUTCOME')",
                     (client_key, instrument)).fetchone()
             else:
                 matches = self._db.execute(
                     "SELECT * FROM blofin_demo_orders WHERE position_id=? AND instrument_id=? "
                     "AND experience_id IS NOT NULL AND status IN "
-                    "('ACCEPTED','PARTIALLY_FILLED','FILLED','CLOSED','RECONCILE_STUCK') "
+                    "('ACCEPTED','PARTIALLY_FILLED','FILLED','CLOSED','RECONCILE_STUCK','EXCHANGE_CLOSED_PENDING_OUTCOME') "
                     "ORDER BY created_at DESC LIMIT 2", (requested_pid, instrument)).fetchall()
                 if len(matches) > 1:
                     return {"status": "AMBIGUOUS_LOCAL_POSITION_ID", "position_id": requested_pid}
@@ -2575,6 +2619,12 @@ class BloFinDemoEventStore:
                 combined.append({"history_id": unique_id, "state": state, "qty": qty, "pnl": pnl,
                     "reported_fee": fee, "side": row.get("side"), "position_side": row.get("positionSide")})
         if not combined or not any(x["state"] == "CLOSED" for x in combined):
+            if position_confirmed_closed and no_open_orders_confirmed:
+                return self.mark_exchange_closed_pending_outcome(
+                    client_order_id=str(order["client_order_id"]), instrument_id=instrument,
+                    position_id=pid, no_open_position_confirmed=True,
+                    no_open_orders_confirmed=True,
+                )
             attempts = None
             if position_confirmed_closed:
                 with self._lock, self._db:
@@ -2629,6 +2679,21 @@ class BloFinDemoEventStore:
                 "allowed_tolerance": str(quantity_tolerance),
                 "position_confirmed_closed": bool(position_confirmed_closed),
             }
+            if position_confirmed_closed and no_open_orders_confirmed:
+                released = self.mark_exchange_closed_pending_outcome(
+                    client_order_id=str(order["client_order_id"]), instrument_id=instrument,
+                    position_id=pid, no_open_position_confirmed=True,
+                    no_open_orders_confirmed=True,
+                )
+                if released.get("status") == "EXCHANGE_CLOSED_PENDING_OUTCOME":
+                    released.update({
+                        "expected_quantity": str(expected_qty),
+                        "observed_closed_quantity": str(total_qty),
+                        "quantity_difference": str(quantity_difference),
+                        "allowed_tolerance": str(quantity_tolerance),
+                        "rejected_rows": (rejected + [mismatch])[:5],
+                    })
+                    return released
             return {"status": "WAITING_FOR_FULL_POSITION_SIZE_RECONCILIATION",
                 "expected_quantity": str(expected_qty), "observed_closed_quantity": str(total_qty),
                 "quantity_difference": str(quantity_difference),
@@ -2691,7 +2756,7 @@ class BloFinDemoEventStore:
                    WHERE experience_id IS NOT NULL AND experience_id != ''
                      AND position_id IS NOT NULL AND position_id != ''
                      AND outcome_recorded_at IS NULL
-                     AND status IN ('ACCEPTED','PARTIALLY_FILLED','FILLED')
+                     AND status IN ('ACCEPTED','PARTIALLY_FILLED','FILLED','EXCHANGE_CLOSED_PENDING_OUTCOME')
                    ORDER BY updated_at ASC LIMIT ?""",
                 (bounded,),
             ).fetchall()
@@ -2705,7 +2770,7 @@ class BloFinDemoEventStore:
                 """SELECT COUNT(*) FROM blofin_demo_orders
                    WHERE experience_id IS NOT NULL AND experience_id != ''
                      AND outcome_recorded_at IS NULL
-                     AND status IN ('ACCEPTED','PARTIALLY_FILLED','FILLED')"""
+                     AND status IN ('ACCEPTED','PARTIALLY_FILLED','FILLED','EXCHANGE_CLOSED_PENDING_OUTCOME')"""
             ).fetchone()
         return int(row[0] or 0)
 
