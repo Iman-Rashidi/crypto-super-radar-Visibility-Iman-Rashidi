@@ -150,6 +150,31 @@ class JournalLeaseTests(unittest.TestCase):
         self.assertEqual(snapshot["reason"],"WORKER_ACTIVITY_STALE")
         self.assertEqual(snapshot["age_seconds"],960)
 
+    def test_cycle_lock_recovers_only_after_more_than_300_seconds_with_stale_heartbeat(self):
+        acquire_lock(self.db,"stage2_copy_cycle_lock","old-cycle",300,self.now)
+        heartbeat=(self.now-timedelta(seconds=299)).isoformat()
+        self.db.execute("INSERT INTO hl_mirror_meta VALUES('copy_worker_heartbeat_at',?)",(heartbeat,))
+        recent=worker_activity_snapshot(self.db,now=self.now,stale_after_minutes=5)
+        self.assertFalse(recent["inactive"])
+        blocked=recover_stale_locks(self.db,account_flat=True,worker_inactive=recent["inactive"],now=self.now)
+        self.assertEqual(blocked["status"],"SAFE_HOLD")
+        stale_now=self.now+timedelta(seconds=2)
+        stale=worker_activity_snapshot(self.db,now=stale_now,stale_after_minutes=5)
+        self.assertTrue(stale["inactive"])
+        recovered=recover_stale_locks(self.db,account_flat=True,worker_inactive=stale["inactive"],now=stale_now)
+        self.assertEqual(recovered["status"],"SAFE")
+        self.assertEqual(recovered["cleared"],["stage2_copy_cycle_lock"])
+
+    def test_stale_cycle_lock_is_not_recovered_when_deribit_account_not_flat(self):
+        acquire_lock(self.db,"stage2_copy_cycle_lock","old-cycle",300,self.now)
+        heartbeat=(self.now-timedelta(minutes=6)).isoformat()
+        self.db.execute("INSERT INTO hl_mirror_meta VALUES('copy_worker_heartbeat_at',?)",(heartbeat,))
+        stale=worker_activity_snapshot(self.db,now=self.now,stale_after_minutes=5)
+        self.assertTrue(stale["inactive"])
+        blocked=recover_stale_locks(self.db,account_flat=False,worker_inactive=stale["inactive"],now=self.now)
+        self.assertEqual(blocked["status"],"SAFE_HOLD")
+        self.assertEqual(blocked["cleared"],[])
+
     def test_recent_mirror_activity_blocks_recovery(self):
         old=(self.now-timedelta(hours=2)).isoformat()
         recent=(self.now-timedelta(minutes=3)).isoformat()
