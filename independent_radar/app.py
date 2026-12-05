@@ -603,8 +603,10 @@ def _delayed_background_worker_start():
         start_background_scanner()
     except Exception:
         _LOGGER.exception("Independent Radar scanner startup failed safely")
-    # Copy execution is owned by the independent GitHub Actions cron worker.
-    # Do not start a second scheduler from browser page-load events.
+    try:
+        start_background_copy_mirror()
+    except Exception:
+        _LOGGER.exception("Hyperliquid -> Deribit mirror worker startup failed safely")
 
 
 def _schedule_background_workers():
@@ -714,6 +716,8 @@ def build_app():
     # Gradio invokes this callback only after the web app has been launched
     # and a browser has loaded the page; the callback itself returns immediately.
     demo.load(_schedule_background_workers, inputs=None, outputs=None, show_progress="hidden")
+    # Start workers from the Space process lifecycle, not from a browser load event.
+    _schedule_background_workers()
     return demo
 
 if __name__=="__main__":

@@ -35,7 +35,7 @@ class CopyMirrorWorkerStartupTests(unittest.TestCase):
         )
         worker.start.assert_called_once_with()
 
-    def test_background_workers_are_deferred_until_gradio_page_load(self):
+    def test_background_workers_start_from_space_bootstrap_without_browser(self):
         source = (Path(__file__).resolve().parents[1] /
                   "independent_radar" / "app.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
@@ -56,7 +56,7 @@ class CopyMirrorWorkerStartupTests(unittest.TestCase):
         delayed_source = ast.get_source_segment(source, delayed)
         self.assertIn("time.sleep(15)", delayed_source)
         self.assertIn("start_background_scanner()", delayed_source)
-        self.assertNotIn("start_background_copy_mirror()", delayed_source)
+        self.assertIn("start_background_copy_mirror()", delayed_source)
         self.assertIn("copy_worker_status", source)
         self.assertIn("_load_copy_mirror_worker_state", source)
 
@@ -85,6 +85,11 @@ class CopyMirrorWorkerStartupTests(unittest.TestCase):
                 for arg in call.args)
             for call in load_calls
         ))
+        bootstrap_calls = [node for node in ast.walk(build)
+                           if isinstance(node, ast.Call)
+                           and isinstance(node.func, ast.Name)
+                           and node.func.id == "_schedule_background_workers"]
+        self.assertEqual(len(bootstrap_calls), 1)
 
     def test_dashboard_updates_hide_progress_and_never_dim_html(self):
         source = (Path(__file__).resolve().parents[1] /

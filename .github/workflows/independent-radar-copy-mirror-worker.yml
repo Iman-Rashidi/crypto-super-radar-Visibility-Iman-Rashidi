@@ -1,7 +1,5 @@
 name: Independent Radar — Hyperliquid to Deribit Testnet Copy Worker
 on:
-  schedule:
-    - cron: "*/5 * * * *"
   push:
     branches:
       - independent-radar/stage2-evidence-journal-2026-12-01
