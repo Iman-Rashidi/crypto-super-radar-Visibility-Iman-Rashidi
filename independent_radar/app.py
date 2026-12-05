@@ -606,16 +606,14 @@ def add_watch(chain,address):
         return f"افزودن ناموفق: {type(exc).__name__}: {exc}",dashboard_html()
 
 def _delayed_background_worker_start():
-    """Start network-facing workers after the Hugging Face Space process bootstraps."""
+    """Start research scanning only; GitHub Actions is the sole scheduled copy executor."""
     time.sleep(15)
     try:
         start_background_scanner()
     except Exception:
         _LOGGER.exception("Independent Radar scanner startup failed safely")
-    try:
-        start_background_copy_mirror()
-    except Exception:
-        _LOGGER.exception("Hyperliquid -> Deribit mirror worker startup failed safely")
+    # Copy execution is owned exclusively by the 15-minute GitHub Actions workflow.
+    # The Space only reads the durable worker heartbeat and last result from Turso.
 
 
 def _schedule_background_workers():
