@@ -32,9 +32,14 @@ class BybitDemoExecutor:
         self.session = session or requests.Session()
         self.api_key = api_key if api_key is not None else os.getenv("BYBIT_DEMO_API_KEY", "")
         self.api_secret = api_secret if api_secret is not None else os.getenv("BYBIT_DEMO_API_SECRET", "")
-        self.symbol_map = symbol_map if symbol_map is not None else json.loads(
-            os.getenv("BYBIT_DEMO_SYMBOL_MAP_JSON", "{}")
-        )
+        if symbol_map is not None:
+            self.symbol_map = symbol_map
+        else:
+            # Unset GitHub Actions vars arrive as empty strings, not missing
+            # env vars; blank must mean "no symbol map", not a JSON crash
+            # that kills the scheduled demo cycle before it can report.
+            raw_symbol_map = os.getenv("BYBIT_DEMO_SYMBOL_MAP_JSON", "").strip()
+            self.symbol_map = json.loads(raw_symbol_map) if raw_symbol_map else {}
         if db_path is None:
             root = Path(os.getenv("INDEPENDENT_RADAR_DATA_DIR", "./independent_radar_data"))
             root.mkdir(parents=True, exist_ok=True)
