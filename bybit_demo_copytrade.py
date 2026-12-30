@@ -1,4 +1,9 @@
-"""Bybit DEMO copy-trading learner + tiny guarded demo order.
+"""Bybit DEMO copy-trading learner + TradingAgents-gated tiny demo order.
+
+Multi-agent gate: four analysts -> bull/bear debate -> risk veto ->
+final decision (scripts/multi_agent.py, rule-based, no LLM key).
+An order is placed only on LONG/SHORT consensus with risk approval;
+NO_TRADE places nothing. Leverage is forced to 1x before ordering.
 
 Safety: the base URL is hard-coded to https://api-demo.bybit.com.
 Live endpoints are rejected unconditionally. No real money, ever.
@@ -128,6 +133,36 @@ def main() -> int:
             report["status"] = "DEMO_POSITION_ALREADY_OPEN_NO_NEW_ORDER"
             return finish(report)
 
+        # 3b) TradingAgents multi-agent gate (public data, no LLM key).
+        try:
+            from multi_agent import decide as multi_agent_decide
+        except ImportError:  # main branch layout: scripts/multi_agent.py
+            import sys
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from multi_agent import decide as multi_agent_decide
+        base_symbol = SYMBOL[:-4] if SYMBOL.endswith("USDT") else SYMBOL
+        decision = multi_agent_decide(base_symbol)
+        report["multi_agent"] = decision
+        if decision["decision"] not in ("LONG", "SHORT") or not decision["risk_approved"]:
+            report["status"] = "MULTI_AGENT_NO_TRADE_NO_ORDER"
+            return finish(report)
+        side = "Buy" if decision["decision"] == "LONG" else "Sell"
+        report["multi_agent_side"] = side
+
+        # 3c) Force 1x leverage on the demo account; veto if it fails.
+        try:
+            client.request("POST", "/v5/position/set-leverage",
+                           {"category": "linear", "symbol": SYMBOL,
+                            "buyLeverage": "1", "sellLeverage": "1"})
+            report["leverage_set"] = "1x"
+        except Exception as exc:
+            if "110043" in str(exc) or "not modified" in str(exc).lower():
+                report["leverage_set"] = "1x (already set)"
+            else:
+                report["status"] = "LEVERAGE_1X_NOT_CONFIRMED_NO_ORDER"
+                report["error"] = f"{type(exc).__name__}: {exc}"[:200]
+                return finish(report)
+
         # 4) Instrument + price, size from learned multiplier (capped).
         instrument = client.request("GET", "/v5/market/instruments-info",
                                     {"category": "linear", "symbol": SYMBOL})
@@ -152,15 +187,16 @@ def main() -> int:
         report["planned_notional_usdt"] = str(qty * price)
 
         # 5) Tiny guarded demo market buy with TP/SL. Idempotent link id per day+symbol.
-        link_id = "noor-copy-" + hashlib.sha256(
-            f"{SYMBOL}-{datetime.now(timezone.utc).date()}".encode()).hexdigest()[:24]
+        link_id = "noor-agents-" + hashlib.sha256(
+            f"{SYMBOL}-{side}-{datetime.now(timezone.utc).date()}".encode()).hexdigest()[:24]
+        direction = 1 if side == "Buy" else -1
         order = {
-            "category": "linear", "symbol": SYMBOL, "side": "Buy",
+            "category": "linear", "symbol": SYMBOL, "side": side,
             "orderType": "Market", "qty": str(qty), "timeInForce": "IOC",
             "positionIdx": 0, "orderLinkId": link_id,
             "tpslMode": "Full",
-            "takeProfit": str(floor_step(price * (1 + TAKE_PROFIT_PCT), tick)),
-            "stopLoss": str(floor_step(price * (1 - STOP_LOSS_PCT), tick)),
+            "takeProfit": str(floor_step(price * (1 + direction * TAKE_PROFIT_PCT), tick)),
+            "stopLoss": str(floor_step(price * (1 - direction * STOP_LOSS_PCT), tick)),
             "tpTriggerBy": "MarkPrice", "slTriggerBy": "MarkPrice",
             "tpOrderType": "Market", "slOrderType": "Market",
         }
