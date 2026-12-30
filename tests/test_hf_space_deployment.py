@@ -27,7 +27,12 @@ class FakeConnection:
         if not sql.lstrip().lower().startswith("select"):
             raise AssertionError("non-SELECT statement attempted")
         if "sqlite_master" in sql:
-            return FakeCursor(["name"], [("cycle_runs",), ("csr_notion_event_outbox",), ("market_signals",), ("gem_hunter_watchlist",)])
+            return FakeCursor(["name", "sql"], [
+                ("cycle_runs", "CREATE TABLE cycle_runs (completed_at TEXT, status TEXT)"),
+                ("csr_notion_event_outbox", "CREATE TABLE csr_notion_event_outbox (payload_json TEXT, created_at_utc TEXT)"),
+                ("market_signals", "CREATE TABLE market_signals (symbol TEXT, decision TEXT, reason TEXT)"),
+                ("gem_hunter_watchlist", "CREATE TABLE gem_hunter_watchlist (symbol TEXT, score INTEGER, status TEXT, budget_eur REAL)"),
+            ])
         if '"cycle_runs"' in sql:
             return FakeCursor(["completed_at", "status"], [("2026-11-30T00:00:00+00:00", "success")])
         if '"csr_notion_event_outbox"' in sql:
@@ -91,6 +96,7 @@ class GradioReadOnlyDashboardTests(unittest.TestCase):
         self.assertIn("TOKENX", panels[3])
         self.assertTrue(connection.closed)
         self.assertTrue(all(query.lstrip().lower().startswith("select") for query in connection.calls))
+        self.assertFalse(any("select *" in query.lower() for query in connection.calls))
 
     def test_non_select_query_is_rejected(self):
         with self.assertRaises(ValueError):
