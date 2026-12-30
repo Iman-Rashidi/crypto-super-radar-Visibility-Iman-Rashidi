@@ -23,6 +23,7 @@ button{background:#f59e0b;color:#111827;border:0;border-radius:12px;padding:12px
 <div class="badge">🦂🔥 محیط دمو · ترید کاغذی · بدون پول واقعی</div>
 <h1>◈ CRYPTO SUPER RADAR</h1>
 <div class="sub">داشبورد ساده موبایل‌اول روی GitHub Pages · داده عمومی بازار · بدون کلید صرافی و بدون سفارش واقعی</div>
+<div class="card" style="margin:10px 0"><b>اتصال دمو صرافی واقعی</b><div class="fa">Bybit Demo: ورک‌فلوی GitHub Actions هر ۱۰ دقیقه با کلید دمو داخل GitHub Secrets اجرا می‌شود (سفارش فقط روی حساب دمو).<br>BloFin Demo: اجرای دستی با تأیید، کلید دمو داخل GitHub Secrets.<br>این صفحه GitHub Pages: ترید کاغذی با داده عمومی Binance Vision، بدون حساب و بدون کلید؛ کارنامه صرافی نیست.</div></div>
 <div class="stats">
 <div class="stat"><div class="label">موجودی مجازی</div><div class="value" id="balance">—</div></div>
 <div class="stat"><div class="label">سود/ضرر کاغذی بسته‌شده</div><div class="value" id="pnl">—</div></div>
@@ -33,11 +34,11 @@ button{background:#f59e0b;color:#111827;border:0;border-radius:12px;padding:12px
 <div class="grid" id="markets"></div>
 <h2>دفتر معاملات کاغذی</h2>
 <div class="card" id="ledger">هنوز معامله کاغذی ثبت نشده است.</div>
-<p class="sub">قانون دمو: سیگنال با EMA20/EMA50 و RSI روی کندل ۱ ساعته؛ هر معامله مجازی ۱۰۰ USDT، حد سود ۲٪ و حد ضرر ۱٪. این کارنامه BloFin نیست و سود واقعی تضمین نمی‌شود.</p>
+<p class="sub">قانون دمو اصلاح‌شده پس از تست مرتب: EMA20/EMA50 با فاصله حداقل ۰٫۱٪ و RSI محدود (لانگ ۵۰–۶۰، شورت ۳۵–۵۰)، مکث ۱۲ ساعته بعد از هر خروج، حداکثر ۳ پوزیشن باز و سقف ضرر روزانه ۳٪؛ هر معامله مجازی ۱۰۰ USDT، حد سود ۲٪، حد ضرر ۱٪، با کارمزد ۰٫۱٪ و اسلیپیج ۰٫۰۲٪ در هر طرف. سود واقعی تضمین نمی‌شود.</p>
 </div>
 <script>
 const SYMBOLS=["BTC","ETH","SOL","XRP","LINK"];
-const KEY="csr-paper-demo-v1";
+const KEY="csr-paper-demo-v2";
 let state=JSON.parse(localStorage.getItem(KEY)||"null")||{balance:10000,pnl:0,open:{},closed:[]};
 function save(){localStorage.setItem(KEY,JSON.stringify(state))}
 function ema(v,p){if(v.length<p)return null;const k=2/(p+1);let x=v.slice(0,p).reduce((a,b)=>a+b,0)/p;for(const n of v.slice(p))x=n*k+x*(1-k);return x}
@@ -49,8 +50,9 @@ async function loadSymbol(s){
   const rows=await r.json();const closes=rows.map(x=>Number(x[4]));
   const price=closes[closes.length-1],e20=ema(closes,20),e50=ema(closes,50),r14=rsi(closes);
   let signal="NO_TRADE";
-  if(price>e20&&e20>e50&&r14>=45&&r14<=70)signal="LONG";
-  else if(price<e20&&e20<e50&&r14>=30&&r14<=55)signal="SHORT";
+  const sep=Math.abs(e20-e50)/price*100;
+  if(sep>=0.1&&price>e20&&e20>e50&&r14>=50&&r14<=60)signal="LONG";
+  else if(sep>=0.1&&price<e20&&e20<e50&&r14>=35&&r14<=50)signal="SHORT";
   return{symbol:s,price,e20,e50,rsi:r14,signal};
 }
 function cycle(m){
@@ -58,11 +60,12 @@ function cycle(m){
   if(open){
     const change=(m.price/open.entry-1)*100*(open.side==="LONG"?1:-1);
     if(change>=2||change<=-1){
-      const pnl=100*change/100;state.balance+=pnl;state.pnl+=pnl;
+      const pnl=100*change/100-0.24;state.balance+=pnl;state.pnl+=pnl;
+      state.cooldown=state.cooldown||{};state.cooldown[m.symbol]=Date.now()+12*3600*1000;
       state.closed.unshift({...open,exit:m.price,pnl,closedAt:new Date().toISOString()});
       delete state.open[m.symbol];
     }
-  }else if(m.signal!=="NO_TRADE"){
+  }else if(m.signal!=="NO_TRADE"&&Object.keys(state.open).length<3&&state.pnl>-300&&Date.now()>((state.cooldown||{})[m.symbol]||0)){
     state.open[m.symbol]={symbol:m.symbol,side:m.signal,entry:m.price,size:100,openedAt:new Date().toISOString()};
   }
 }
