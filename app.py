@@ -440,6 +440,74 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
     return page
 
 
+def _ema(values, period):
+    if len(values) < period:
+        return None
+    k = 2 / (period + 1)
+    value = sum(values[:period]) / period
+    for price in values[period:]:
+        value = price * k + value * (1 - k)
+    return value
+
+
+def _rsi(values, period=14):
+    if len(values) <= period:
+        return None
+    gains, losses = [], []
+    for previous, current in zip(values[:-1], values[1:]):
+        change = current - previous
+        gains.append(max(change, 0.0))
+        losses.append(max(-change, 0.0))
+    avg_gain = sum(gains[-period:]) / period
+    avg_loss = sum(losses[-period:]) / period
+    if avg_loss == 0:
+        return 100.0
+    return 100 - (100 / (1 + avg_gain / avg_loss))
+
+
+def _public_market_lines():
+    """Read-only public-market fallback when the Turso database route is gone.
+
+    This never submits orders and never invents Demo trades/PnL.
+    """
+    import requests
+
+    lines = []
+    for symbol in SYMBOLS:
+        try:
+            response = requests.get(
+                "https://www.okx.com/api/v5/market/candles",
+                params={"instId": f"{symbol}-USDT", "bar": "1H", "limit": 100},
+                timeout=8,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if str(payload.get("code")) != "0":
+                raise ValueError("OKX public candles unavailable")
+            closes = [float(row[4]) for row in reversed(payload.get("data") or [])]
+            ema20, ema50, rsi = _ema(closes, 20), _ema(closes, 50), _rsi(closes)
+            if ema20 is None or ema50 is None or rsi is None:
+                raise ValueError("insufficient public candles")
+            if closes[-1] > ema20 > ema50 and 45 <= rsi <= 70:
+                decision = "LONG"
+            elif closes[-1] < ema20 < ema50 and 30 <= rsi <= 55:
+                decision = "SHORT"
+            else:
+                decision = "NO_TRADE"
+            lines.append(
+                f"- **{symbol}** — {decision} · تحلیل عمومی OKX 1h · "
+                f"قیمت {closes[-1]:,.4f} · EMA20 {ema20:,.4f} · EMA50 {ema50:,.4f} · RSI {rsi:.1f} · منبع: `public-market-fallback`"
+            )
+        except Exception as exc:
+            lines.append(f"- **{symbol}**: داده عمومی بازار دریافت نشد ({type(exc).__name__}).")
+    return "\n".join(lines)
+
+
+def _fallback_panels():
+    cycle, trades, _markets, gems = render_panels({})
+    return cycle, trades, _public_market_lines(), gems
+
+
 def build_app():
     import gradio as gr
 
@@ -459,6 +527,15 @@ def build_app():
                 return f"**Turso Cloud** · آخرین دریافت: {stamp} · فقط‌خواندنی", _render_dashboard(panels)
             except Exception as exc:
                 detail = f"{type(exc).__name__}: {exc}"
+                if "no route configured for host" in detail.lower():
+                    message = (
+                        "دیتابیس Turso با این هاست پیدا نمی‌شود (no route configured for host)؛ "
+                        "یعنی دیتابیس حذف/آرشیو شده یا URL قدیمی است. بدون پرداخت، داشبورد با "
+                        "تحلیل عمومی بازار فعال می‌ماند؛ کارنامه Demo جعلی ساخته نمی‌شود. "
+                        "برای فعال‌سازی کامل، در Turso یک دیتابیس رایگان تازه بساز و URL/Token تازه را "
+                        "در GitHub Secrets و Hugging Face Secrets جایگزین کن. جزئیات: " + detail
+                    )
+                    return message, _render_dashboard(_fallback_panels(), connected=False)
                 if "blocked" in detail.lower() or "quota" in detail.lower():
                     message = (
                         "Turso خواندن SQL را مسدود کرده است؛ محتمل‌ترین علت تمام‌شدن سهمیه "
@@ -467,7 +544,7 @@ def build_app():
                     )
                 else:
                     message = f"اتصال یا خواندن Turso ناموفق است: {detail}"
-                return message, _render_dashboard(render_panels({}), connected=False)
+                return message, _render_dashboard(_fallback_panels(), connected=False)
 
         refresh.click(refresh_view, outputs=[status, dashboard])
         demo.load(refresh_view, outputs=[status, dashboard])
