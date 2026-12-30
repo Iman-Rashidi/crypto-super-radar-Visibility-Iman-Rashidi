@@ -37,7 +37,12 @@ def run_cycle():
  with sqlite3.connect(mirror.path) as c: c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
  return {"status":"CYCLE_COMPLETE","sync":sync,"pending_scanned":len(rows),"events":results}
 if __name__=="__main__":
-    print(json.dumps(run_cycle(),ensure_ascii=False,default=str))
+    try:
+        print(json.dumps(run_cycle(),ensure_ascii=False,default=str))
+    except Exception as exc:
+        # Never let the Copy.top leg kill the demo cycle silently: report
+        # it and still run the multi-agent demo leg below.
+        print(json.dumps({"status":"CYCLE_FAILED","reason":type(exc).__name__,"detail":str(exc)[:200]}))
     # Copy-trading learner (Bybit Demo only): learn multiplier from demo
     # closed PnL and place one tiny guarded demo order if no position open.
     try:
@@ -45,6 +50,8 @@ if __name__=="__main__":
         bybit_demo_copytrade.REPORT_PATH = __import__("pathlib").Path(
             __import__("os").getenv("INDEPENDENT_RADAR_DATA_DIR", "./independent_radar_data")
         ) / "bybit-demo-copytrade-last.json"
-        print("COPY_TRADE_DEMO_RESULT", bybit_demo_copytrade.main())
+        result = bybit_demo_copytrade.main()
+        print("COPY_TRADE_DEMO_RESULT", result)
+        raise SystemExit(result)
     except Exception as exc:
         print("COPY_TRADE_DEMO_ERROR", type(exc).__name__, str(exc)[:200])
