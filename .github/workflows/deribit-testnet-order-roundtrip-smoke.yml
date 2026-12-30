@@ -1,0 +1,54 @@
+name: Deribit Testnet Single Trade (10 USD)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_testnet_order:
+        description: "Authorize one 10 USD BTC-PERPETUAL market buy and reduce-only close on Deribit TESTNET"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deribit-testnet-single-trade
+  cancel-in-progress: false
+
+jobs:
+  single-trade:
+    name: Explicitly confirmed Deribit Testnet round-trip
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.confirm_testnet_order == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile isolated script
+        run: python -m py_compile scripts/demo_single_trade.py
+
+      - name: Execute one 10 USD BTC-PERPETUAL Testnet round-trip
+        env:
+          DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
+          DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
+          CONFIRM_TESTNET_ORDER: ${{ inputs.confirm_testnet_order }}
+        run: python scripts/demo_single_trade.py
+
+      - name: Upload full execution result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deribit-testnet-single-trade-result-${{ github.run_id }}
+          path: demo_single_trade_result.json
+          if-no-files-found: warn
+          retention-days: 30
