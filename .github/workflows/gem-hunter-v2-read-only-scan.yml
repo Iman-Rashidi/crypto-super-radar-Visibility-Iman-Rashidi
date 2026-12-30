@@ -1,8 +1,6 @@
 name: gem-hunter-v2-read-only-scan
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "17 */2 * * *"
   push:
     branches:
       - main

@@ -16,10 +16,16 @@ import threading
 import time
 import uuid
 from types import SimpleNamespace
+from typing import Mapping
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlparse, urljoin
 
+import requests
+
+import pandas as pd
+
+from .demo_challenge_hunter import ACTIVITY_URL as BLOFIN_ACTIVITY_URL, scan_blofin_demo_challenges
 from .integrated_engine import WhaleAwareConfirmationEngine
 from .indicators import observed_price_ranges
 from .dashboard_data import market_movement_label
@@ -33,15 +39,16 @@ from .gem_hunter_technical import enrich_discovery_candidates_with_technicals
 from .gem_hunter_pool_trades import enrich_discovery_candidates_with_pool_trades
 from .gem_hunter_market_validation import reconcile_discovery_candidates
 from .gem_hunter_security import screen_discovery_candidates
-from .gem_hunter_qualification import CRITICAL_GATES, FILTER_IDS, SCHEMA_VERSION, public_buy_candidates
+from .gem_hunter_qualification import CRITICAL_GATES, FILTER_IDS, SCHEMA_VERSION, public_buy_candidates, qualified_early_wave_candidates
 from .gem_hunter_v2 import ingest_candidates as gem_hunter_v2_ingest_candidates, public_snapshot as gem_hunter_v2_public_snapshot
 from .gem_hunter_v3 import process_gem_hunter_v3_candidates
 from .fast_asset_scan import build_fast_asset_scan_report, run_with_hard_timeout
+from .dex_radar_payload import build_dex_radar_payload
 from .gem_hunter_worker import latest_report_from_turso, cache_turso_credentials_from_github_actions, watchlist_from_turso
 from .providers import _ohlcv_frame
 from .feed_health import build_feed_health_report
 from .global_market_data import GlobalMarketBoard
-from .live_market_radar import BYBIT_INTERVAL, INTERVAL_MS, build_live_market_radar_payload
+from .live_market_radar import (BYBIT_INTERVAL, INTERVAL_MS, LIVE_MARKET_RADAR_CACHE_TTL_SECONDS, build_live_market_radar_payload, fetch_bybit_candles, fetch_okx_candles, fetch_kraken_candles, fetch_coinbase_candles, get_live_market_radar_cache, set_live_market_radar_cache, live_market_radar_key_lock, LIVE_MARKET_RADAR_CACHE, LIVE_MARKET_RADAR_CACHE_LOCK)
 from .blofin_demo_readonly import BloFinDemoAuthError, BloFinDemoError, BloFinDemoReadOnly, BloFinDemoResponseError, DEMO_READ_CREDENTIAL_ENV, DEMO_TRADE_CREDENTIAL_ENV, DEMO_REST_URL, _resolve_env_credential
 from .blofin_demo_executor import (
     BloFinDemoEventStore, BloFinDemoExecutionBlocked, BloFinDemoExecutionUnknown,
@@ -56,8 +63,11 @@ from .challenge1_v2_orchestration import (
     Challenge1V2DataBlocked, analyze_challenge1_v2_market, get_fresh_execution_quote,
 )
 from .database import connect_database, connect_turso_database, storage_backend
+from .demo_dashboard_cache import cached_demo_dashboard_report, cycle_lag_status
+from .learning_experience_memory import LearningExperienceMemory, TRADE_AUTOPSY_CODES
 from .challenge1_audit import Challenge1AuditRecorder
 from .ai_second_opinion import ai_connection_status, second_ai_connection_status, run_openrouter_connection_diagnostic, run_free_ai_second_opinion, run_independent_ai_supervisor
+from .ai_copilot import chat as ai_copilot_chat, CopilotError
 from .notion_event_sync import NotionEventOutbox
 from .notion_activity_journal import NotionActivityJournal
 from .challenge1_position_observers import (
@@ -67,6 +77,7 @@ from .challenge1_position_observers import (
 )
 from .ai_supervisor import (
     ai_supervisor_status, run_ai_supervisor, run_challenge1_v2_supervisor_reviews,
+    _run_two_reviewer_challenge1_supervisor_reviews,
 )
 from .execution_diagnostics import build_execution_error_diagnostic
 
@@ -112,8 +123,8 @@ BLOFIN_STARTUP_RECONCILE_LOCK = threading.Lock()
 BLOFIN_STARTUP_RECONCILE_DONE = False
 BLOFIN_STARTUP_RECONCILE_THREAD = None
 BLOFIN_AUTOPILOT_THREAD = None
-# A dashboard operator may start/stop AutoPilot for this process without editing
-# Render environment variables. None means use the configured Render value.
+# Legacy process-local override retained for unit compatibility; this web runtime is retired.
+# Trading execution is controlled only by the GitHub Actions Demo worker.
 BLOFIN_AUTOPILOT_RUNTIME_OVERRIDE: bool | None = None
 
 
@@ -309,9 +320,10 @@ def _ai_dry_run_safe_diagnostic(payload: dict) -> dict:
     safe_consensus = {
         key: consensus.get(key)
         for key in (
-            "status", "decision", "primary_status", "second_status",
-            "primary_verified", "second_verified", "providers_independent",
-            "models_independent",
+            "status", "decision", "reviewer_id", "reviewer_status",
+            "reviewer_verified", "provider_is_groq", "model_is_groq_allowlisted",
+            "reviewer_approved", "single_groq_reviewer_approval",
+            "single_reviewer_approval", "entry_gate_enforced",
         )
         if consensus.get(key) is not None
     }
@@ -327,25 +339,14 @@ def _ai_dry_run_safe_diagnostic(payload: dict) -> dict:
 
 def _run_ai_synthetic_dry_run_limited() -> dict:
     """Call the real configured LLM on synthetic evidence, with no bot or ledger access."""
-    primary_config = ai_connection_status()
     second_config = second_ai_connection_status()
-    if not primary_config.get("configured") or not second_config.get("configured"):
-        primary_state = {
-            "reviewer_id": "nemotron",
-            "provider": primary_config.get("provider"),
-            "model": primary_config.get("model"),
-            "status": primary_config.get("status"),
-            "request_attempted": False,
-            "response_source": "NONE",
-            "response_validated": False,
-            "model_verified": False,
-            "paper_entry_eligible": False,
-        }
-        second_state = {
-            "reviewer_id": "second_ai",
-            "provider": second_config.get("provider"),
-            "model": second_config.get("model"),
-            "status": second_config.get("status"),
+    groq_model = str(second_config.get("model") or "UNKNOWN")
+    if not second_config.get("configured"):
+        groq_state = {
+            "reviewer_id": "groq",
+            "provider": second_config.get("provider") or "Groq",
+            "model": groq_model,
+            "status": second_config.get("status") or "NOT_CONFIGURED",
             "configuration_issues": list(second_config.get("configuration_issues") or []),
             "request_attempted": False,
             "response_source": "NONE",
@@ -354,15 +355,16 @@ def _run_ai_synthetic_dry_run_limited() -> dict:
             "paper_entry_eligible": False,
         }
         return {
-            "provider": "Challenge 1 Independent Reviewer Pair",
-            "model": "Nemotron + independently configured second reviewer",
-            "status": "PROVIDERS_INSUFFICIENT",
-            "status_fa": "هر دو ناظر اختصاصی Challenge 1 آماده نیستند؛ هیچ درخواست مدل ارسال نشد.",
-            "ai_reviews": [
-                {"reviewer_id": "nemotron", "actor": "Nemotron Supervisor", "review": primary_state},
-                {"reviewer_id": "second_ai", "actor": "Second AI Supervisor", "review": second_state},
-            ],
-            "ai_consensus": {"status": "NOT_CONFIGURED", "decision": "BLOCK_DEMO_ENTRY"},
+            "provider": "Groq Sole Challenge 1 Reviewer",
+            "model": groq_model,
+            "status": "NOT_CONFIGURED",
+            "status_fa": "ناظر Groq با تنظیمات معتبر در دسترس نیست؛ هیچ درخواست مدل یا سفارش معاملاتی انجام نشد.",
+            "ai_reviews": [{"reviewer_id": "groq", "actor": "Groq Sole Supervisor", "review": groq_state}],
+            "ai_consensus": {
+                "status": "NOT_CONFIGURED", "decision": "BLOCK_DEMO_ENTRY",
+                "reviewer_id": "groq", "single_reviewer_approval": False,
+                "entry_gate_enforced": True,
+            },
             "test_passed": False,
             "paper_entry_eligible": False,
             "orders_submitted": False,
@@ -378,7 +380,7 @@ def _run_ai_synthetic_dry_run_limited() -> dict:
         elapsed = now - last_started if last_started > 0 else AI_DRY_RUN_MIN_INTERVAL_SECONDS
         if elapsed < AI_DRY_RUN_MIN_INTERVAL_SECONDS:
             return {
-                "provider": "OpenRouter", "model": primary_config.get("model"),
+                "provider": "Groq", "model": groq_model,
                 "status": "DRY_RUN_COOLDOWN",
                 "status_fa": "برای جلوگیری از مصرف سهمیه، فاصله پنج‌دقیقه‌ای تست رعایت شود.",
                 "retry_after_seconds": max(1, int(AI_DRY_RUN_MIN_INTERVAL_SECONDS - elapsed)),
@@ -387,7 +389,7 @@ def _run_ai_synthetic_dry_run_limited() -> dict:
             }
         if int(AI_DRY_RUN_STATE.get("count") or 0) >= AI_DRY_RUN_MAX_PER_UTC_DAY:
             return {
-                "provider": "OpenRouter", "model": primary_config.get("model"),
+                "provider": "Groq", "model": groq_model,
                 "status": "DAILY_DRY_RUN_LIMIT",
                 "status_fa": "سقف دو تست یکپارچگی امروز تکمیل شده است.",
                 "test_passed": False, "paper_entry_eligible": False,
@@ -481,15 +483,15 @@ def _run_ai_synthetic_dry_run_limited() -> dict:
     quorum = _run_challenge1_supervisor_reviews(result, asset)
     consensus = quorum.get("ai_consensus") if isinstance(quorum.get("ai_consensus"), dict) else {}
     payload = {
-        "provider": "Challenge 1 Independent Reviewer Pair",
-        "model": "Nemotron + independently configured second reviewer",
+        "provider": "Groq Sole Challenge 1 Reviewer",
+        "model": groq_model,
         "status": quorum.get("status", "UNKNOWN"),
-        "status_fa": quorum.get("reason_fa") or "بررسی دو ناظر کامل نشد.",
+        "status_fa": quorum.get("reason_fa") or "بررسی ناظر Groq کامل نشد.",
         "ai_review": quorum.get("ai_review"),
         "second_ai_review": quorum.get("second_ai_review"),
         "ai_reviews": quorum.get("ai_reviews", []),
         "ai_consensus": consensus,
-        "test_mode": "SYNTHETIC_CHALLENGE1_DUAL_REVIEWER_DRY_RUN",
+        "test_mode": "SYNTHETIC_CHALLENGE1_GROQ_DRY_RUN",
         "input_data": "SYNTHETIC_NOT_LIVE_MARKET",
         "synthetic_asset": "perp:BTCUSDT",
         "synthetic_setup": {
@@ -502,11 +504,13 @@ def _run_ai_synthetic_dry_run_limited() -> dict:
         },
         "test_passed": bool(
             quorum.get("approved") is True
-            and consensus.get("status") == "APPROVED_BY_BOTH"
-            and consensus.get("primary_verified") is True
-            and consensus.get("second_verified") is True
-            and consensus.get("providers_independent") is True
-            and consensus.get("models_independent") is True
+            and consensus.get("status") == "APPROVED_BY_GROQ"
+            and consensus.get("single_reviewer_approval") is True
+            and consensus.get("reviewer_id") == "groq"
+            and consensus.get("reviewer_verified") is True
+            and consensus.get("provider_is_groq") is True
+            and consensus.get("model_is_groq_allowlisted") is True
+            and consensus.get("reviewer_approved") is True
         ),
         "ai_approval_for_synthetic_scenario": quorum.get("approved") is True,
         "paper_entry_eligible": False,
@@ -687,6 +691,11 @@ def _blofin_dashboard_token_valid(auth_header: str, expected_token: str) -> bool
 
 
 V2_AUTOPILOT_RUN_LOCK = threading.Lock()
+# Read-only public cycle snapshot cache: the dashboard and CSR AI Chat can share
+# one short-lived Turso read without changing the Demo execution pipeline.
+V2_PUBLIC_SNAPSHOT_CACHE_TTL_SECONDS = 10.0
+V2_PUBLIC_SNAPSHOT_CACHE_LOCK = threading.Lock()
+V2_PUBLIC_SNAPSHOT_CACHE = {"expires_at": 0.0, "payload": None}
 V2_AUTOPILOT_RUN_STATE = {
     "status": "IDLE", "job_id": None, "started_at_utc": None,
     "finished_at_utc": None, "result": None, "error_type": None,
@@ -793,8 +802,9 @@ def _blofin_v2_cycle_snapshot() -> dict:
                     continue
                 review = entry.get("review") if isinstance(entry.get("review"), dict) else entry
                 votes.append({
-                    "reviewer_id": entry.get("reviewer_id") or review.get("reviewer_id"),
-                    "provider": review.get("provider") or entry.get("provider"),
+                    "reviewer_id": entry.get("reviewer_id") or review.get("reviewer_id") or "UNKNOWN",
+                    "actor": entry.get("actor") or review.get("actor"),
+                    "provider": review.get("provider") or entry.get("provider") or "UNKNOWN",
                     "status": review.get("status") or entry.get("status") or "UNKNOWN",
                     "opinion": (
                         review.get("decision") or review.get("verdict")
@@ -802,8 +812,14 @@ def _blofin_v2_cycle_snapshot() -> dict:
                         or review.get("recommendation") or review.get("status")
                         or entry.get("status") or "UNKNOWN"
                     ),
-                    "reason_fa": str(review.get("reason_fa") or review.get("status_fa") or "")[:320],
+                    "reason_fa": str(review.get("reason_fa") or review.get("status_fa") or review.get("reason") or "")[:1000],
                     "verified": review.get("model_verified") is True and review.get("response_validated") is True,
+                    "model_verified": review.get("model_verified") is True,
+                    "response_validated": review.get("response_validated") is True,
+                    "request_attempted": review.get("request_attempted") is True,
+                    "skip_reason_code": review.get("skip_reason_code"),
+                    "error_type": review.get("error_type") or review.get("error_code"),
+                    "http_status": review.get("http_status"),
                     "returned_model": review.get("returned_model") or review.get("model") or entry.get("model"),
                 })
             item["ai_votes"] = votes
@@ -922,14 +938,42 @@ def _publish_blofin_v2_cycle_report(report: dict) -> dict:
             payload_json TEXT NOT NULL, PRIMARY KEY (cycle_id, symbol))""")
         for row in symbols:
             proof = row.get("market_data_proof") if isinstance(row.get("market_data_proof"), dict) else {}
-            started_at = str(proof.get("asof_utc") or report.get("started_at_utc") or finished_at)
+            started_at = str(report.get("started_at_utc") or row.get("started_at_utc") or proof.get("asof_utc") or finished_at)
+            # Never attribute a cycle-level AI response to a symbol without symbol-level evidence.
+            row_reviews = row.get("ai_reviews") if isinstance(row.get("ai_reviews"), list) else []
+            row_review = row.get("ai_review") if isinstance(row.get("ai_review"), dict) else {}
+            row_consensus = row.get("ai_consensus") if isinstance(row.get("ai_consensus"), dict) else {}
             payload = {
-                "ai_reviews": report.get("ai_reviews") if isinstance(report.get("ai_reviews"), list) else [],
-                "ai_consensus": report.get("ai_consensus") if isinstance(report.get("ai_consensus"), dict) else {},
-                "ai_reviews_performed": report.get("ai_reviews_performed") is True,
+                "ai_reviews": row_reviews, "ai_review": row_review, "ai_consensus": row_consensus,
+                "ai_reviews_performed": bool(row_reviews or row_review),
+                "ai_request_attempted": row.get("ai_request_attempted"),
+                "ai_model": row.get("ai_model"), "ai_decision": row.get("ai_decision"),
+                "ai_reason_fa": row.get("ai_reason_fa"),
+                "ai_response_validated": row.get("ai_response_validated"),
+                "ai_model_verified": row.get("ai_model_verified"),
                 "market_data_proof": proof,
                 "regime": row.get("regime") if isinstance(row.get("regime"), dict) else {},
                 "entry_skipped_reason": row.get("entry_skipped_reason"),
+                "reason_fa": row.get("reason_fa") or row.get("analysis_reason_fa"),
+                "challenge1_v2_evidence": row.get("challenge1_v2_evidence") if isinstance(row.get("challenge1_v2_evidence"), dict) else {},
+                "challenge1_evidence": row.get("challenge1_evidence") if isinstance(row.get("challenge1_evidence"), dict) else {},
+                "elliott_wave": row.get("elliott_wave") if isinstance(row.get("elliott_wave"), dict) else {},
+                "wave_evidence": row.get("wave_evidence") if isinstance(row.get("wave_evidence"), dict) else {},
+                "trend_evidence": row.get("trend_evidence") if isinstance(row.get("trend_evidence"), dict) else {},
+                "filter_evidence": row.get("filter_evidence") if isinstance(row.get("filter_evidence"), (dict, list)) else {},
+                "confirmation_filters": row.get("confirmation_filters") if isinstance(row.get("confirmation_filters"), (dict, list)) else {},
+                "confirmed_filters": row.get("confirmed_filters") if isinstance(row.get("confirmed_filters"), list) else [],
+                "failed_filters": row.get("failed_filters") if isinstance(row.get("failed_filters"), list) else [],
+                "opposing_factors": row.get("opposing_factors") if isinstance(row.get("opposing_factors"), list) else [],
+                "risk_factors": row.get("risk_factors") if isinstance(row.get("risk_factors"), list) else [],
+                "reasons_fa": row.get("reasons_fa") if isinstance(row.get("reasons_fa"), dict) else {},
+                "score_parts": row.get("score_parts") if isinstance(row.get("score_parts"), dict) else {},
+                "fast_trigger_diagnostic": row.get("fast_trigger_diagnostic") if isinstance(row.get("fast_trigger_diagnostic"), dict) else {},
+                "early_w3_diagnostic": row.get("early_w3_diagnostic") if isinstance(row.get("early_w3_diagnostic"), dict) else {},
+                "wave4_fibonacci": row.get("wave4_fibonacci") if isinstance(row.get("wave4_fibonacci"), dict) else {},
+                "rsi_divergence_guard": row.get("rsi_divergence_guard") if isinstance(row.get("rsi_divergence_guard"), dict) else {},
+                "funding": row.get("funding") if isinstance(row.get("funding"), dict) else {},
+                "funding_classification": row.get("funding_classification"),
                 "cycle_status": report.get("status"),
                 "source": "GITHUB_ACTIONS_OIDC_VERIFIED_STAGING_WORKER",
             }
@@ -957,21 +1001,144 @@ def _publish_blofin_v2_cycle_report(report: dict) -> dict:
         connection.close()
 
 
+def _v2_evidence_summary_fa(row: Mapping[str, Any]) -> str:
+    """Summarize persisted evidence for one symbol without inventing proof."""
+    parts = []
+    for key in ("reason_fa", "analysis_reason_fa"):
+        value = row.get(key)
+        if isinstance(value, str) and value.strip():
+            parts.append(value.strip())
+            break
+    if not parts:
+        reason = row.get("reason")
+        if isinstance(reason, str) and re.search(r"[آ-ی]", reason):
+            parts.append(reason.strip())
+    payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+    evidence = payload.get("challenge1_v2_evidence") or payload.get("challenge1_evidence") or {}
+    wave = evidence.get("elliott_wave") if isinstance(evidence, Mapping) else None
+    if not isinstance(wave, Mapping):
+        wave = payload.get("elliott_wave") or payload.get("wave_evidence") or {}
+    if isinstance(wave, Mapping) and wave:
+        facts = [str(wave.get(k)) for k in ("pattern", "phase", "wave_alignment") if wave.get(k) not in (None, "")]
+        if facts:
+            parts.append("شواهد موج: " + " / ".join(facts))
+    proof = payload.get("market_data_proof") if isinstance(payload.get("market_data_proof"), Mapping) else {}
+    if proof:
+        rule, timeframe = proof.get("signal_rule"), proof.get("signal_timeframe")
+        if rule or timeframe:
+            parts.append("قاعده و تایم‌فریم: " + " / ".join(str(x) for x in (rule, timeframe) if x))
+        frames = proof.get("timeframes")
+        if isinstance(frames, Mapping):
+            available = [f"{tf}: {v.get('rows')} کندل" for tf, v in frames.items()
+                         if isinstance(v, Mapping) and v.get("rows") is not None]
+            if available:
+                parts.append("پوشش داده: " + "، ".join(available))
+    diagnostic = payload.get("fast_trigger_diagnostic")
+    if isinstance(diagnostic, Mapping):
+        if diagnostic.get("decision_reason_fa"):
+            parts.append("دلیل تریگر: " + str(diagnostic["decision_reason_fa"]))
+        if diagnostic.get("fast_path_rejection"):
+            parts.append("رد تریگر جایگزین: " + str(diagnostic["fast_path_rejection"]))
+    regime = payload.get("regime") if isinstance(payload.get("regime"), Mapping) else {}
+    if regime:
+        facts = [f"{label}: {regime.get(key)}" for key, label in
+                 (("direction", "جهت روند"), ("status", "وضعیت روند"), ("aligned_4h", "هم‌جهتی ۴ساعته"))
+                 if regime.get(key) not in (None, "")]
+        if facts:
+            parts.append("؛ ".join(facts))
+    for key, label in (("confirmed_filters", "فیلترهای تأییدشده"), ("failed_filters", "فیلترهای ردشده"),
+                       ("opposing_factors", "عوامل مخالف"), ("risk_factors", "ریسک‌های باقی‌مانده")):
+        values = payload.get(key)
+        if isinstance(values, list) and values:
+            parts.append(label + ": " + "، ".join(str(x) for x in values[:8]))
+    reasons = payload.get("reasons_fa")
+    if isinstance(reasons, Mapping):
+        for key, label in (("positive", "شواهد مثبت"), ("cautions", "احتیاط")):
+            values = reasons.get(key)
+            if isinstance(values, list) and values:
+                parts.append(label + ": " + "، ".join(str(x) for x in values[:8]))
+    if parts:
+        return "؛ ".join(dict.fromkeys(parts))[:1800]
+    if str(row.get("status") or "").upper() == "ANALYSIS_READY":
+        return "مدرک تفصیلی برای این نماد در رکورد موجود نیست؛ دلیل سیگنال قابل راستی‌آزمایی نیست."
+    return "مدرک توضیحی در رکورد این نماد موجود نیست."
+
+
+def _v2_groq_summary_fa(votes: Any) -> str:
+    if not isinstance(votes, list):
+        votes = []
+    groq = next((v for v in votes if isinstance(v, Mapping) and
+                 (str(v.get("reviewer_id") or "").lower() == "groq" or
+                  "groq" in str(v.get("provider") or "").lower())), None)
+    if not isinstance(groq, Mapping):
+        return "مدرکی از بررسی Groq در رکورد این نماد موجود نیست."
+    if groq.get("request_attempted") is False:
+        return "درخواست Groq ارسال نشده" + ("؛ " + str(groq.get("skip_reason_code")) if groq.get("skip_reason_code") else "")
+    model = groq.get("returned_model") or groq.get("model")
+    decision = groq.get("opinion") or groq.get("status") or "نتیجه ثبت نشده"
+    reason = groq.get("reason_fa") or ""
+    validity = "پاسخ معتبر" if groq.get("verified") is True else (
+        "پاسخ ثبت شد اما اعتبارسنجی کامل نیست" if groq.get("request_attempted") is True
+        else "وضعیت ارسال درخواست در رکورد مشخص نیست")
+    return " · ".join(str(x) for x in (model, decision, validity, reason) if x)[:1200]
+
+
+def _v2_status_fa(status: Any) -> str:
+    return {
+        "ANALYSIS_READY": "آماده بررسی؛ به‌معنی مجوز ورود نیست",
+        "AI_REVIEW_BLOCKED": "مسدودشده توسط ناظر هوش مصنوعی",
+        "DATA_BLOCKED": "مسدودشده به‌دلیل کمبود یا اعتبار داده",
+        "NO_TRADE": "بدون سیگنال معاملاتی",
+        "MANAGEMENT_ONLY": "فقط مدیریت موقعیت‌های موجود",
+    }.get(str(status or "").upper(), str(status or "وضعیت نامشخص"))
+
+
+
+def _alpha_dashboard_snapshot() -> dict:
+    """Return a read-only ALPHA/Turso snapshot; local ephemeral SQLite is not accepted."""
+    connection = None
+    try:
+        from .database import connect_database, storage_backend
+        from .alpha_learning import alpha_dashboard_snapshot
+        if storage_backend() != "TURSO_CLOUD_SQLITE":
+            raise RuntimeError("DURABLE_TURSO_NOT_CONFIGURED")
+        connection = connect_database()
+        return alpha_dashboard_snapshot(connection)
+    except Exception as exc:
+        return {
+            "status": "UNAVAILABLE", "personality": "ALPHA", "active": False,
+            "fear_greed": {"status": "UNAVAILABLE", "index": None, "label": "UNAVAILABLE"},
+            "groq_recent_votes": [], "learning_memory": {"status": "UNAVAILABLE"},
+            "error_type": type(exc).__name__, "read_only": True, "orders_submitted": False,
+        }
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+
 def _blofin_v2_public_cycle_snapshot() -> dict:
-    """Read and expose only the latest five public market rows from Turso."""
+    """Read and expose the latest five public market rows from Turso with a short read-only cache."""
+    now = time.monotonic()
+    with V2_PUBLIC_SNAPSHOT_CACHE_LOCK:
+        cached = V2_PUBLIC_SNAPSHOT_CACHE.get("payload")
+        if cached is not None and V2_PUBLIC_SNAPSHOT_CACHE.get("expires_at", 0.0) > now:
+            return copy.deepcopy(cached)
+
     connection = None
     try:
         if storage_backend() != "TURSO_CLOUD_SQLITE":
             raise RuntimeError("DURABLE_TURSO_NOT_CONFIGURED")
         connection = connect_database()
-        connection.execute("""CREATE TABLE IF NOT EXISTS challenge1_v2_autopilot_cycles (
-            cycle_id TEXT NOT NULL, symbol TEXT NOT NULL, started_at_utc TEXT NOT NULL,
-            finished_at_utc TEXT NOT NULL, environment TEXT NOT NULL, mode TEXT NOT NULL,
-            status TEXT NOT NULL, signal TEXT, reason TEXT, orders_submitted INTEGER NOT NULL DEFAULT 0,
-            payload_json TEXT NOT NULL, PRIMARY KEY (cycle_id, symbol))""")
+        # The writer creates this table. Avoid DDL on a read endpoint; one indexed
+        # latest-cycle lookup is enough to return the five market rows.
         rows = connection.execute(
             "SELECT cycle_id,symbol,started_at_utc,finished_at_utc,mode,status,signal,reason,orders_submitted,payload_json "
-            "FROM challenge1_v2_autopilot_cycles ORDER BY finished_at_utc DESC LIMIT 25"
+            "FROM challenge1_v2_autopilot_cycles WHERE cycle_id = ("
+            "SELECT cycle_id FROM challenge1_v2_autopilot_cycles "
+            "ORDER BY finished_at_utc DESC LIMIT 1)"
         ).fetchall()
         decoded = []
         for row in rows:
@@ -981,25 +1148,52 @@ def _blofin_v2_public_cycle_snapshot() -> dict:
             except (TypeError, ValueError):
                 payload = {}
             reviews = payload.get("ai_reviews") if isinstance(payload.get("ai_reviews"), list) else []
+            if not reviews:
+                reviews = [
+                    item for item in (payload.get("ai_review"), payload.get("second_ai_review"))
+                    if isinstance(item, dict)
+                ]
             votes = []
-            for entry in reviews[:2]:
+            for entry in reviews[:4]:
                 if not isinstance(entry, dict):
                     continue
                 review = entry.get("review") if isinstance(entry.get("review"), dict) else entry
+                model_verified = review.get("model_verified", entry.get("model_verified")) is True
+                response_validated = review.get("response_validated", entry.get("response_validated")) is True
                 votes.append({
-                    "reviewer_id": entry.get("reviewer_id") or review.get("reviewer_id"),
-                    "provider": review.get("provider") or entry.get("provider"),
+                    "reviewer_id": entry.get("reviewer_id") or review.get("reviewer_id") or entry.get("reviewer") or review.get("reviewer") or "UNKNOWN",
+                    "reviewer_name": entry.get("reviewer_name") or review.get("reviewer_name"),
+                    "actor": entry.get("actor") or review.get("actor"),
+                    "provider": review.get("provider") or entry.get("provider") or "UNKNOWN",
+                    "model": review.get("returned_model") or review.get("model") or entry.get("returned_model") or entry.get("model") or "UNKNOWN",
                     "status": review.get("status") or entry.get("status") or "UNKNOWN",
                     "opinion": (
                         review.get("decision") or review.get("verdict")
                         or review.get("final_rating") or review.get("proposal")
-                        or review.get("recommendation") or review.get("status")
+                        or review.get("recommendation") or entry.get("decision")
+                        or entry.get("verdict") or review.get("status")
                         or entry.get("status") or "UNKNOWN"
                     ),
-                    "reason_fa": str(review.get("reason_fa") or review.get("status_fa") or "")[:320],
-                    "verified": review.get("model_verified") is True and review.get("response_validated") is True,
-                    "returned_model": review.get("returned_model") or review.get("model") or entry.get("model"),
+                    "reason_fa": str(
+                        review.get("reason_fa") or review.get("status_fa")
+                        or review.get("reason") or entry.get("reason_fa")
+                        or entry.get("status_fa") or entry.get("reason") or ""
+                    )[:1000],
+                    "verified": model_verified and response_validated,
+                    "model_verified": model_verified,
+                    "response_validated": response_validated,
+                    "request_attempted": review.get("request_attempted", entry.get("request_attempted")) is True,
+                    "skip_reason_code": review.get("skip_reason_code") or entry.get("skip_reason_code"),
+                    "error_type": review.get("error_type") or review.get("error_code") or entry.get("error_type") or entry.get("error_code"),
+                    "http_status": review.get("http_status") or entry.get("http_status"),
+                    "returned_model": review.get("returned_model") or review.get("model") or entry.get("returned_model") or entry.get("model"),
                 })
+            item["signal_raw"] = payload.get("signal") or item.get("signal") or "UNKNOWN"
+            for field in ("entry_price", "stop_loss", "take_profit", "entry_skipped_reason",
+                          "execution_profile", "reason_fa", "analysis_reason_fa"):
+                if field in payload:
+                    item[field] = payload.get(field)
+            item["payload"] = payload
             item["ai_votes"] = votes
             item["ai_consensus"] = payload.get("ai_consensus") if isinstance(payload.get("ai_consensus"), dict) else {}
             decoded.append(item)
@@ -1021,19 +1215,32 @@ def _blofin_v2_public_cycle_snapshot() -> dict:
                 "mode": row.get("mode"),
                 "status": row.get("status"),
                 "signal": row.get("signal"),
-                "reason": str(row.get("reason") or "")[:500],
+                "signal_raw": row.get("signal_raw") or row.get("signal") or "UNKNOWN",
+                "status_fa": _v2_status_fa(row.get("status")),
+                "started_at_utc": row.get("started_at_utc"),
+                "finished_at_utc": row.get("finished_at_utc"),
+                "entry_price": row.get("entry_price"),
+                "stop_loss": row.get("stop_loss"),
+                "take_profit": row.get("take_profit"),
+                "entry_skipped_reason": str(row.get("entry_skipped_reason") or "")[:1000],
+                "reason": str(row.get("reason") or "")[:1000],
+                "reason_fa": _v2_evidence_summary_fa(row),
                 "orders_submitted": bool(row.get("orders_submitted")),
                 "ai_votes": row.get("ai_votes") if isinstance(row.get("ai_votes"), list) else [],
+                "groq_summary_fa": _v2_groq_summary_fa(row.get("ai_votes")),
                 "ai_consensus": row.get("ai_consensus") if isinstance(row.get("ai_consensus"), dict) else {},
+                "audit_evidence": row.get("payload") if isinstance(row.get("payload"), dict) else {},
             })
         with LOCK:
             state = copy.deepcopy(V2_AUTOPILOT_RUN_STATE)
-        return {
+        result = {
             "status": "OK", "environment": "BLOFIN_DEMO",
             "latest_cycle_id": latest_cycle_id,
             "scan_time_utc": (
                 public_rows[0].get("finished_at_utc") or public_rows[0].get("started_at_utc")
             ) if public_rows else None,
+            "cycle_started_at_utc": public_rows[0].get("started_at_utc") if public_rows else None,
+            "cycle_finished_at_utc": public_rows[0].get("finished_at_utc") if public_rows else None,
             "cycles": public_rows,
             "run_state": {
                 "status": state.get("status") or "UNKNOWN",
@@ -1042,6 +1249,10 @@ def _blofin_v2_public_cycle_snapshot() -> dict:
                 "finished_at_utc": state.get("finished_at_utc"),
             },
         }
+        with V2_PUBLIC_SNAPSHOT_CACHE_LOCK:
+            V2_PUBLIC_SNAPSHOT_CACHE["payload"] = copy.deepcopy(result)
+            V2_PUBLIC_SNAPSHOT_CACHE["expires_at"] = time.monotonic() + V2_PUBLIC_SNAPSHOT_CACHE_TTL_SECONDS
+        return result
     except Exception as exc:
         return {
             "status": "UNAVAILABLE", "environment": "BLOFIN_DEMO",
@@ -1189,9 +1400,6 @@ CRYPTO_MARKET_CACHE_TTL_SECONDS = 60
 CRYPTO_MARKET_CACHE = {"expires_at": 0.0, "payload": None, "refreshing": False, "last_error": None}
 CRYPTO_MARKET_CACHE_LOCK = threading.Lock()
 
-LIVE_MARKET_RADAR_CACHE: dict[tuple[str, str], dict] = {}
-LIVE_MARKET_RADAR_CACHE_TTL_SECONDS = 8
-LIVE_MARKET_RADAR_CACHE_LOCK = threading.RLock()
 GEM_HUNTER_CACHE_TTL_SECONDS = 120
 GEM_HUNTER_CACHE = {"expires_at": 0.0, "payload": None}
 GEM_HUNTER_CACHE_LOCK = threading.Lock()
@@ -1366,11 +1574,15 @@ def _gem_hunter_discovery_payload(limit: int = 20, *, include_diagnostics: bool 
     evaluation_record_count = len(evaluation_records)
     unassessed_count = max(0, discovered_count - evaluation_record_count)
     incomplete_evaluation_count = max(0, evaluation_record_count - complete_evaluation_count)
-    qualified = public_buy_candidates(raw_candidates, limit=limit)
+    qualified = qualified_early_wave_candidates(raw_candidates, limit=limit)
+    warning_only = [dict(item, qualification_status="WATCH_ONLY_HIGH_RISK", trade_authorization="NO_TRADE")
+                    for item in raw_candidates if isinstance(item, dict)
+                    and isinstance(item.get("qualification"), dict)
+                    and item.get("qualification_status") == "WATCH_ONLY_HIGH_RISK"]
 
     if qualified:
-        signal_status = "BUY_FOUND"
-        diagnostic_fa = f"{len(qualified)} فرصت BUY با شواهد کامل تأیید شد."
+        signal_status = "EARLY_WAVE_CANDIDATES_FOUND"
+        diagnostic_fa = f"{len(qualified)} نامزد پژوهشی موج زودهنگام واجد شرایط شد؛ مجوز معامله همچنان NO_TRADE است."
         engine_status = "COMPLETE"
     elif discovered_count == 0:
         if result.get("status") == "PASS":
@@ -1405,6 +1617,8 @@ def _gem_hunter_discovery_payload(limit: int = 20, *, include_diagnostics: bool 
     result.pop("trade_authorization", None)
     result.pop("available_candidate_count", None)
     result["candidates"] = qualified
+    result["warning_only_candidates"] = warning_only
+    result["trade_authorization"] = "NO_TRADE"
     result["gem_hunter_v3_tier1_count"] = sum(1 for item in raw_candidates if item.get("gem_hunter_v3_status") == "TIER_1_VERIFIED_GEM")
     result["gem_hunter_v3_tier2_count"] = sum(1 for item in raw_candidates if item.get("gem_hunter_v3_status") == "TIER_2_EARLY_ALPHA")
     result["gem_hunter_v3_review_count"] = sum(1 for item in raw_candidates if item.get("gem_hunter_v3_status") == "REVIEW_REQUIRED")
@@ -1422,7 +1636,9 @@ def _gem_hunter_discovery_payload(limit: int = 20, *, include_diagnostics: bool 
     result["complete_evaluation_count"] = complete_evaluation_count
     result["incomplete_evaluation_count"] = incomplete_evaluation_count
     result["unassessed_candidate_count"] = unassessed_count
-    result["qualified_buy_count"] = len(qualified)
+    result["qualified_buy_count"] = 0
+    result["qualified_early_wave_count"] = len(qualified)
+    result["warning_only_count"] = len(warning_only)
     result["qualification_engine_status"] = engine_status
     result["signal_status"] = signal_status
     result["diagnostic_fa"] = diagnostic_fa
@@ -1810,6 +2026,146 @@ def _radar_runtime() -> str:
     })();
     </script>"""
 
+
+def _learning_lessons_payload_from_experiences(experiences: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build a bounded Persian dashboard summary from verified experience events."""
+    lessons: list[dict[str, str]] = []
+    outcomes: list[dict[str, str]] = []
+    for experience in experiences or []:
+        if not isinstance(experience, dict):
+            continue
+        verification = experience.get("verification")
+        if not isinstance(verification, dict) or verification.get("status") != "PASS":
+            continue
+        events = experience.get("events")
+        if not isinstance(events, list):
+            continue
+        decision = next((e.get("payload") for e in events if isinstance(e, dict)
+                         and e.get("event_type") == "DECISION_RECORDED"
+                         and isinstance(e.get("payload"), dict)), {})
+        symbol = str(decision.get("symbol") or "نامشخص")[:32]
+        for event in events:
+            if not isinstance(event, dict) or not isinstance(event.get("payload"), dict):
+                continue
+            payload = event["payload"]
+            if event.get("event_type") == "LESSON_PROPOSED":
+                lesson = str(payload.get("lesson") or "").strip()[:280]
+                if lesson:
+                    lessons.append({"symbol": symbol, "lesson": lesson})
+            elif event.get("event_type") == "OUTCOME_LABELLED" and payload.get("final") is True:
+                result = str(payload.get("realized_result") or "UNKNOWN").upper()
+                result_fa = {"PROFIT": "برد", "LOSS": "باخت", "BREAKEVEN": "سربه‌سر",
+                             "NOT_EXECUTED": "اجرا نشد"}.get(result, "نامشخص")
+                evidence = payload.get("evidence")
+                autopsy = evidence.get("post_trade_autopsy") if isinstance(evidence, dict) else None
+                code = autopsy.get("diagnosis_code") if isinstance(autopsy, dict) else None
+                reason = TRADE_AUTOPSY_CODES.get(code, "علت ریشه‌ای استاندارد ثبت نشده است.")
+                outcomes.append({"symbol": symbol, "result_fa": result_fa, "reason_fa": reason})
+    return {
+        "status": "OK" if lessons or outcomes else "EMPTY",
+        "message_fa": "هنوز تجربهٔ تأییدشده یا درس ثبت‌شده‌ای در حافظه وجود ندارد." if not (lessons or outcomes)
+                      else "آخرین درس‌ها و نتیجه‌های تأییدشدهٔ حافظهٔ ربات.",
+        "lessons": lessons[-8:][::-1],
+        "outcomes": outcomes[-8:][::-1],
+    }
+
+
+def _learning_lessons_panel_html() -> str:
+    return """<section class="card" id="learning-lessons">
+      <h2>درس‌های آموخته‌شده و کالبدشکافی معاملات ربات</h2>
+      <p id="learning-lessons-status" class="muted" aria-live="polite">در حال خواندن حافظهٔ تجربی...</p>
+      <div id="learning-lessons-items" class="grid"></div>
+      <button type="button" id="learning-lessons-refresh">به‌روزرسانی درس‌ها</button>
+    </section>
+    <script>
+    (function(){
+      const status=document.getElementById('learning-lessons-status');
+      const root=document.getElementById('learning-lessons-items');
+      const button=document.getElementById('learning-lessons-refresh');
+      if(!status||!root||!button)return;
+      async function refresh(){
+        button.disabled=true;
+        try{
+          const response=await fetch('/api/learning/lessons',{cache:'no-store'});
+          const data=await response.json();
+          if(!response.ok)throw new Error('HTTP '+response.status);
+          status.textContent=data.message_fa||'گزارش حافظه در دسترس نیست.';
+          const cards=[];
+          (data.lessons||[]).forEach(item=>cards.push(['درس · '+item.symbol,item.lesson]));
+          (data.outcomes||[]).forEach(item=>cards.push([item.result_fa+' · '+item.symbol,item.reason_fa]));
+          root.replaceChildren(...cards.map(([heading,body])=>{
+            const card=document.createElement('div');card.className='metric';
+            const title=document.createElement('strong');title.textContent=heading;
+            const text=document.createElement('span');text.textContent=body;
+            card.append(title,text);return card;
+          }));
+        }catch(error){status.textContent='خواندن حافظهٔ تجربی ممکن نشد؛ داده‌ای حدس زده نمی‌شود.';}
+        finally{button.disabled=false;}
+      }
+      button.addEventListener('click',refresh);refresh();
+    })();
+    </script>"""
+
+
+def _blofin_demo_challenge_panel_html() -> str:
+    """Render the read-only BloFin public Demo challenge discovery panel."""
+    return """<section class="card" id="blofin-demo-challenges">
+      <h2>🏆 شکارچی مسابقات رایگان BloFin Demo (بدون واریز)</h2>
+      <p class="muted">فقط صفحات عمومی رسمی BloFin خوانده می‌شوند. هیچ ورود، ثبت‌نام، واریز یا سفارشی انجام نمی‌شود.</p>
+      <label style="display:flex;align-items:center;gap:10px;margin:12px 0">
+        <input id="blofin-demo-only-filter" type="checkbox" style="width:auto">
+        فقط نامزدهای Demo بدون شرط Live یا واریز
+      </label>
+      <button type="button" id="blofin-demo-scan">اسکن مسابقات رسمی</button>
+      <p id="blofin-demo-status" class="muted" aria-live="polite">برای دریافت اطلاعات تازه، اسکن را دستی اجرا کن.</p>
+      <div id="blofin-demo-results" class="grid"></div>
+      <p class="muted">هشدار: «احتمالاً Demo-only» تضمین واجدشرایط بودن نیست. تاریخ ثبت‌نام، کشور/منطقه، KYC، شرایط کامل و نوع جایزه باید در صفحه رسمی کمپین بررسی شوند. وضعیت نامشخص یا خطای دریافت، مسابقه فعال محسوب نمی‌شود.</p>
+      <script>
+      (function(){
+        const button=document.getElementById('blofin-demo-scan');
+        const status=document.getElementById('blofin-demo-status');
+        const results=document.getElementById('blofin-demo-results');
+        const filter=document.getElementById('blofin-demo-only-filter');
+        if(!button||!status||!results||!filter)return;
+        let items=[];
+        const labels={POTENTIALLY_DEMO_ONLY:'نامزد Demo-only، نیازمند بررسی شرایط',LIVE_REQUIREMENTS_FOUND:'دارای شرط Live/واریز/حجم',NOT_DEMO_CONFIRMED:'Demo تأیید نشده'};
+        const states={POSSIBLY_ACTIVE:'احتمالاً فعال، تاریخ/شرایط را بررسی کن',ENDED:'پایان‌یافته',UNKNOWN:'وضعیت نامشخص'};
+        function render(){
+          const shown=filter.checked?items.filter(x=>x.demo_only_status==='POTENTIALLY_DEMO_ONLY'&&x.campaign_status==='POSSIBLY_ACTIVE'):items;
+          results.replaceChildren();
+          if(!shown.length){
+            const empty=document.createElement('p');empty.className='muted';
+            empty.textContent=items.length?'موردی مطابق فیلتر انتخابی پیدا نشد.':'هنوز نتیجه‌ای برای نمایش وجود ندارد.';
+            results.append(empty);return;
+          }
+          shown.forEach(item=>{
+            const card=document.createElement('article');card.className='metric';
+            const title=document.createElement('strong');title.textContent=item.title||'کمپین بدون عنوان';
+            const state=document.createElement('div');state.textContent=(labels[item.demo_only_status]||item.demo_only_status)+' · '+(states[item.campaign_status]||item.campaign_status);
+            const note=document.createElement('p');note.className='muted';note.textContent=item.eligibility_note||'';
+            const evidence=document.createElement('p');evidence.textContent='شواهد: Demo '+(item.demo_evidence?'دارد':'ندارد')+' · شرط Live/واریز '+(item.live_requirement_evidence?'دارد':'در متن بازیابی‌شده یافت نشد');
+            const link=document.createElement('a');link.href=item.url;link.target='_blank';link.rel='noopener noreferrer';link.textContent='مشاهده صفحه رسمی کمپین';
+            card.append(title,state,evidence,note,link);results.append(card);
+          });
+        }
+        filter.addEventListener('change',render);
+        button.addEventListener('click',async()=>{
+          button.disabled=true;status.textContent='در حال خواندن صفحات عمومی رسمی BloFin...';
+          try{
+            const response=await fetch('/api/blofin/demo-challenges/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',cache:'no-store'});
+            const data=await response.json();
+            if(!response.ok)throw new Error(data.message_fa||data.status||('HTTP '+response.status));
+            items=Array.isArray(data.results)?data.results:[];
+            status.textContent='اسکن: '+(data.scanned_at_utc||'زمان نامشخص')+' · '+items.length+' کمپین · خطاهای دریافت: '+(Array.isArray(data.errors)?data.errors.length:0);
+            render();
+          }catch(error){items=[];render();status.textContent='اسکن ناموفق بود؛ نتیجه قدیمی یا حدسی نمایش داده نمی‌شود. '+String(error.message||error);}
+          finally{button.disabled=false;}
+        });
+      })();
+      </script>
+    </section>"""
+
+
 def _page(body: str, title: str = "CRYPTO SUPER RADAR") -> bytes:
     body = (
         body.replace("<!--RADAR_GEM_HUNTER-->", _radar_panel(
@@ -1828,6 +2184,8 @@ def _page(body: str, title: str = "CRYPTO SUPER RADAR") -> bytes:
             "radar-asset-scan", "رادار اسکن اختصاصی دارایی",
             "وضعیت نهایی فقط بعد از دریافت پاسخ کامل موتور تحلیل روی رادار ثبت می‌شود."
         ))
+        .replace("<!--LEARNING_LESSONS_PANEL-->", _learning_lessons_panel_html())
+        .replace("<!--BLOFIN_DEMO_CHALLENGES-->", _blofin_demo_challenge_panel_html())
     )
     return f"""<!doctype html>
 <html lang="fa" dir="rtl"><head><meta charset="utf-8">
@@ -2026,7 +2384,7 @@ body.light-theme #radar-scan-overlay{{background:linear-gradient(110deg,#e8f8fc,
 <div style="flex:1;min-width:0"><strong id="radar-scan-title">رادار در حال اسکن بلاک‌چین...</strong><div class="muted" style="font-size:.8rem">دریافت و ارزیابی داده‌ها · وضعیت پژوهشی، بدون مجوز معامله</div><div class="radar-progress"></div></div>
 </div><section id="gem-hunter-watchlist" class="panel" style="margin:18px 0;padding:16px;border:1px solid #28506a;border-radius:18px;background:var(--surface)">
   <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-    <div><h2 style="margin:0">📈 واچ‌لیست دائمی و راستی‌آزمایی سود (مبنای ۱۰۰ یورو)</h2><p class="muted">قیمت اولیه و زمان اولین کشف ثابت می‌مانند؛ ارزش‌ها بر پایه تغییر نسبی قیمت و بدون احتساب کارمزد/مالیات هستند.</p></div>
+    <div><h2 style="margin:0">📈 واچ‌لیست دائمی و راستی‌آزمایی سود (مبنای ۱۰۰ یورو)</h2><p class="muted">فقط توکن‌های واجد شرایط (فاز ۱ و ۲ با ریسک ≤ ۷۰) در این فهرست ثبت می‌شوند و سود/زیان بر مبنای €100 فرضی از لحظه اولین کشف محاسبه می‌شود. قیمت اولیه و زمان اولین کشف ثابت می‌مانند؛ کارمزد و مالیات محاسبه نشده‌اند.</p></div>
     <button type="button" id="gem-watchlist-refresh">↻ به‌روزرسانی واچ‌لیست</button>
   </div>
   <div id="gem-watchlist-summary" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:12px 0">
@@ -2035,16 +2393,53 @@ body.light-theme #radar-scan-overlay{{background:linear-gradient(110deg,#e8f8fc,
     <div class="card"><b>بهترین شکار</b><strong id="gem-watchlist-best">—</strong></div>
   </div>
   <div style="overflow-x:auto"><table style="width:100%;min-width:850px;border-collapse:collapse;font-size:.82rem">
-    <thead><tr><th>نام / نماد · شبکه · تکرار</th><th>اولین کشف UTC</th><th>اولیه ← فعلی (سقف) USD</th><th>سود / زیان</th><th>ارزش €100 · سود خالص</th><th>قرارداد</th></tr></thead>
+    <thead><tr><th>نام / نماد · شبکه · تکرار</th><th>اولین کشف (UTC؛ زمان آلمان CET/CEST)</th><th>اولیه ← فعلی (سقف) USD</th><th>سود / زیان</th><th>ارزش €100 · سود خالص</th><th>قرارداد</th></tr></thead>
     <tbody id="gem-watchlist-rows"><tr><td colspan="6">در حال دریافت واچ‌لیست دائمی…</td></tr></tbody>
   </table></div>
   <p id="gem-watchlist-status" class="muted" aria-live="polite">داده‌ها فقط خواندنی هستند.</p>
-</section><script>
+</section><div id="gem-deep-modal" hidden role="dialog" aria-modal="true" aria-labelledby="gem-deep-title" style="position:fixed;inset:0;z-index:10050;background:#020914dd;overflow:auto;padding:18px">
+ <section style="max-width:850px;margin:5vh auto;background:var(--surface,#102235);border:1px solid #39718a;border-radius:18px;padding:18px;color:var(--text,#eef8ff)">
+  <div style="display:flex;justify-content:space-between;gap:12px;align-items:center"><h2 id="gem-deep-title">🔍 تحلیل عمیق توکن</h2><button id="gem-deep-close" type="button">بستن ✕</button></div>
+  <div id="gem-deep-content" aria-live="polite">در حال دریافت داده‌های زنده…</div>
+ </section>
+</div>
+<script>
+(function(){{
+ const modal=document.getElementById('gem-deep-modal'),out=document.getElementById('gem-deep-content');
+ const esc=v=>String(v==null?'NOT_AVAILABLE':v).replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
+ const show=(label,value)=>'<div class="card" style="padding:10px"><b>'+esc(label)+'</b><div>'+esc(value)+'</div></div>';
+ function render(d){{
+  const m=d.market||{{}},sec=d.security||{{}},p=d.buy_sell_pressure||{{}},w=d.whales||{{}},lev=d.price_levels||{{}};
+  let html='<h3>'+esc((d.token||{{}}).symbol)+' · '+esc((d.token||{{}}).chain)+'</h3><h2>'+esc(d.research_status_fa||d.status)+'</h2>';
+  html+='<div class="grid">'+show('قیمت USD',m.price_usd)+show('حجم ۲۴ساعته USD',m.volume_24h_usd)+show('نقدینگی USD',m.liquidity_usd)+show('FDV USD',m.fdv_usd)+show('امتیاز فرصت / ۱۰۰',d.opportunity_score)+show('امتیاز ریسک / ۱۰۰',d.risk_score)+show('روند',d.trend_fa)+'</div>';
+  html+='<h3>فشار خرید و فروش</h3><div class="grid">';
+  [['۵ دقیقه','m5'],['۱ ساعت','h1'],['۶ ساعت','h6'],['۲۴ ساعت','h24']].forEach(x=>{{const q=p[x[1]]||{{}};html+=show(x[0],String(q.buys)+' خرید / '+String(q.sells)+' فروش · نسبت '+String(q.buy_sell_ratio)+' · تغییر '+String(q.price_change_pct)+'%')}});
+  html+='</div><h3>امنیت قرارداد</h3><div class="grid">'+show('Mint Authority',sec.mint_authority)+show('Freeze Authority',sec.freeze_authority)+show('قفل LP (%)',sec.lp_locked_pct)+show('امتیاز خام RugCheck',sec.raw_risk_score)+'</div>';
+  html+='<p>هشدارها: '+esc((sec.warnings_fa||[]).join('؛ '))+'</p><h3>شواهد نهنگ‌ها</h3>'+show('هولدرها',w.holder_count)+show('تمرکز ۱۰ دارنده گزارش‌شده (%)',w.top10_reported_concentration_pct)+show('انتقال بزرگ تأییدشده',w.large_transfers)+'<p>'+esc(w.note_fa)+'</p>';
+  html+='<h3>سطوح سناریویی USD</h3>'+show('محدوده ورود',Array.isArray(lev.entry_range_usd)?lev.entry_range_usd.join(' تا '):lev.entry_range_usd)+show('حد ابطال',lev.invalidation_usd)+show('اهداف',Array.isArray(lev.targets_usd)?lev.targets_usd.join(' / '):lev.targets_usd)+'<p>'+esc(lev.method_fa)+'</p>';
+  html+='<h3>سناریوی سرمایه یورویی</h3><div class="grid">';
+  [10,50,100].forEach(c=>{{const q=(d.eur_scenarios||{{}})[String(c)]||{{}};html+=show('سرمایه €'+c,'افت ۲۰٪: €'+q.minus_20_pct+' · افت ۱۰٪: €'+q.minus_10_pct+' · رشد ۱۰٪: €'+q.plus_10_pct+' · رشد ۲۰٪: €'+q.plus_20_pct)}});
+  html+='</div><p><b>دلایل مثبت:</b> '+esc(((d.reasons_fa||{{}}).positive||[]).join('؛ '))+'</p><p><b>احتیاط:</b> '+esc(((d.reasons_fa||{{}}).cautions||[]).join('؛ '))+'</p><small>به‌روزرسانی: '+esc(d.updated_at_utc)+' · فقط پژوهشی، NO_TRADE؛ بدون توصیه قطعی یا دستور سفارش.</small>';
+  out.innerHTML=html;
+ }}
+ async function open(button){{
+  const chain=button.dataset.deepChain||'',address=button.dataset.deepAddress||'',symbol=button.dataset.deepSymbol||'';
+  modal.hidden=false;out.textContent='در حال دریافت داده‌های زنده از DexScreener و RugCheck…';
+  try{{const q=new URLSearchParams({{chain,address,symbol}});const r=await fetch('/api/gem-hunter/deep-analysis?'+q.toString(),{{cache:'no-store'}});const d=await r.json();if(!r.ok&&d.status!=='MARKET_DATA_UNAVAILABLE')throw new Error(d.message_fa||d.status||r.status);render(d)}}
+  catch(e){{out.textContent='تحلیل در دسترس نیست: '+e.message}}
+ }}
+ document.addEventListener('click',e=>{{const b=e.target.closest('[data-deep-analysis]');if(b){{e.preventDefault();open(b)}}}});
+ document.getElementById('gem-deep-close').addEventListener('click',()=>modal.hidden=true);
+ modal.addEventListener('click',e=>{{if(e.target===modal)modal.hidden=true}});
+ document.addEventListener('keydown',e=>{{if(e.key==='Escape')modal.hidden=true}});
+}})();
+</script><script>
 (function(){{
  const btn=document.getElementById('gem-watchlist-refresh');
  if(!btn)return;
  const esc=v=>String(v==null?'—':v).replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
  const money=v=>v==null?'—':'€'+Number(v).toFixed(2);
+ const germanyTime=v=>{{if(!v)return 'زمان ثبت نشده';const d=new Date(v);return Number.isNaN(d.getTime())?String(v):d.toLocaleString('fa-IR',{{timeZone:'Europe/Berlin',dateStyle:'short',timeStyle:'medium'}})+' وقت آلمان (CET/CEST)'}};
  async function load(){{
   const status=document.getElementById('gem-watchlist-status');
   status.textContent='در حال دریافت…';
@@ -2060,14 +2455,14 @@ body.light-theme #radar-scan-overlay{{background:linear-gradient(110deg,#e8f8fc,
    document.getElementById('gem-watchlist-rows').innerHTML=rows.map(r=>{{
     const profit=Number(r.eur_100_net_profit_eur||0);
     const color=profit>=0?'#20c997':'#ff647c';
-    return '<tr><td>'+esc(r.token_name)+' ('+esc(r.token_symbol)+')<br>'+esc(r.chain)+' · '+esc(r.detection_count)+' بار شکار</td>'+
-     '<td>'+esc(r.first_detected_utc)+'</td>'+
+    return '<tr><td>'+esc(r.token_name)+' ('+esc(r.token_symbol)+')<br>'+esc(r.chain)+' · '+esc(r.detection_count)+' بار شکار<br><button type="button" data-deep-analysis data-deep-chain="'+esc(r.chain)+'" data-deep-address="'+esc(r.token_address)+'" data-deep-symbol="'+esc(r.token_symbol)+'">🔍 مشاهده تحلیل کامل</button></td>'+
+     '<td><b>UTC:</b> '+esc(r.first_detected_utc)+'<br><b>آلمان:</b> '+esc(germanyTime(r.first_detected_utc))+'</td>'+
      '<td>'+esc(r.initial_price_usd)+' ← '+esc(r.latest_price_usd)+' ('+esc(r.peak_price_usd)+')</td>'+
      '<td style="color:'+color+'">'+(r.current_change_pct==null?'—':Number(r.current_change_pct).toFixed(2)+'%')+'</td>'+
      '<td>'+money(r.eur_100_current_value)+' · <b style="color:'+color+'">'+(profit>=0?'+':'')+money(r.eur_100_net_profit_eur)+'</b></td>'+
      '<td><button type="button" data-copy-contract="'+esc(r.token_address)+'">کپی آدرس</button></td></tr>';
    }}).join('')||'<tr><td colspan="6">هنوز توکن واجد شرایطی در واچ‌لیست ثبت نشده است.</td></tr>';
-   status.textContent='آخرین دریافت: '+esc(data.updated_at_utc)+' · مبنای محاسبه €100 برای هر ارز';
+   status.textContent='آخرین دریافت UTC: '+esc(data.updated_at_utc)+' · وقت آلمان: '+esc(germanyTime(data.updated_at_utc))+' · مبنای €100 فرضی برای هر ارز واجد شرایط';
    document.querySelectorAll('[data-copy-contract]').forEach(b=>b.addEventListener('click',async()=>{{try{{await navigator.clipboard.writeText(b.getAttribute('data-copy-contract'));b.textContent='کپی شد ✓';}}catch(e){{b.textContent='کپی ناموفق';}}}}));
   }}catch(e){{status.textContent='واچ‌لیست در دسترس نیست: '+e.message;}}
  }}
@@ -2544,15 +2939,13 @@ def _run_scan(job_id: str, asset: AssetSpec, headline: str, social_post: str) ->
                                         "message_fa": "اسکن سریع در مهلت ایمن پایان نیافت؛ منبع DEX پاسخ‌گو نبود.",
                                         "finished_at_utc": datetime.now(timezone.utc).isoformat()}
                 return
-            payload = {"fast_asset_scan": True, "asset": asset.raw, "symbol": fast_report.get("symbol"),
-                       "coin_name": fast_report.get("token_name"), "signal": "NO_TRADE",
-                       "summary_fa": fast_report.get("message_fa"), "fast_scan": fast_report,
-                       "safety": {"read_only": True, "public_data_only": True, "orders_submitted": False,
-                                  "transactions_signed": False, "trade_authorization": "NO_TRADE"}}
+            payload = build_dex_radar_payload(asset, fast_report)
             with LOCK:
                 current = JOBS.get(job_id) or {}
                 if current.get("status") == "running":
-                    JOBS[job_id] = {"status": "completed", "result": payload,
+                    JOBS[job_id] = {"status": "partial" if payload.get("status") == "PARTIAL" else "completed",
+                                    "result": payload,
+                                    "message_fa": payload.get("summary_fa"),
                                     "finished_at_utc": datetime.now(timezone.utc).isoformat()}
             return
         result = ENGINE.analyze(
@@ -2641,10 +3034,19 @@ def _run_scan(job_id: str, asset: AssetSpec, headline: str, social_post: str) ->
             if current.get("status") == "running":
                 JOBS[job_id] = {"status": "completed", "result": payload, "finished_at_utc": datetime.now(timezone.utc).isoformat()}
     except Exception as exc:
+        error_text = f"{type(exc).__name__}: {str(exc)[:300]}"
+        print("CSR_ASSET_SCAN_FAILED " + json.dumps({
+            "job_id": job_id, "asset": getattr(asset, "raw", None),
+            "error": error_text,
+        }, ensure_ascii=False, sort_keys=True), flush=True)
         with LOCK:
             current = JOBS.get(job_id) or {}
             if current.get("status") == "running":
-                JOBS[job_id] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}", "finished_at_utc": datetime.now(timezone.utc).isoformat()}
+                JOBS[job_id] = {
+                    **current, "status": "failed", "error": error_text,
+                    "message_fa": f"اسکن دارایی با خطا متوقف شد: {error_text}",
+                    "finished_at_utc": datetime.now(timezone.utc).isoformat(),
+                }
     finally:
         with LOCK:
             SCAN_RUNNING = False
@@ -2743,6 +3145,204 @@ def _paper_enum_fa(value: Any) -> str:
         return "ثبت نشده"
     normalized = str(getattr(value, "value", value)).upper()
     return _PAPER_ENUM_FA.get(normalized, normalized if normalized.isdigit() else "نامشخص")
+
+
+def _challenge1_v2_demo_performance_metrics(
+    closed_orders: list[dict], experiences: list[dict], *,
+    closed_order_count: int, open_trade_count: int,
+    groq_decision_counts: dict, target_trade_count: int = 50,
+    pending_order_count: int = 0,
+) -> dict:
+    """Build read-only CHALLENGE_1_V2 Demo statistics from verified exchange outcomes."""
+    valid = []
+    rejected_count = 0
+    for order, experience in zip(closed_orders, experiences):
+        if not isinstance(order, dict) or not isinstance(experience, dict):
+            rejected_count += 1
+            continue
+        if (
+            experience.get("verification", {}).get("status") != "PASS"
+            or experience.get("environment") != "BLOFIN_DEMO"
+            or experience.get("challenge_id") != "CHALLENGE_1_V2_BLOFIN_DEMO"
+            or experience.get("decision_mode") != "BOT_ONLY"
+        ):
+            rejected_count += 1
+            continue
+        events = experience.get("events") or []
+        decision_event = next((item for item in events if isinstance(item, dict) and item.get("event_type") == "DECISION_RECORDED"), None)
+        outcome_event = next((item for item in events if isinstance(item, dict) and item.get("event_type") == "OUTCOME_LABELLED"), None)
+        if not decision_event or not outcome_event:
+            rejected_count += 1
+            continue
+        decision, outcome = decision_event.get("payload") or {}, outcome_event.get("payload") or {}
+        evidence = outcome.get("evidence") or {}
+        if (
+            outcome.get("final") is not True
+            or outcome.get("realized_result") not in {"PROFIT", "LOSS", "BREAKEVEN"}
+            or outcome.get("pnl_currency") != "USDT"
+            or evidence.get("trade_executed") is not True
+            or evidence.get("mark_to_market_pnl_used") is not False
+            or evidence.get("source") != "BLOFIN_DEMO_POSITION_ID_LINKED_HISTORY"
+        ):
+            rejected_count += 1
+            continue
+        try:
+            pnl = float(outcome.get("realized_net_pnl"))
+            initial_risk = float(order.get("reserved_risk_usdt"))
+        except (TypeError, ValueError, OverflowError):
+            rejected_count += 1
+            continue
+        if not math.isfinite(pnl) or not math.isfinite(initial_risk) or initial_risk <= 0:
+            rejected_count += 1
+            continue
+        r_multiple = pnl / initial_risk
+        snapshot = decision.get("input_snapshot") or {}
+        consensus = snapshot.get("ai_consensus") or {}
+        groq_vetoed = consensus.get("groq_vetoed")
+        if not isinstance(groq_vetoed, bool):
+            groq_vetoed = None
+        valid.append({"net_pnl_usdt": pnl, "r_multiple": r_multiple, "groq_vetoed": groq_vetoed})
+    wins = sum(1 for item in valid if item["net_pnl_usdt"] > 1e-8)
+    losses = sum(1 for item in valid if item["net_pnl_usdt"] < -1e-8)
+    r_values = [item["r_multiple"] for item in valid]
+    groups = {}
+    for key, label in ((True, "vetoed"), (False, "not_vetoed"), (None, "unknown")):
+        group = [item for item in valid if item["groq_vetoed"] is key]
+        group_wins = sum(1 for item in group if item["net_pnl_usdt"] > 1e-8)
+        group_losses = sum(1 for item in group if item["net_pnl_usdt"] < -1e-8)
+        groups[label] = {
+            "closed_trade_count": len(group), "win_count": group_wins, "loss_count": group_losses,
+            "win_rate_pct": group_wins / len(group) * 100.0 if group else None,
+            "net_pnl_usdt": sum(item["net_pnl_usdt"] for item in group) if group else None,
+        }
+    decisions = {
+        "vetoed": int(groq_decision_counts.get("vetoed", 0)),
+        "not_vetoed": int(groq_decision_counts.get("not_vetoed", 0)),
+        "unknown": int(groq_decision_counts.get("unknown", 0)),
+    }
+    return {
+        "status": "NO_CLOSED_TRADES" if closed_order_count == 0 else (
+            "INSUFFICIENT_SAMPLE" if len(valid) < target_trade_count else "SAMPLE_TARGET_REACHED"
+        ),
+        "source": "TURSO_BLOFIN_DEMO_POSITION_HISTORY", "execution_profile": "CHALLENGE_1_V2",
+        "closed_order_count": int(closed_order_count), "valid_closed_trade_count": len(valid),
+        "target_trade_count": int(target_trade_count), "open_trade_count": int(open_trade_count),
+        "pending_order_count": int(pending_order_count),
+        "rejected_or_unverified_closed_count": int(rejected_count),
+        "win_count": wins, "loss_count": losses, "breakeven_count": len(valid) - wins - losses,
+        "win_rate_pct": wins / len(valid) * 100.0 if valid else None,
+        "net_pnl_usdt": sum(item["net_pnl_usdt"] for item in valid) if valid else None,
+        "average_r": sum(r_values) / len(r_values) if r_values else None,
+        "r_sample_size": len(r_values), "groq_decision_counts": decisions,
+        "groq_closed_trade_performance": groups, "orders_submitted": False, "read_only": True,
+    }
+
+
+def _blofin_challenge1_v2_performance_report() -> dict:
+    """Read verified CHALLENGE_1_V2 closed Demo outcomes from Turso without touching execution."""
+    if storage_backend() != "TURSO_CLOUD_SQLITE":
+        return {"status": "UNAVAILABLE",
+                "message_fa": "گزارش اصلی فقط از دفترکل پایدار Turso خوانده می‌شود؛ اتصال Turso در دسترس نیست.",
+                "orders_submitted": False, "read_only": True}
+    store = None
+    try:
+        store = BloFinDemoEventStore()
+        challenge_id = "CHALLENGE_1_V2_BLOFIN_DEMO"
+        closed_rows = store._db.execute(
+            """SELECT o.client_order_id, o.experience_id, o.instrument_id, o.side,
+                      o.quantity, o.entry_price, o.stop_loss, o.reserved_risk_usdt, o.outcome_recorded_at
+               FROM blofin_demo_orders o
+               JOIN learning_experience_events e
+                 ON e.experience_id=o.experience_id AND e.experience_sequence=1
+               WHERE e.challenge_id=? AND e.environment='BLOFIN_DEMO'
+                 AND o.status='CLOSED' AND o.outcome_recorded_at IS NOT NULL
+                 AND o.experience_id IS NOT NULL
+               ORDER BY o.outcome_recorded_at ASC, o.client_order_id ASC LIMIT 5000""",
+            (challenge_id,),
+        ).fetchall()
+        closed_total = store._db.execute(
+            """SELECT COUNT(DISTINCT o.client_order_id) AS total
+               FROM blofin_demo_orders o JOIN learning_experience_events e
+                 ON e.experience_id=o.experience_id AND e.experience_sequence=1
+               WHERE e.challenge_id=? AND e.environment='BLOFIN_DEMO'
+                 AND o.status='CLOSED' AND o.outcome_recorded_at IS NOT NULL
+                 AND o.experience_id IS NOT NULL""", (challenge_id,),
+        ).fetchone()
+        # The V2 exit-state ledger is the authoritative local record of active V2 positions.
+        active_v2_positions = store.list_v2_position_exit_states(active_only=True, limit=500)
+        pending_total = store._db.execute(
+            """SELECT COUNT(DISTINCT o.client_order_id) AS total
+               FROM blofin_demo_orders o JOIN learning_experience_events e
+                 ON e.experience_id=o.experience_id AND e.experience_sequence=1
+               WHERE e.challenge_id=? AND e.environment='BLOFIN_DEMO' AND (
+                    o.status IN ('RESERVED','LEVERAGE_SET','PENDING_RECONCILE','UNKNOWN')
+                    OR (o.position_id IS NULL AND o.status IN
+                        ('ACCEPTED','PARTIALLY_FILLED','FILLED','CRITICAL_UNPROTECTED'))
+               )""",
+            (challenge_id,),
+        ).fetchone()
+        decision_rows = store._db.execute(
+            """SELECT payload_json FROM learning_experience_events
+               WHERE experience_sequence=1 AND event_type='DECISION_RECORDED'
+                 AND challenge_id=? AND environment='BLOFIN_DEMO'
+               ORDER BY sequence DESC LIMIT 5000""", (challenge_id,),
+        ).fetchall()
+        groq_counts = {"vetoed": 0, "not_vetoed": 0, "unknown": 0}
+        for row in decision_rows:
+            try:
+                payload = json.loads(row["payload_json"] or "{}")
+                vetoed = (payload.get("input_snapshot") or {}).get("ai_consensus", {}).get("groq_vetoed")
+            except (TypeError, ValueError, AttributeError):
+                vetoed = None
+            groq_counts["vetoed" if vetoed is True else "not_vetoed" if vetoed is False else "unknown"] += 1
+        orders = [dict(row) for row in closed_rows]
+        experiences = []
+        for order in orders:
+            try:
+                experiences.append(store.learning_memory.get_experience(str(order["experience_id"])))
+            except Exception:
+                experiences.append({})
+        result = _challenge1_v2_demo_performance_metrics(
+            orders, experiences, closed_order_count=int(closed_total["total"] if closed_total else 0),
+            open_trade_count=len(active_v2_positions),
+            pending_order_count=int(pending_total["total"] if pending_total else 0),
+            groq_decision_counts=groq_counts, target_trade_count=50,
+        )
+        last_successful_cycle_at = None
+        try:
+            cycle_row = store._db.execute(
+                """SELECT MAX(finished_at_utc) AS last_successful_cycle_at
+                   FROM challenge1_v2_autopilot_cycles
+                   WHERE status NOT IN ('DATA_BLOCKED','API_ERROR','SAFE_MODE_API_ERROR','EXIT_MANAGEMENT_ERROR')"""
+            ).fetchone()
+            if cycle_row:
+                last_successful_cycle_at = cycle_row["last_successful_cycle_at"]
+        except Exception:
+            # A missing cycle ledger is surfaced as a freshness warning, not as fresh data.
+            last_successful_cycle_at = None
+        result.update(cycle_lag_status(last_successful_cycle_at))
+        result["message_fa"] = (
+            "هنوز معاملهٔ بسته‌شده‌ای برای CHALLENGE_1_V2 در دفترکل BloFin Demo ثبت نشده است."
+            if result["closed_order_count"] == 0 else
+            "گزارش از تاریخچهٔ واقعی موقعیت‌های BloFin Demo و خروجی‌های تأییدشدهٔ Turso ساخته شده است."
+        )
+        if result["status"] == "NO_CLOSED_TRADES":
+            result["message_fa"] += " تعداد موقعیت‌های باز فعلی: " + str(result["open_trade_count"]) + "."
+        if result["groq_closed_trade_performance"]["vetoed"]["closed_trade_count"] == 0:
+            result["groq_closed_trade_performance"]["vetoed"]["interpretation_fa"] = (
+                "در نمونهٔ فعلی، معاملهٔ بسته‌شده‌ای با groq_vetoed=true ثبت نشده است؛ نرخ برد این گروه با نمونهٔ صفر قابل محاسبه نیست."
+            )
+        return result
+    except Exception as exc:
+        return {"status": "UNAVAILABLE",
+                "message_fa": "خواندن دفترکل BloFin Demo ناموفق بود؛ خطای فنی: " + type(exc).__name__,
+                "error_type": type(exc).__name__, "orders_submitted": False, "read_only": True}
+    finally:
+        if store is not None:
+            try:
+                store.close()
+            except Exception:
+                pass
 
 
 def _paper_tick_report_fa(cycle: dict, paper_state: dict, safety: dict) -> dict:
@@ -3071,176 +3671,138 @@ def _normalize_live_radar_symbol(symbol: str) -> str:
     return normalized
 
 
+
 def _live_market_radar_payload(symbol: str, interval: str, *, force_refresh: bool = False) -> dict:
-    """Fetch live spot candles from two independent venues and cache briefly."""
+    """Fetch chart candles concurrently from global public venues with bounded timeouts."""
     normalized_symbol = _normalize_live_radar_symbol(symbol)
     raw_interval = str(interval or "").strip()
     normalized_interval = raw_interval if raw_interval == "1M" else raw_interval.lower()
     if normalized_interval not in INTERVAL_MS:
         raise ValueError("بازهٔ کندل پشتیبانی نمی‌شود.")
     key = (normalized_symbol, normalized_interval)
-    now = time.monotonic()
-    with LIVE_MARKET_RADAR_CACHE_LOCK:
-        cached = LIVE_MARKET_RADAR_CACHE.get(key)
-        if (
-            not force_refresh and cached is not None
-            and now - float(cached.get("_cached_at", 0.0)) < (2 if normalized_interval == "1s" else LIVE_MARKET_RADAR_CACHE_TTL_SECONDS)
-        ):
-            return copy.deepcopy({k: v for k, v in cached.items() if k != "_cached_at"})
-    # Fetch independent feeds concurrently. A slow secondary endpoint must not
-    # serialize candle, trade-flow, and order-book round trips on the chart path.
-    binance_provider = ENGINE.data.binance
-    bybit_provider = ENGINE.data.bybit
-    bybit_frame = None
-    bybit_error = None
-    aggregate_trades = None
-    order_book = None
-    flow_errors = []
+    request_lock = live_market_radar_key_lock(key)
+    request_lock.acquire()
+    try:
+        cached = get_live_market_radar_cache(key)
+        if not force_refresh and cached is not None:
+            cached_payload, cache_age = cached
+            cached_payload["cache_status"] = "FRESH_CACHE"
+            cached_payload["cache_age_seconds"] = round(cache_age, 3)
+            cached_payload["cache_ttl_seconds"] = LIVE_MARKET_RADAR_CACHE_TTL_SECONDS
+            return cached_payload
 
-    higher_timeframes = {}
-    higher_timeframe_errors = {}
-    news_items = []
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=7, thread_name_prefix="live-radar-feed"
-    ) as executor:
-        binance_future = executor.submit(
-            binance_provider.candles,
-            normalized_symbol, interval=normalized_interval, limit=300,
-        )
-        bybit_future = None
-        if normalized_interval in BYBIT_INTERVAL:
-            bybit_future = executor.submit(
-                bybit_provider.candles,
-                normalized_symbol, interval=BYBIT_INTERVAL[normalized_interval], limit=300,
-            )
-        else:
-            bybit_error = "Bybit Spot does not provide 1-second candles; independent candle validation is unavailable on this interval."
-
-        trades_future = executor.submit(
-            binance_provider.http.get,
-            f"{binance_provider.BASE}/api/v3/aggTrades",
-            {"symbol": normalized_symbol, "limit": 500},
-        )
-        depth_future = executor.submit(
-            binance_provider.http.get,
-            f"{binance_provider.BASE}/api/v3/depth",
-            {"symbol": normalized_symbol, "limit": 20},
-        )
-        htf_futures = {
-            timeframe: executor.submit(
-                binance_provider.candles, normalized_symbol, interval=timeframe, limit=180
-            )
-            for timeframe in ("1h", "4h")
+        http = ENGINE.data.http
+        provider_jobs = {
+            "Binance Spot": lambda: _ohlcv_frame(http.get_with_timeout(
+                f"{ENGINE.data.binance.BASE}/api/v3/klines",
+                {"symbol": normalized_symbol, "interval": normalized_interval, "limit": 240},
+                timeout=1.35,
+            )),
+            "Bybit Spot": lambda: fetch_bybit_candles(http, normalized_symbol, normalized_interval, 240),
+            "OKX Spot": lambda: fetch_okx_candles(http, normalized_symbol, normalized_interval, 240),
+            "Kraken Spot": lambda: fetch_kraken_candles(http, normalized_symbol, normalized_interval, 240),
+            "Coinbase Exchange": lambda: fetch_coinbase_candles(http, normalized_symbol, normalized_interval, 240),
         }
-        base_asset = normalized_symbol[:-4]
-        news_future = executor.submit(
-            binance_provider.http.get,
-            "https://min-api.cryptocompare.com/data/v2/news/",
-            {"categories": base_asset, "lang": "EN"},
+        frames = {}
+        errors = {}
+        # Four independent public venues are queried in parallel. Each HTTP call is
+        # single-attempt and bounded, so a blocked exchange cannot stall the chart.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="live-radar-fallback") as executor:
+            futures = {name: executor.submit(job) for name, job in provider_jobs.items()}
+            for name, future in futures.items():
+                try:
+                    frame = future.result(timeout=1.8)
+                    if not isinstance(frame, pd.DataFrame) or frame.empty:
+                        raise ValueError("provider returned no valid OHLCV candles")
+                    frames[name] = frame
+                except Exception as exc:
+                    errors[name] = f"{type(exc).__name__}: {str(exc)[:180]}"
+    
+        priority = ("Binance Spot", "OKX Spot", "Kraken Spot", "Bybit Spot", "Coinbase Exchange")
+        primary_provider = next((name for name in priority if name in frames), None)
+        if primary_provider is None:
+            detail = "; ".join(f"{name}: {message}" for name, message in errors.items())
+            stale = get_live_market_radar_cache(key, allow_expired=True)
+            if stale is not None:
+                stale_payload, stale_age = stale
+                stale_payload["cache_status"] = "STALE_CACHE"
+                stale_payload["cache_age_seconds"] = round(stale_age, 3)
+                stale_payload["cache_ttl_seconds"] = LIVE_MARKET_RADAR_CACHE_TTL_SECONDS
+                stale_payload["status"] = "STALE"
+                stale_payload["freshness_status"] = "STALE"
+                stale_payload["signal"] = {
+                    "signal": "UNKNOWN", "status": "BLOCKED",
+                    "reason": "آخرین داده معتبر به‌دلیل خطای موقت منابع عمومی نمایش داده شده؛ برای تصمیم تازه معتبر نیست.",
+                }
+                quality = stale_payload.get("market_analysis", {}).get("data_quality", {})
+                quality["freshness_status"] = "STALE"
+                quality["signal_eligible"] = False
+                quality["reason"] = "STALE_CACHE: upstream feeds failed; cached values are display-only."
+                stale_payload["feed_diagnostics"] = {
+                    "primary_provider": None, "secondary_provider": None,
+                    "provider_errors": errors, "stale_cache_fallback": True,
+                }
+                return stale_payload
+            raise RuntimeError("All public OHLCV feeds failed: " + detail[:700])
+        secondary_priority = ("Bybit Spot", "OKX Spot", "Kraken Spot", "Binance Spot", "Coinbase Exchange")
+        secondary_provider = next(
+            (name for name in secondary_priority if name in frames and name != primary_provider),
+            None,
         )
-
-        # Binance candles are mandatory for the chart. Other feeds fail independently.
-        binance_frame = binance_future.result()
-        if bybit_future is not None:
-            try:
-                bybit_frame = bybit_future.result()
-            except Exception as exc:
-                bybit_error = f"{type(exc).__name__}: {str(exc)[:160]}"
-
-        try:
-            aggregate_trades = trades_future.result()
-            if not isinstance(aggregate_trades, list):
-                raise ValueError("Binance aggregate-trade response was not a list")
-        except Exception as exc:
-            flow_errors.append(f"aggTrades: {type(exc).__name__}: {str(exc)[:100]}")
-
-        try:
-            order_book = depth_future.result()
-            if not isinstance(order_book, dict) or not isinstance(order_book.get("bids"), list) or not isinstance(order_book.get("asks"), list):
-                raise ValueError("Binance depth response schema was incomplete")
-        except Exception as exc:
-            flow_errors.append(f"depth: {type(exc).__name__}: {str(exc)[:100]}")
-
-        for timeframe, future in htf_futures.items():
-            try:
-                frame = future.result()
-                higher_timeframes[timeframe] = [
-                    {"open": float(row.open), "high": float(row.high), "low": float(row.low),
-                     "close": float(row.close), "volume": float(row.volume)}
-                    for row in frame.tail(180).itertuples()
-                ]
-            except Exception as exc:
-                higher_timeframe_errors[timeframe] = f"{type(exc).__name__}: {str(exc)[:100]}"
-
-        try:
-            raw_news = news_future.result()
-            records = raw_news.get("Data", []) if isinstance(raw_news, dict) else []
-            for item in records if isinstance(records, list) else []:
-                if not isinstance(item, dict):
-                    continue
-                categories = {
-                    part.strip().upper()
-                    for part in str(item.get("categories") or "").replace("|", ",").split(",")
-                    if part.strip()
-                }
-                title = str(item.get("title") or "").strip()
-                if base_asset.upper() not in categories and base_asset.upper() not in title.upper():
-                    continue
-                source_info = item.get("source_info") if isinstance(item.get("source_info"), dict) else {}
-                news_items.append({
-                    "title": title[:220],
-                    "source": str(source_info.get("name") or item.get("source") or "CryptoCompare"),
-                    "published_at": item.get("published_on"),
-                    "url": item.get("url"),
-                })
-                if len(news_items) >= 8:
-                    break
-        except Exception:
-            # Missing or unavailable news is explicitly reported as unknown downstream.
-            news_items = []
-
-    payload = build_live_market_radar_payload(
-        normalized_symbol,
-        normalized_interval,
-        binance_frame,
-        bybit_frame,
-        bybit_error=bybit_error,
-        aggregate_trades=aggregate_trades,
-        order_book=order_book,
-        market_flow_error="; ".join(flow_errors) if flow_errors else None,
-        higher_timeframes=higher_timeframes,
-        news=news_items,
-    )
-    payload["future_forecast"]["higher_timeframe_errors"] = higher_timeframe_errors
-    payload["future_forecast"]["news_status"] = "PASS" if news_items else "UNAVAILABLE"
-    # Publish W3 retracement levels only when the dashboard's non-repainting
-    # Elliott monitor confirms a complete W4 pivot sequence.
-    wave = payload.get("elliott_waves") if isinstance(payload.get("elliott_waves"), dict) else {}
-    pivots = wave.get("pivots") if isinstance(wave.get("pivots"), list) else []
-    fib = {"status": "UNCONFIRMED", "timeframe": normalized_interval, "levels": {}}
-    if normalized_interval == "5m" and str(wave.get("phase") or "").upper() == "WAVE_4_CONFIRMED" and len(pivots) >= 5:
-        points = pivots[-5:]
-        pattern = str(wave.get("pattern") or "").upper()
-        expected = ["LOW", "HIGH", "LOW", "HIGH", "LOW"] if pattern == "BULLISH" else ["HIGH", "LOW", "HIGH", "LOW", "HIGH"]
-        if pattern in {"BULLISH", "BEARISH"} and [str(item.get("kind") or "").upper() for item in points] == expected:
-            start, end = float(points[2]["price"]), float(points[3]["price"])
-            sign = -1.0 if pattern == "BULLISH" else 1.0
-            length = abs(end - start)
-            if length > 0:
-                fib = {
-                    "status": "CONFIRMED", "timeframe": "5m", "pattern": pattern,
-                    "w3_start": start, "w3_end": end, "w4_pivot": float(points[4]["price"]),
-                    "levels": {str(level): end + sign * level * length for level in (0.382, 0.5, 0.618)},
-                    "pivot_confirmed_at": points[4].get("confirmed_at"),
-                }
-    payload["wave4_fibonacci"] = fib
-    cached_payload = {**copy.deepcopy(payload), "_cached_at": time.monotonic()}
-    with LIVE_MARKET_RADAR_CACHE_LOCK:
-        LIVE_MARKET_RADAR_CACHE[key] = cached_payload
-        while len(LIVE_MARKET_RADAR_CACHE) > 60:
-            oldest = next(iter(LIVE_MARKET_RADAR_CACHE))
-            LIVE_MARKET_RADAR_CACHE.pop(oldest, None)
-    return payload
+        primary_frame = frames[primary_provider]
+        secondary_frame = frames[secondary_provider] if secondary_provider else None
+        secondary_error = (
+            errors.get(secondary_priority[0])
+            or "No second independent public venue returned usable candles."
+        ) if secondary_frame is None else None
+        flow_error = "; ".join(
+            f"{name}: {message}" for name, message in errors.items()
+            if name not in {primary_provider, secondary_provider}
+        ) or None
+    
+        payload = build_live_market_radar_payload(
+            normalized_symbol,
+            normalized_interval,
+            primary_frame,
+            secondary_frame,
+            bybit_error=secondary_error,
+            market_flow_error=flow_error,
+            primary_provider=primary_provider,
+            secondary_provider=secondary_provider or "Independent venue unavailable",
+        )
+        payload["feed_diagnostics"] = {
+            "primary_provider": primary_provider,
+            "secondary_provider": secondary_provider,
+            "fallback_used": primary_provider != "Binance Spot" or secondary_provider not in {None, "Bybit Spot"},
+            "provider_errors": errors,
+            "request_timeout_seconds": 1.35,
+        }
+        wave = payload.get("elliott_waves") if isinstance(payload.get("elliott_waves"), dict) else {}
+        pivots = wave.get("pivots") if isinstance(wave.get("pivots"), list) else []
+        fib = {"status": "UNCONFIRMED", "timeframe": normalized_interval, "levels": {}}
+        if normalized_interval == "5m" and str(wave.get("phase") or "").upper() == "WAVE_4_CONFIRMED" and len(pivots) >= 5:
+            points = pivots[-5:]
+            pattern = str(wave.get("pattern") or "").upper()
+            expected = ["LOW", "HIGH", "LOW", "HIGH", "LOW"] if pattern == "BULLISH" else ["HIGH", "LOW", "HIGH", "LOW", "HIGH"]
+            if pattern in {"BULLISH", "BEARISH"} and [str(item.get("kind") or "").upper() for item in points] == expected:
+                start_price, end_price = float(points[2]["price"]), float(points[3]["price"])
+                sign = -1.0 if pattern == "BULLISH" else 1.0
+                length = abs(end_price - start_price)
+                if length > 0:
+                    fib = {
+                        "status": "CONFIRMED", "timeframe": "5m", "pattern": pattern,
+                        "w3_start": start_price, "w3_end": end_price, "w4_pivot": float(points[4]["price"]),
+                        "levels": {str(level): end_price + sign * level * length for level in (0.382, 0.5, 0.618)},
+                        "pivot_confirmed_at": points[4].get("confirmed_at"),
+                    }
+        payload["wave4_fibonacci"] = fib
+        payload["cache_status"] = "LIVE"
+        payload["cache_age_seconds"] = 0.0
+        payload["cache_ttl_seconds"] = LIVE_MARKET_RADAR_CACHE_TTL_SECONDS
+        set_live_market_radar_cache(key, payload)
+        return payload
+    finally:
+        request_lock.release()
 
 
 def _market_board_payload(items: list[dict], *, refreshing: bool) -> dict:
@@ -3656,7 +4218,7 @@ def _run_futures_paper_tick(job_id: str, asset: AssetSpec) -> None:
             ),
             "ai_status": ai.get("status"),
             "ai_status_fa": (
-                "تنظیمات AI با وضعیت " + str(ai.get("status") or "نامشخص") + " ثبت شده‌اند؛ اما Nemotron در این چرخه فراخوانی نشد، چون چرخه پیش از مرحلهٔ AI متوقف شد."
+                "تنظیمات AI با وضعیت " + str(ai.get("status") or "نامشخص") + " ثبت شده‌اند؛ اما Groq در این چرخه فراخوانی نشد، چون چرخه پیش از مرحلهٔ AI متوقف شد."
                 if not ai_was_reviewed else
                 "مرحلهٔ AI در این چرخه اجرا شد؛ نتیجهٔ آن در جزئیات فنی ثبت شده است."
             ),
@@ -3726,7 +4288,7 @@ def _scan_queue_worker():
                 else:
                     finished, _ = run_with_hard_timeout(
                         lambda: _run_scan(job_id, task["asset"], task["headline"], task["social_post"]),
-                        timeout_seconds=14.5,
+                        timeout_seconds=60.0,
                     )
                     if not finished:
                         with LOCK:
@@ -3893,7 +4455,7 @@ def _blofin_demo_execution_readiness() -> dict:
         "daily_loss_limit_pct": 1.0,
         "max_drawdown_pct": 5.0,
         "max_margin_usage_pct": 10.0,
-        "max_concurrent_positions": 1,
+        "max_concurrent_positions": (4 if os.getenv("CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED", "").strip().lower() == "true" else 1),
         "signal_deduplication": "ONE_ORDER_PER_COMPLETED_5M_CANDLE",
         "message_fa": message_fa,
     }
@@ -4088,9 +4650,9 @@ def _record_challenge1_audit(
                 ensure_ascii=False, sort_keys=True, default=str,
             )[:1750],
             "source_url": (
-                os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+                os.getenv("PUBLIC_APP_URL", "").rstrip("/")
                 + "/api/blofin/demo/audit/" + str(saved["cycle_id"])
-                if os.getenv("RENDER_EXTERNAL_URL", "").strip() else ""
+                if os.getenv("PUBLIC_APP_URL", "").strip() else ""
             ),
         })
         notion_status = "QUEUED"
@@ -5284,7 +5846,7 @@ def _run_blofin_demo_v2_readonly_job(
         if int(budget.get("unresolved_orders") or 0) > 0:
             raise BloFinDemoExecutionBlocked("Unresolved Demo orders block a new V2 dry-run.")
         client = BloFinDemoReadOnly(timeout=10.0)
-        record = analyze_challenge1_v2_market(client, instrument_id)
+        record = analyze_challenge1_v2_market(client, instrument_id, defer_groq_review=True)
         record["execution_profile"] = "CHALLENGE_1_V2"
         record["orders_submitted"] = False
         if record.get("signal") not in {"LONG", "SHORT"}:
@@ -5321,14 +5883,14 @@ def _run_blofin_demo_v2_readonly_job(
             to_record=lambda: record,
         )
         _set_blofin_execution_job(
-            job_id, "running", stage="V2_DUAL_REVIEW",
-            message_fa="شواهد V2 تأیید شد؛ دو ناظر مستقل فقط همین signal_id و شواهد 1H/4H/15m را بررسی می‌کنند.",
+            job_id, "running", stage="V2_GROQ_REVIEW",
+            message_fa="شواهد V2 تأیید شد؛ ناظر اصلی Groq فقط همین signal_id و شواهد 1H/4H/15m را بررسی می‌کند.",
             analysis=record,
         )
         if isinstance(record.get("ai_consensus"), dict) and isinstance(record.get("ai_reviews"), list):
             consensus = record["ai_consensus"]
             reviewers = {
-                "approved": consensus.get("two_reviewer_approval") is True,
+                "approved": consensus.get("single_reviewer_approval") is True,
                 "status": consensus.get("status") or "UNKNOWN",
                 "ai_review": record.get("ai_review"),
                 "second_ai_review": record.get("second_ai_review"),
@@ -5339,6 +5901,7 @@ def _run_blofin_demo_v2_readonly_job(
         else:
             reviewers = _run_challenge1_supervisor_reviews(
                 analysis, asset, signal_id=str(record.get("signal_id") or ""),
+                single_reviewer=True,
             )
         record.update({
             "ai_review": reviewers.get("ai_review"),
@@ -5350,7 +5913,7 @@ def _run_blofin_demo_v2_readonly_job(
         if reviewers.get("approved") is not True:
             _set_blofin_execution_job(
                 job_id, "completed", stage="V2_REVIEW_BLOCKED",
-                message_fa=reviewers.get("reason_fa") or "دو تأیید مستقل و معتبر دریافت نشد؛ اجرای V2 مسدود است.",
+                message_fa=reviewers.get("reason_fa") or "تأیید معتبر ناظر Groq دریافت نشد؛ اجرای V2 مسدود است.",
                 analysis=record,
                 ai_reviews=record["ai_reviews"], ai_consensus=record["ai_consensus"],
                 result={
@@ -5363,7 +5926,7 @@ def _run_blofin_demo_v2_readonly_job(
             return
         quorum_ready, quorum_reason = _challenge1_two_reviewer_approval_ready(record)
         if not quorum_ready:
-            raise BloFinDemoExecutionBlocked("V2 two-reviewer quorum gate: " + quorum_reason)
+            raise BloFinDemoExecutionBlocked("V2 Groq approval gate: " + quorum_reason)
 
         _set_blofin_execution_job(
             job_id, "running", stage="V2_READ_ONLY_ACCOUNT_RISK",
@@ -5496,7 +6059,7 @@ def _run_blofin_demo_v2_readonly_job(
             _set_blofin_execution_job(
                 job_id, "completed", stage=stage,
                 message_fa=(
-                    "سفارش Demo فقط یک‌بار ارسال شد؛ Fill، شناسه پوزیشن و TP/SL پس از Fill از API خواندنی تطبیق داده شدند."
+                    "سفارش Demo فقط یک‌بار ارسال شد؛ Fill، شناسه پوزیشن و SL کامل از API خواندنی تطبیق داده شدند؛ TP1 در مدیر V2 باقی می‌ماند."
                     if stage == "V2_SINGLE_SHOT_POST_FILL_VERIFIED"
                     else "وضعیت اجرای تک‌معامله Demo نیازمند بررسی است؛ سفارش مجدد یا Retry خودکار انجام نمی‌شود."
                 ),
@@ -5517,7 +6080,8 @@ def _run_blofin_demo_v2_readonly_job(
                     "execution_profile": "CHALLENGE_1_V2",
                     "orders_submitted": True,
                     "trade_executed": filled,
-                    "post_fill_tp_sl_verified": protection.get("verified") is True,
+                    "post_fill_sl_verified": protection.get("sl_verified") is True,
+                    "exchange_tp_required": protection.get("tp_required", True),
                     "single_shot_lock": store.single_shot_lock_status(),
                     "retry_allowed": False,
                 },
@@ -6204,7 +6768,7 @@ def _run_blofin_demo_execution_job(
 
         _set_blofin_execution_job(
             job_id, "running", stage="AI_SUPERVISOR_REVIEW",
-            message_fa="دو ناظر مستقل در حال بررسی هم‌زمان کندل‌ها، ساختار نمودار و موج الیوت ۵ دقیقه‌ای هستند؛ تا اجماع کامل هیچ سفارشی ارسال نمی‌شود.",
+            message_fa="ناظر Groq در حال بررسی شواهد کندل‌ها، ساختار نمودار و موج الیوت ۵ دقیقه‌ای است؛ تا تأیید معتبر او و عبور از کنترل‌های مستقل هیچ سفارشی ارسال نمی‌شود.",
             analysis=gate_summary,
             elliott_wave=wave_report,
             trade_context=trade_context,
@@ -6214,16 +6778,17 @@ def _run_blofin_demo_execution_job(
             {
                 "instrument_id": instrument_id,
                 "signal": str(getattr(getattr(analysis, "signal", None), "value", getattr(analysis, "signal", "UNKNOWN"))),
-                "reviewers": ["nemotron", "second_ai"],
-                "review_contract": "Independent reviews run concurrently; neither receives the other's answer.",
-                "execution_role": "ENTRY_APPROVAL_GATE",
+                "reviewers": ["groq"],
+                "review_contract": "One live Groq review; deterministic evidence and executor risk gates remain mandatory.",
+                "execution_role": "SOLE_ENTRY_APPROVAL_REVIEWER",
             },
             event_key="ai-review-requested", experience_id=learning_experience_id,
-            reason="Two independent reviewer calls are starting before any Demo order decision.",
+            reason="The sole Groq reviewer is starting before any Demo order decision.",
         )
-        failed_operation = "ai_supervisors.request_and_validate_quorum"
+        failed_operation = "ai_supervisor.groq_request_and_validate"
         ai_quorum = _run_challenge1_supervisor_reviews(
             analysis, asset, signal_id=str(record.get("signal_id") or ""),
+            single_reviewer=True,
         )
         _record_challenge1_audit(
             job_id, "AI_REVIEW_RESULT",
@@ -6245,7 +6810,7 @@ def _run_blofin_demo_execution_job(
         second_ai_review = ai_quorum["second_ai_review"]
 
         if not ai_quorum["approved"]:
-            reason_fa = str(ai_quorum.get("reason_fa") or "اجماع دو ناظر مستقل تأیید نشد؛ ورود مسدود است.")
+            reason_fa = str(ai_quorum.get("reason_fa") or "تأیید معتبر ناظر Groq دریافت نشد؛ ورود مسدود است.")
             _record_challenge1_audit(
                 job_id, "FINAL_ENTRY_DECISION",
                 {
@@ -6255,7 +6820,7 @@ def _run_blofin_demo_execution_job(
                     "entry_price": record.get("entry_price_usd"),
                     "stop_loss": record.get("stop_loss_usd"),
                     "take_profit": record.get("take_profit_usd"),
-                    "risk_policy": "NO_ORDER_WITHOUT_TWO_VERIFIED_INDEPENDENT_APPROVALS",
+                    "risk_policy": "NO_ORDER_WITHOUT_ONE_VERIFIED_GROQ_APPROVAL",
                 },
                 event_key="final-entry-blocked-by-reviewers",
                 experience_id=learning_experience_id, status="WARNING", reason=reason_fa,
@@ -6299,7 +6864,7 @@ def _run_blofin_demo_execution_job(
 
         _set_blofin_execution_job(
             job_id, "running", stage="AI_SUPERVISOR_QUORUM_PASSED",
-            message_fa="هر دو ناظر مستقل، الگوی ورود و ساختار موج الیوت را تأیید کردند؛ کنترل‌های نهایی ریسک و حساب Demo آغاز می‌شود.",
+            message_fa="ناظر Groq الگوی ورود و ساختار موج الیوت را تأیید کرد؛ کنترل‌های مستقل ریسک و حساب Demo آغاز می‌شود.",
             ai_review=ai_review,
             ai_reviews=ai_reviews,
             ai_consensus=ai_consensus,
@@ -6352,7 +6917,7 @@ def _run_blofin_demo_execution_job(
                 job_id, "completed", stage="TRADE_READINESS_BLOCKED",
                 message_fa=(
                     str(reason_fa)
-                    + " هر دو ناظر مستقل اجرا و نتیجه‌شان ثبت شد؛ هیچ سفارشی ارسال نشد."
+                    + " نتیجه ناظر Groq ثبت شد؛ هیچ سفارشی ارسال نشد."
                 ),
                 ai_review=ai_review,
                 ai_reviews=ai_reviews,
@@ -6396,7 +6961,7 @@ def _run_blofin_demo_execution_job(
             job_id, "ORDER_SUBMISSION_AUTHORIZED",
             {
                 "instrument_id": instrument_id, "decision": "APPROVE",
-                "reason_fa": "Both reviewers passed, Demo readiness is READY, and executor preflight remains mandatory.",
+                "reason_fa": "The sole verified Groq reviewer passed, Demo readiness is READY, and executor preflight remains mandatory.",
                 "order_plan": {
                     key: record.get(key) for key in (
                         "signal_id", "signal", "entry_price_usd", "stop_loss_usd",
@@ -6407,7 +6972,7 @@ def _run_blofin_demo_execution_job(
                 "leverage": 1, "minimum_size_only": True,
             },
             event_key="order-submission-authorized", experience_id=learning_experience_id,
-            reason="The exact Demo order plan passed the robot and two-reviewer gates.",
+            reason="The exact Demo order plan passed the robot and sole verified Groq reviewer gate.",
         )
         submission_started = True
         failed_operation = "blofin_demo_executor.reserve_and_submit_order"
@@ -6934,6 +7499,230 @@ def _run_blofin_demo_smoke_test_job(job_id: str) -> None:
         )
 
 
+
+
+def _deep_num(value):
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _deep_analysis_json(url: str):
+    from urllib.request import Request, urlopen
+    try:
+        req = Request(url, headers={
+            "Accept": "application/json",
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 CryptoSuperRadar/1.0",
+        })
+        with urlopen(req, timeout=9) as response:
+            if response.status != 200: return None
+            value = json.loads(response.read(2_000_000).decode("utf-8"))
+            return value if isinstance(value, (dict, list)) else None
+    except Exception:
+        return None
+
+
+def build_gem_hunter_deep_analysis(chain: str, address: str = "", symbol: str = "") -> dict:
+    """Read-only token research using public DexScreener and RugCheck evidence."""
+    from urllib.parse import quote
+    chain, address, symbol = str(chain or "").lower().strip(), str(address or "").strip(), str(symbol or "").upper().strip()
+    if chain not in {"solana", "base", "ethereum"} or not (address or symbol):
+        return {"status":"INVALID_INPUT","message_fa":"شبکه یا آدرس/نماد معتبر نیست.","trade_authorization":"NO_TRADE"}
+    dex_url = ("https://api.dexscreener.com/latest/dex/tokens/" + quote(address, safe="")) if address else ("https://api.dexscreener.com/latest/dex/search?q=" + quote(symbol, safe=""))
+    dex = _deep_analysis_json(dex_url)
+    pairs = dex.get("pairs", []) if isinstance(dex, dict) else []
+    pairs = [p for p in pairs if isinstance(p, dict) and str(p.get("chainId","")).lower() == chain]
+    if symbol and not address:
+        # Exact base-symbol matching avoids interpreting a quote token's USD price
+        # as the requested token. For well-known Solana assets, pin the mint to
+        # the canonical address so a copycat with inflated liquidity cannot win.
+        pairs = [p for p in pairs if symbol == str((p.get("baseToken") or {}).get("symbol","")).upper()]
+        canonical_solana_mints = {
+            "BONK": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+            "WIF": "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+        }
+        canonical_mint = canonical_solana_mints.get(symbol) if chain == "solana" else None
+        if canonical_mint:
+            pairs = [p for p in pairs if str((p.get("baseToken") or {}).get("address","")).lower() == canonical_mint.lower()]
+    if address:
+        matched = [p for p in pairs if address.lower() in {
+            str((p.get("baseToken") or {}).get("address","")).lower(),
+            str((p.get("quoteToken") or {}).get("address","")).lower()}]
+        if matched: pairs = matched
+    def _pair_liquidity(pair_data):
+        return _deep_num((pair_data.get("liquidity") or {}).get("usd")) or 0.0
+    pairs.sort(key=_pair_liquidity, reverse=True)
+    pair = pairs[0] if pairs else {}
+    token = pair.get("baseToken") or {}
+    # For symbol-only Solana lookups, use the selected highest-liquidity
+    # DexScreener pair's actual base-token mint for the RugCheck request.
+    resolved_address = address or str(token.get("address") or "").strip()
+    price = _deep_num(pair.get("priceUsd")) if pair else None
+    txns, changes, volume = pair.get("txns") or {}, pair.get("priceChange") or {}, pair.get("volume") or {}
+    pressure = {}
+    for key in ("m5","h1","h6","h24"):
+        row = txns.get(key) or {}; b, sell = row.get("buys"), row.get("sells")
+        valid = isinstance(b,(int,float)) and isinstance(sell,(int,float))
+        pressure[key] = {"buys":b if valid else "NOT_AVAILABLE","sells":sell if valid else "NOT_AVAILABLE",
+            "buy_sell_ratio":round(b/sell,4) if valid and sell else ("NOT_AVAILABLE" if not valid else None),
+            "price_change_pct":changes.get(key,"NOT_AVAILABLE")}
+    rug = _deep_analysis_json("https://api.rugcheck.xyz/v1/tokens/"+quote(resolved_address,safe="")+"/report/summary") if chain=="solana" and resolved_address else None
+    if isinstance(rug,dict):
+        risks = rug.get("risks") if isinstance(rug.get("risks"),list) else []
+        risk_names = [str(x.get("name") or x.get("description") or "هشدار ثبت‌شده") for x in risks[:12] if isinstance(x,dict)]
+        markets = rug.get("markets") if isinstance(rug.get("markets"),list) else []
+        lp = [m["lp"].get("lpLockedPct") for m in markets if isinstance(m,dict) and isinstance(m.get("lp"),dict) and isinstance(m["lp"].get("lpLockedPct"),(int,float))]
+        top = rug.get("topHolders") if isinstance(rug.get("topHolders"),list) else []
+        concentration = sum(float(x.get("pct",0) or 0) for x in top[:10] if isinstance(x,dict)) if top else None
+        security = {"provider":"RUGCHECK","mint_authority":rug.get("mintAuthority","NOT_AVAILABLE"),
+            "freeze_authority":rug.get("freezeAuthority","NOT_AVAILABLE"),"lp_locked_pct":max(lp) if lp else "NOT_AVAILABLE",
+            "raw_risk_score":rug.get("score_normalised",rug.get("score","NOT_AVAILABLE")),
+            "warnings_fa":risk_names or ["هشدار ثبت‌شده‌ای دریافت نشد؛ نبود هشدار به معنی امن بودن نیست."]}
+        holders = rug.get("totalHolders","NOT_AVAILABLE")
+    else:
+        risk_names=["داده معتبر RugCheck در دسترس نیست."] if chain=="solana" else ["RugCheck فقط برای Solana بررسی می‌شود."]
+        security={"provider":"NOT_AVAILABLE" if chain=="solana" else "NOT_SUPPORTED",
+            "mint_authority":"NOT_AVAILABLE","freeze_authority":"NOT_AVAILABLE","lp_locked_pct":"NOT_AVAILABLE",
+            "raw_risk_score":"NOT_AVAILABLE","warnings_fa":risk_names}
+        concentration, holders = None, "NOT_AVAILABLE"
+    liq = (pair.get("liquidity") or {}).get("usd") if pair else None
+    b24,s24=pressure["h24"]["buys"],pressure["h24"]["sells"]
+    buy_share=100*b24/(b24+s24) if isinstance(b24,(int,float)) and isinstance(s24,(int,float)) and b24+s24 else None
+    risk=52 + (12 if chain=="solana" and rug is None else 0) + (12 if isinstance(liq,(int,float)) and liq<50000 else 0)
+    risk += min(20,2*len(risk_names))
+    if isinstance(concentration,(int,float)) and concentration>35: risk+=15
+    if isinstance(security.get("raw_risk_score"),(int,float)): risk=max(risk,min(95,int(security["raw_risk_score"]/10)))
+    risk=max(0,min(100,risk))
+    opportunity=35+(int((buy_share-50)*.8) if buy_share is not None else 0)
+    if isinstance(changes.get("h1"),(int,float)) and changes["h1"]>0: opportunity+=8
+    if isinstance(changes.get("h24"),(int,float)) and changes["h24"]>0: opportunity+=5
+    if isinstance(liq,(int,float)) and liq>=100000: opportunity+=8
+    opportunity=max(0,min(100,opportunity))
+    trend="صعودی" if isinstance(changes.get("h1"),(int,float)) and changes["h1"]>1 and (buy_share is None or buy_share>=50) else ("نزولی" if isinstance(changes.get("h1"),(int,float)) and changes["h1"] < -1 else "خنثی")
+    verdict="🔴 از این توکن دوری کن" if risk>=75 or not pair else ("🟢 خرید بررسی شود (پژوهشی)" if opportunity>=65 and risk<55 else "🟡 فعلاً صبر کن")
+    levels={"entry_range_usd":[round(price*.97,12),round(price*.99,12)],"invalidation_usd":round(price*.94,12),
+        "targets_usd":[round(price*1.05,12),round(price*1.10,12),round(price*1.20,12)],
+        "method_fa":"سناریوی مکانیکی نسبت به قیمت فعلی؛ حمایت/مقاومت تکنیکال تأییدشده نیست."} if price and price>0 else "NOT_AVAILABLE"
+    scenarios={str(c):{"capital_eur":c,"minus_20_pct":round(c*.8,2),"minus_10_pct":round(c*.9,2),
+        "plus_10_pct":round(c*1.1,2),"plus_20_pct":round(c*1.2,2),"note_fa":"بدون کارمزد، مالیات و لغزش قیمت."} for c in (10,50,100)}
+    return {"status":"OK" if pair else "MARKET_DATA_UNAVAILABLE","read_only":True,"trade_authorization":"NO_TRADE",
+        "token":{"chain":chain,"address":address or token.get("address","NOT_AVAILABLE"),"symbol":token.get("symbol") or symbol or "NOT_AVAILABLE","name":token.get("name","NOT_AVAILABLE")},
+        "market":{"price_usd":price if price is not None else "NOT_AVAILABLE","volume_24h_usd":volume.get("h24","NOT_AVAILABLE"),
+            "liquidity_usd":liq if liq is not None else "NOT_AVAILABLE","fdv_usd":pair.get("fdv","NOT_AVAILABLE"),
+            "market_cap_usd":pair.get("marketCap","NOT_AVAILABLE"),"dex":pair.get("dexId","NOT_AVAILABLE")},
+        "buy_sell_pressure":pressure,"security":security,
+        "whales":{"status":"NOT_AVAILABLE","holder_count":holders,
+            "top10_reported_concentration_pct":round(concentration,3) if concentration is not None else "NOT_AVAILABLE",
+            "large_transfers":"NOT_AVAILABLE","note_fa":"انتقال‌های بزرگ تأییدشده در دادهٔ این گزارش موجود نیست؛ از حجم معاملات نهنگ استنباط نشده است."},
+        "opportunity_score":opportunity,"risk_score":risk,"trend_fa":trend,"price_levels":levels,
+        "eur_scenarios":scenarios,"research_status_fa":verdict,
+        "reasons_fa":{"positive":["بازار از DexScreener خوانده شد." if pair else "جفت‌ارز معتبر در DexScreener پیدا نشد.",
+            "سهم خرید ۲۴ساعته: "+(f"{buy_share:.1f}%" if buy_share is not None else "NOT_AVAILABLE")],
+            "cautions":risk_names+["این گزارش پژوهشی است، نه توصیه قطعی یا دستور سفارش."]},
+        "updated_at_utc":datetime.now(timezone.utc).isoformat().replace("+00:00","Z")}
+
+
+def _short_ai_contract_address(value: Any) -> str:
+    """Return a display-safe shortened token contract address without inventing one."""
+    address = str(value or "").strip()
+    if not address:
+        return "NOT_AVAILABLE"
+    if len(address) <= 14:
+        return address
+    return address[:6] + "…" + address[-4:]
+
+
+def _ai_copilot_dashboard_context() -> dict:
+    """Collect bounded public dashboard snapshots only when a user sends a chat message."""
+    v2 = _blofin_v2_public_cycle_snapshot()
+    gem = latest_report_from_turso()
+    health = build_feed_health_report(_crypto_market_board())
+    cycles = v2.get("cycles") if isinstance(v2.get("cycles"), list) else []
+    candidates = gem.get("candidates") if isinstance(gem.get("candidates"), list) else []
+    safe_candidates = []
+    for item in candidates[:5]:
+        if not isinstance(item, dict):
+            continue
+        security = item.get("security_evidence") if isinstance(item.get("security_evidence"), dict) else {}
+        address = item.get("token_address") or item.get("contract_address") or item.get("address")
+        safe_candidates.append({
+            "name": item.get("name") or item.get("token_name") or "UNKNOWN",
+            "symbol": item.get("symbol") or item.get("token_symbol") or "UNKNOWN",
+            "chain": item.get("chain") or "UNKNOWN",
+            "contract_address_short": _short_ai_contract_address(address),
+            "price_usd": item.get("price_usd"),
+            "liquidity_usd": item.get("liquidity_usd"),
+            "security_status": security.get("status") or item.get("security_status") or "UNKNOWN",
+            "security_provider": security.get("provider") or "UNKNOWN",
+            "security_reason_fa": security.get("reason_fa") or [],
+            "security_flags": security.get("flags") or {},
+            "mint_authority_active": security.get("mint_authority_active"),
+            "freeze_authority_active": security.get("freeze_authority_active"),
+            "honeypot_detected": security.get("honeypot_detected"),
+            "sell_tax_pct": security.get("sell_tax_pct"),
+            "volume_24h_usd": item.get("volume_24h_usd"),
+            "risk_score": item.get("risk_score"),
+            "opportunity_score": item.get("opportunity_score"),
+            "qualification_status": item.get("qualification_status"),
+            "reason_fa": item.get("reason_fa"),
+            "updated_at_utc": item.get("updated_at_utc"),
+        })
+    expected_symbols = ["BTC-USDT", "ETH-USDT", "SOL-USDT", "XRP-USDT", "LINK-USDT"]
+    observed_symbols = {str(row.get("symbol") or "") for row in cycles if isinstance(row, dict)}
+    return {
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "challenge1_v2": {
+            "status": v2.get("status"),
+            "environment": v2.get("environment"),
+            "latest_cycle_id": v2.get("latest_cycle_id"),
+            "scan_time_utc": v2.get("scan_time_utc"),
+            "run_state": v2.get("run_state"),
+            "expected_markets": expected_symbols,
+            "observed_markets": sorted(observed_symbols),
+            "missing_markets": [symbol for symbol in expected_symbols if symbol not in observed_symbols],
+            "five_assets": cycles[:5],
+        },
+        "gem_hunter": {
+            "status": gem.get("status"),
+            "generated_at_utc": gem.get("generated_at_utc"),
+            "discovered_candidate_count": gem.get("discovered_candidate_count"),
+            "tier1_count": gem.get("gem_hunter_v3_tier1_count"),
+            "tier2_count": gem.get("gem_hunter_v3_tier2_count"),
+            "top_candidates": safe_candidates,
+            "trade_authorization": "NO_TRADE",
+        },
+        "data_health": {key: health.get(key) for key in ("status", "observed_at_utc", "age_seconds", "stale_after_seconds", "verified_symbols", "observed_symbols", "expected_symbols", "providers", "reason")},
+        "read_only": True, "orders_submitted": False,
+    }
+
+
+def _fetch_blofin_demo_public_page(url: str) -> str:
+    """Fetch public BloFin pages while validating every redirect hop."""
+    allowed_hosts = {"blofin.com", "www.blofin.com", "v3.blofin.com"}
+    current_url = url
+    for _ in range(4):
+        parsed = urlparse(current_url)
+        if parsed.scheme != "https" or parsed.hostname not in allowed_hosts:
+            raise ValueError("Only official HTTPS BloFin domains are allowed.")
+        response = requests.get(
+            current_url,
+            headers={"User-Agent": "CRYPTO-SUPER-RADAR-DemoChallengeHunter/1.0"},
+            timeout=(5, 20),
+            allow_redirects=False,
+        )
+        if 300 <= response.status_code < 400:
+            location = response.headers.get("Location")
+            if not location:
+                raise ValueError("BloFin returned a redirect without a Location header.")
+            current_url = urljoin(current_url, location)
+            continue
+        response.raise_for_status()
+        return response.text
+    raise ValueError("Too many redirects while fetching official BloFin pages.")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "CryptoSuperRadar/0.2"
 
@@ -6973,8 +7762,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            health = {"status": "ok", "commit": os.getenv("RENDER_GIT_COMMIT") or None}
+            health = {"status": "ok", "commit": os.getenv("GITHUB_SHA") or None}
             return self._send(200, json.dumps(health, separators=(",", ":")).encode(), "application/json")
+        if parsed.path == "/api/blofin/demo-challenges":
+            payload = {
+                "status": "READY", "source": BLOFIN_ACTIVITY_URL,
+                "mode": "READ_ONLY_PUBLIC_DATA", "orders_submitted": False,
+                "registration_submitted": False, "deposit_submitted": False,
+            }
+            return self._send(200, json.dumps(payload, ensure_ascii=False).encode(),
+                              "application/json; charset=utf-8")
         if parsed.path == "/api/ai/status":
             payload = ai_supervisor_status()
             payload["status_scope"] = "OPTIONAL_MULTI_PROVIDER_CONFIGURATION_ONLY"
@@ -6985,9 +7782,11 @@ class Handler(BaseHTTPRequestHandler):
             payload = {
                 "primary_supervisor": ai_connection_status(),
                 "second_supervisor": second_ai_connection_status(),
-                "two_reviewer_gate": "REQUIRES_BOTH_VERIFIED_APPROVALS",
-                "required_verified_approvals": 2,
-                "execution_role": "ENTRY_APPROVAL_GATE",
+                "challenge1_gate": "REQUIRES_ONE_VERIFIED_GROQ_APPROVAL",
+                "legacy_challenge1_gate": "REQUIRES_ONE_VERIFIED_GROQ_APPROVAL",
+                "challenge1_v2_gate": "REQUIRES_ONE_VERIFIED_GROQ_APPROVAL",
+                "required_verified_approvals": 1,
+                "execution_role": "SOLE_GROQ_ENTRY_APPROVAL_GATE_FOR_V2",
                 "entry_gate_enforced": True,
                 "status_scope": "NON_SECRET_CONFIGURATION_PREFLIGHT_ONLY",
                 "connectivity_probe_performed": False,
@@ -7040,6 +7839,11 @@ class Handler(BaseHTTPRequestHandler):
                     outbox.close()
                 if activity_journal is not None:
                     activity_journal.close()
+        if parsed.path == "/api/alpha/status":
+            payload = _alpha_dashboard_snapshot()
+            return self._send(200 if payload.get("status") == "OK" else 503,
+                              json.dumps(payload, ensure_ascii=False, default=str).encode(),
+                              "application/json; charset=utf-8")
         if parsed.path == "/api/blofin/demo/v2-autopilot/latest-public":
             payload = _blofin_v2_public_cycle_snapshot()
             return self._send(200 if payload.get("status") == "OK" else 503,
@@ -7097,12 +7901,16 @@ class Handler(BaseHTTPRequestHandler):
                 })
             payload["instrument_ids"] = [s.strip().upper() for s in os.getenv("BLOFIN_DEMO_AUTOPILOT_INSTRUMENTS", ",".join(DEFAULT_CHALLENGE1_INSTRUMENTS)).split(",") if s.strip()]
             payload["instrument_id"] = payload["instrument_ids"][0] if payload["instrument_ids"] else "BTC-USDT"
+            v2_autopilot_enabled = (
+                os.getenv("CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED", "").strip().lower() == "true"
+            )
             configured_profile = os.getenv("BLOFIN_DEMO_AUTOPILOT_PROFILE", "CHALLENGE_1").strip().upper()
             payload["execution_profile"] = (
-                configured_profile
-                if configured_profile in {"CHALLENGE_1", "CHALLENGE_1_V2"}
-                else "CHALLENGE_1"
+                "CHALLENGE_1_V2" if v2_autopilot_enabled else
+                configured_profile if configured_profile in {"CHALLENGE_1", "CHALLENGE_1_V2"} else
+                "CHALLENGE_1"
             )
+            payload["max_concurrent_positions"] = 4 if v2_autopilot_enabled else 1
             payload["v2_orchestration_enabled"] = (
                 os.getenv("BLOFIN_CHALLENGE1_V2_ORCHESTRATION_ENABLED", "").strip().lower() == "true"
             )
@@ -7213,6 +8021,11 @@ class Handler(BaseHTTPRequestHandler):
             payload = GLOBAL_MARKET_BOARD.get_board(force_refresh=refresh)
             return self._send(200, json.dumps(payload, ensure_ascii=False).encode(),
                               "application/json; charset=utf-8")
+        if parsed.path == "/api/gem-hunter/deep-analysis":
+            params = parse_qs(parsed.query)
+            payload = build_gem_hunter_deep_analysis(params.get("chain", [""])[0], params.get("address", [""])[0], params.get("symbol", [""])[0])
+            code = 200 if payload.get("status") in {"OK", "MARKET_DATA_UNAVAILABLE"} else 400
+            return self._send(code, json.dumps(payload, ensure_ascii=False, default=str).encode(), "application/json; charset=utf-8")
         if parsed.path == "/api/gem-hunter/v3/watchlist":
             try:
                 payload = watchlist_from_turso()
@@ -7349,9 +8162,42 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, b'{"error":"job not found"}', "application/json")
             return self._send(200, json.dumps(job, ensure_ascii=False, default=str).encode(),
                               "application/json; charset=utf-8")
+        if parsed.path == "/api/learning/lessons":
+            connection = None
+            try:
+                connection = connect_database()
+                experiences = LearningExperienceMemory(connection).recent_experiences(limit=40)
+                payload = _learning_lessons_payload_from_experiences(experiences)
+                return self._send(200, json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+            except Exception:
+                payload = {"status": "UNAVAILABLE", "message_fa": "حافظهٔ تجربی فعلاً در دسترس نیست.", "lessons": [], "outcomes": []}
+                return self._send(503, json.dumps(payload, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+            finally:
+                close = getattr(connection, "close", None)
+                if callable(close):
+                    try: close()
+                    except Exception: pass
         if parsed.path == "/paper-bot/status":
             payload = PAPER_BOT.state()
             return self._send(200, json.dumps(payload, ensure_ascii=False).encode(),
+                              "application/json; charset=utf-8")
+        if parsed.path == "/api/blofin/demo/challenge1-v2/performance":
+            expected_token = os.getenv("BLOFIN_DASHBOARD_TOKEN", "").strip()
+            if not expected_token:
+                return self._send(503, json.dumps({
+                    "status": "ACCESS_NOT_CONFIGURED",
+                    "message_fa": "توکن دسترسی پنل برای مشاهدهٔ گزارش خصوصی BloFin Demo تنظیم نشده است.",
+                    "orders_submitted": False, "read_only": True,
+                }, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+            if not _blofin_dashboard_token_valid(self.headers.get("Authorization", ""), expected_token):
+                return self._send(401, json.dumps({
+                    "status": "UNAUTHORIZED",
+                    "message_fa": "برای مشاهدهٔ گزارش BloFin Demo، توکن معتبر پنل را وارد کن.",
+                    "orders_submitted": False, "read_only": True,
+                }, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+            payload = cached_demo_dashboard_report(_blofin_challenge1_v2_performance_report, ttl_seconds=60)
+            status_code = 200 if payload.get("status") != "UNAVAILABLE" else 503
+            return self._send(status_code, json.dumps(payload, ensure_ascii=False).encode(),
                               "application/json; charset=utf-8")
         if parsed.path == "/futures-paper-bot/status":
             payload = FUTURES_PAPER_BOT.state()
@@ -7378,6 +8224,56 @@ class Handler(BaseHTTPRequestHandler):
           </div>
           <span class="mode-pill"><span class="mode-dot"></span>Spot Research: فقط خواندنی · BloFin: Demo</span>
         </header>
+        <section class="card" id="csr-ai-copilot" aria-labelledby="csr-ai-copilot-title">
+          <h2 id="csr-ai-copilot-title">🤖 دستیار هوشمند بازار و رادار (CSR AI Chat)</h2>
+          <p class="muted">پاسخ فارسی بر پایهٔ آخرین داده‌های داشبورد، فقط با فشردن دکمه ارسال. فقط‌خواندنی؛ بدون سفارش، معامله یا تغییر تنظیمات. بدون سهمیهٔ API و بدون سقف ساعتی پیام؛ موتور پاسخ‌گویی داخلی و فقط‌خواندنی است. برای حفاظت از منابع سرور، حداکثر طول هر پیام ۸۰۰۰ نویسه است.</p>
+          <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px">
+            <button type="button" data-copilot-question="خلاصه وضعیت پنج ارز CHALLENGE_1_V2 الان چیست؟">خلاصه وضعیت ۵ ارز V2</button>
+            <button type="button" data-copilot-question="چرا ربات در چرخه اخیر وارد معامله نشد؟">چرا چرخه اخیر وارد نشد؟</button>
+            <button type="button" data-copilot-question="بهترین نامزدهای Gem Hunter کدام‌اند و چه ریسک‌هایی دارند؟">نامزدهای برتر Gem Hunter</button>
+          </div>
+          <div id="csr-copilot-transcript" role="log" aria-live="polite" style="min-height:72px;max-height:340px;overflow:auto;margin:14px 0;padding:12px;border:1px solid var(--line);border-radius:12px;background:#081522">
+            <p class="muted">گفت‌وگو هنوز آغاز نشده است. برای حفظ سهمیه، هیچ درخواست خودکاری ارسال نمی‌شود.</p>
+          </div>
+          <form id="csr-copilot-form">
+            <label for="csr-copilot-input">پیام شما</label>
+            <textarea id="csr-copilot-input" maxlength="8000" rows="3" placeholder="سؤال خود را به فارسی بنویسید..." style="width:100%;margin:8px 0;padding:12px;border-radius:11px;border:1px solid #334a63;background:#091522;color:var(--text)"></textarea>
+            <div class="grid" style="grid-template-columns:minmax(0,1fr) auto;align-items:center">
+              <span id="csr-copilot-status" class="muted" aria-live="polite">اتصال فقط هنگام ارسال پیام برقرار می‌شود.</span>
+              <button id="csr-copilot-send" type="submit" style="width:auto;min-width:112px">ارسال پیام</button>
+            </div>
+          </form>
+        </section>
+        <script>
+        (() => {
+          const form=document.getElementById('csr-copilot-form');
+          if(!form)return;
+          const input=document.getElementById('csr-copilot-input');
+          const transcript=document.getElementById('csr-copilot-transcript');
+          const status=document.getElementById('csr-copilot-status');
+          const send=document.getElementById('csr-copilot-send');
+          function addLine(label,value){
+            const p=document.createElement('p');p.style.whiteSpace='pre-wrap';
+            const strong=document.createElement("strong");strong.textContent=label+" ";
+            const span=document.createElement("span");span.textContent=value;
+            p.append(strong,span);transcript.append(p);transcript.scrollTop=transcript.scrollHeight;
+          }
+          async function submitMessage(message){
+            const text=String(message||'').trim();if(!text)return;
+            if(text.length>8000){status.textContent='حداکثر طول پیام ۸۰۰۰ نویسه است.';return;}
+            addLine('شما:',text);input.value='';send.disabled=true;status.textContent='در حال دریافت پاسخ...';
+            try{
+              const response=await fetch('/api/ai-copilot/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:text})});
+              const data=await response.json();if(!response.ok)throw new Error(data.code||"درخواست ناموفق بود");
+              addLine('دستیار:',data.answer||'پاسخ خالی از مدل دریافت شد.');
+              status.textContent='موتور: '+data.model+' · بدون سهمیه API · فقط‌خواندنی';
+            }catch(error){addLine("خطا:",String(error.message||error));status.textContent="پاسخ دریافت نشد؛ خطای داخلی را بررسی کنید و دوباره تلاش کنید.";}
+            finally{send.disabled=false;}
+          }
+          form.addEventListener("submit",event=>{event.preventDefault();submitMessage(input.value);});
+          document.querySelectorAll('[data-copilot-question]').forEach(button=>button.addEventListener('click',()=>submitMessage(button.getAttribute('data-copilot-question'))));
+        })();
+        </script>
         <section class="card" id="external-analysis-tools">
           <h2>ابزارهای تحلیل بازار</h2>
           <p class="muted">دو منبع تحلیلی را هم‌زمان و در کنار داشبورد اصلی باز کنید؛ هرکدام در زبانهٔ جداگانه باز می‌شود.</p>
@@ -7436,7 +8332,7 @@ class Handler(BaseHTTPRequestHandler):
             <button id="blofin-demo-execute-once" type="button" disabled>اجرای دستی یک چرخه نسخه جدید (CHALLENGE_1_V2 Single-Shot)</button>
             <div class="metric" id="blofin-autopilot-panel" style="margin-top:14px;border-color:#2d6470">
               <h3>حالت اتوماتیک · Challenge 1</h3>
-              <p class="muted">پس از فعال‌سازی، ربات بازارهای تنظیم‌شده را در هر کندل بسته‌شدهٔ ۵ دقیقه‌ای بررسی می‌کند. ورود همچنان به دو تأیید مستقل AI، مجوز Demo، حد ضرر/سود و کنترل ریسک وابسته است. توقف، چرخه جاری را قطع نمی‌کند و فقط از شروع چرخه‌های بعدی جلوگیری می‌کند. کنترل داشبورد تا راه‌اندازی مجدد همین سرویس معتبر است؛ پس از Restart، مقدار BLOFIN_DEMO_AUTOPILOT_ENABLED در Environment مبنا خواهد بود.</p>
+              <p class="muted">پس از فعال‌سازی، ربات بازارهای تنظیم‌شده را در هر کندل بسته‌شدهٔ ۵ دقیقه‌ای بررسی می‌کند. ورود به یک تأیید زنده و معتبر Groq، مجوز Demo، حد ضرر/سود و کنترل‌های مستقل ریسک وابسته است. توقف، چرخه جاری را قطع نمی‌کند و فقط از شروع چرخه‌های بعدی جلوگیری می‌کند. کنترل داشبورد تا راه‌اندازی مجدد همین سرویس معتبر است؛ پس از Restart، مقدار BLOFIN_DEMO_AUTOPILOT_ENABLED در Environment مبنا خواهد بود.</p>
               <div class="grid" style="margin:10px 0">
                 <button id="blofin-autopilot-start" type="button" disabled>شروع پایش و معامله اتوماتیک</button>
                 <button id="blofin-autopilot-stop" type="button" disabled>توقف چرخه‌های اتوماتیک</button>
@@ -7447,8 +8343,8 @@ class Handler(BaseHTTPRequestHandler):
               <p class="muted">گزارش فارسی اجرای معامله پس از آغاز چرخه در این قسمت نمایش داده می‌شود.</p>
             </div>
             <div class="metric" id="blofin-v2-autopilot-panel" style="margin-top:14px;border-color:#2d6470">
-              <h3>اجرای مستقیم V2 · پنج بازار و دو ناظر مستقل</h3>
-              <p class="muted">این دکمه مستقیماً چرخهٔ مشترک challenge1_v2_autopilot.run_cycle را در Render اجرا می‌کند. قبل از ارسال درخواست، توکن پنل لازم است. هر سفارش احتمالی فقط به BloFin Demo و با تأیید هر دو ناظر، حد ضرر/سود و سقف چهار پوزیشن می‌رود.</p>
+              <h3>اجرای مستقیم V2 · پنج بازار و ناظر Groq</h3>
+              <p class="muted">این دکمه مستقیماً چرخهٔ مشترک challenge1_v2_autopilot.run_cycle را در Render اجرا می‌کند. قبل از ارسال درخواست، توکن پنل لازم است. هر سفارش احتمالی فقط به BloFin Demo و پس از تأیید معتبر Groq، کنترل مستقل حد ضرر/سود و سقف چهار پوزیشن می‌رود.</p>
               <button id="blofin-v2-run-once" type="button">اجرای یک چرخه V2 در BloFin Demo</button>
               <p id="blofin-v2-cycle-status" class="muted" aria-live="polite">برای اجرای دستی، توکن پنل را وارد کن.</p>
               <div id="blofin-v2-cycle-history" style="overflow-x:auto"></div>
@@ -7868,7 +8764,7 @@ async function loadBlofinInstruments(){
               const token=tokenInput.value.trim();
               if(!token){autopilotStatus.textContent='ابتدا توکن پنل را در کادر بالاتر وارد کن.';return;}
               const prompt=action==='start'
-                ?'پایش اتوماتیک Challenge 1 در BloFin DEMO فعال شود؟ ربات فقط در Demo و با تمام گیت‌های دو ناظر، SL/TP و کنترل ریسک مجاز است.'
+                ?'پایش اتوماتیک Challenge 1 در BloFin DEMO فعال شود؟ ربات فقط در Demo و با تأیید Groq، SL/TP و تمام کنترل‌های مستقل ریسک مجاز است.'
                 :'چرخه‌های جدید اتوماتیک متوقف شوند؟ چرخه در حال اجرا و مدیریت پوزیشن باز قطع نخواهد شد.';
               if(!window.confirm(prompt))return;
               autopilotStartButton.disabled=true;
@@ -8173,7 +9069,7 @@ async function loadBlofinInstruments(){
               executionReport.replaceChildren();
               const runningMessage=document.createElement('p');
               runningMessage.className='muted';
-              runningMessage.textContent='در حال تحلیل '+selectedInstrument+' با کندل بسته‌شدهٔ ۵ دقیقه‌ای، ساختار قیمت و موج الیوت و بررسی دو ناظر مستقل AI؛ هنوز سفارشی ارسال نشده است.';
+              runningMessage.textContent='در حال تحلیل '+selectedInstrument+' با کندل بسته‌شدهٔ ۵ دقیقه‌ای، ساختار قیمت و موج الیوت و بررسی ناظر Groq؛ هنوز سفارشی ارسال نشده است.';
               executionReport.appendChild(runningMessage);
               try{
                 const response=await fetch('/api/blofin/demo/execute-once',{
@@ -8204,9 +9100,10 @@ async function loadBlofinInstruments(){
             function renderV2CycleSnapshot(payload){
               v2CycleHistory.replaceChildren();
               const run=payload.run_state||{};
-              v2CycleStatus.textContent='آخرین اسکن: '+(payload.scan_time_utc||'هنوز ثبت نشده')
-                +' · وضعیت اتوپایلوت: '+(run.status||'UNKNOWN')
-                +' · چرخه: '+(payload.latest_cycle_id||'—');
+              v2CycleStatus.textContent='شروع اسکن (UTC): '+(payload.cycle_started_at_utc||'در رکورد موجود نیست')
+                +' · پایان چرخه (UTC): '+(payload.cycle_finished_at_utc||payload.scan_time_utc||'ثبت نشده')
+                +' · وضعیت زمان‌بند/اتوپایلوت: '+(run.status||'نامشخص')
+                +' · چرخه: '+(payload.latest_cycle_id||'ثبت نشده');
               function add(parent,tag,value){
                 const node=document.createElement(tag);
                 node.textContent=value===null||value===undefined||value===''?'—':String(value);
@@ -8220,26 +9117,26 @@ async function loadBlofinInstruments(){
               }
               const table=document.createElement('table');
               table.style.width='100%';table.style.borderCollapse='collapse';
-              const headers=['نماد','وضعیت','سیگنال','دلیل','Nemotron','Groq'];
+              const headers=['نماد','وضعیت فارسی','سیگنال','شواهد و دلیل','گزارش ناظر Groq'];
               const thead=document.createElement('thead'),headRow=document.createElement('tr');
               headers.forEach(label=>{const th=add(headRow,'th',label);th.style.padding='8px';th.style.textAlign='right';});
               thead.appendChild(headRow);table.appendChild(thead);
               const tbody=document.createElement('tbody');
               cycles.forEach(item=>{
                 const tr=document.createElement('tr');
-                const votes=Array.isArray(item.ai_votes)?item.ai_votes:[];
-                const nemotron=votes.find(x=>x.reviewer_id==='nemotron'||String(x.provider||'').toLowerCase().includes('openrouter'))||{};
-                const groq=votes.find(x=>x.reviewer_id==='second_ai'||String(x.provider||'').toLowerCase().includes('groq'))||{};
-                const opinion=x=>[x.status||'NOT_RECORDED',x.opinion&&x.opinion!==x.status?x.opinion:''].filter(Boolean).join(' · ');
-                [item.symbol,item.status,item.signal,item.reason,
-                 opinion(nemotron),opinion(groq)].forEach(value=>{
+                const groqText=item.groq_summary_fa||'مدرکی از بررسی Groq در رکورد این نماد موجود نیست.';
+                [item.symbol,item.status_fa||item.status,item.signal,
+                 item.reason_fa||'مدرک توضیحی در رکورد این نماد موجود نیست.',
+                 groqText].forEach(value=>{
                   const td=add(tr,'td',value);td.style.padding='8px';td.style.borderTop='1px solid rgba(128,128,128,.25)';
                 });
                 tbody.appendChild(tr);
               });
               table.appendChild(tbody);v2CycleHistory.appendChild(table);
-              add(v2CycleHistory,'p','زمان اسکن (UTC): '+(payload.scan_time_utc||'—')
-                +' · Cycle ID: '+(payload.latest_cycle_id||'—')+' · محیط: BloFin Demo');
+              add(v2CycleHistory,'p','شروع اسکن (UTC): '+(payload.cycle_started_at_utc||'ثبت نشده')
+                +' · پایان چرخه (UTC): '+(payload.cycle_finished_at_utc||payload.scan_time_utc||'ثبت نشده')
+                +' · وضعیت زمان‌بند: '+(run.status||'نامشخص')
+                +' · Cycle ID: '+(payload.latest_cycle_id||'ثبت نشده')+' · محیط: BloFin Demo');
             }
             async function refreshV2CycleSnapshot(){
               try{
@@ -8264,7 +9161,7 @@ async function loadBlofinInstruments(){
             v2RunButton.addEventListener('click',async function(){
               const token=tokenInput.value.trim();
               if(!token){v2CycleStatus.textContent='ابتدا توکن پنل را وارد کن.';return;}
-              if(!window.confirm('یک چرخه کامل CHALLENGE_1_V2 روی پنج بازار در BloFin Demo اجرا می‌شود. اگر هر دو ناظر تأیید معتبر بدهند و همه کنترل‌های ریسک عبور کنند، سفارش واقعی Demo ممکن است ارسال شود. هیچ سفارش Live مجاز نیست. ادامه؟'))return;
+              if(!window.confirm('یک چرخه کامل CHALLENGE_1_V2 روی پنج بازار در BloFin Demo اجرا می‌شود. اگر ناظر Groq تأیید معتبر بدهد و همه کنترل‌های مستقل ریسک عبور کنند، سفارش Demo ممکن است ارسال شود. هیچ سفارش Live مجاز نیست. ادامه؟'))return;
               v2RunButton.disabled=true;v2CycleStatus.textContent='درخواست چرخه V2 به Render Staging ارسال شد...';
               try{
                 const response=await fetch('/api/blofin/demo/v2-autopilot/run-once',{
@@ -8534,7 +9431,7 @@ async function loadBlofinInstruments(){
             const initialWhaleSell = Number(initialTrades.whale_sell_volume_1h_usd ?? item.whale_sell_volume_1h_usd ?? 0);
             card.dataset.gemFilterKind = initialCategory.includes('میم') ? 'meme' : 'alt';
             card.dataset.gemHasWhale = String(initialWallets.length > 0 || initialWhaleBuy > 0 || initialWhaleSell > 0);
-            card.dataset.pumpPhase = String(item.pump_phase_fa || (item.pump_dump_analysis || {{}}).pump_phase_fa || item.pump_phase || '');
+            card.dataset.pumpPhase = String(item.pump_phase_fa || (item.pump_dump_analysis || {}).pump_phase_fa || item.pump_phase || '');
             card.appendChild(el('h3', (item.token_name || 'توکن بدون نام') + ' (' + (item.token_symbol || '—') + ')'));
             const opportunityRaw = item.opportunity_score ?? item.short_term_momentum_score ?? item.short_term_momentum_smart_money_score;
             const riskRaw = item.risk_score ?? q.risk_score;
@@ -8681,6 +9578,12 @@ async function loadBlofinInstruments(){
             addresses.appendChild(el('span', 'Mint / Contract: ')); addresses.appendChild(el('code', item.token_address || '—'));
             addresses.appendChild(el('span', ' · Pool: ')); addresses.appendChild(el('code', item.pool_address || '—'));
             card.appendChild(addresses);
+            if (item.token_address) {
+              const deepButton = el('button', '🔍 مشاهده تحلیل کامل'); deepButton.type = 'button';
+              deepButton.dataset.deepAnalysis = '1'; deepButton.dataset.deepChain = String(item.chain || '');
+              deepButton.dataset.deepAddress = String(item.token_address || ''); deepButton.dataset.deepSymbol = String(item.token_symbol || item.symbol || '');
+              card.appendChild(deepButton);
+            }
             if (item.token_address) {
               const copyAddress = el('button', 'کپی آدرس قرارداد'); copyAddress.type = 'button';
               copyAddress.addEventListener('click', async () => {
@@ -9005,34 +9908,98 @@ async function loadBlofinInstruments(){
           button.addEventListener('click',refresh);refresh();
         })();
         </script>
+        <!--BLOFIN_DEMO_CHALLENGES-->
+        <!--LEARNING_LESSONS_PANEL-->
         <section class="card" id="paper-performance">
           <h2>ارزیابی عملکرد معاملات آزمایشی</h2>
-          <p id="paper-performance-status" class="muted" aria-live="polite">در حال دریافت گزارش معاملات بسته‌شده...</p>
+          <p class="muted">دو دفترکل مستقل هستند؛ هیچ معامله‌ای بین آن‌ها ادغام یا دوباره‌شماری نمی‌شود.</p>
+          <h3>۱. عملکرد واقعی BloFin Demo · CHALLENGE_1_V2</h3>
+          <p id="blofin-v2-performance-status" class="muted" aria-live="polite">در حال خواندن تاریخچهٔ BloFin Demo از Turso...</p>
+          <p id="blofin-v2-cycle-lag" class="muted" role="alert" aria-live="assertive" hidden></p>
+          <div id="blofin-v2-performance-metrics" class="grid"></div>
+          <h3>۲. عملکرد شبیه‌سازی داخلی · Paper Bot</h3>
+          <p id="paper-performance-status" class="muted" aria-live="polite">در حال دریافت دفترکل Paper داخلی...</p>
           <div id="paper-performance-metrics" class="grid"></div>
-          <button type="button" id="paper-performance-refresh">به‌روزرسانی عملکرد</button>
-          <p class="muted">این گزارش فقط معاملات بسته‌شدهٔ Paper داخلی را می‌سنجد و معاملات حساب BloFin Demo را وارد نمی‌کند. تا ثبت حداقل ۳۰ معاملهٔ Paper، نمونه برای ارزیابی کافی نیست؛ حتی پس از آن نیز عملکرد گذشته تضمین سود آینده نیست. لغزش قیمت جداگانه از قیمت اجرای شبیه‌سازی‌شده تفکیک نشده است.</p>
+          <button type="button" id="paper-performance-refresh">به‌روزرسانی هر دو گزارش</button>
+          <p class="muted">گزارش BloFin فقط خروجی‌های بسته‌شده و تأییدشدهٔ تاریخچهٔ Demo را می‌سنجد. R بر اساس ریسک اولیهٔ USDT ثبت‌شده در سفارش محاسبه می‌شود. PnL پس از کارمزد معاملاتی است و تا تطبیق Funding، سود خالص پس از Funding نیست. در حالت Advisory، veto ممکن است مانع ورود نباشد؛ این گزارش نتایج واقعی معاملات بسته‌شده را جداگانه بر اساس groq_vetoed=true/false نشان می‌دهد، اما به‌تنهایی دقت مستقل مدل را اثبات نمی‌کند. Paper Bot فقط دفترکل شبیه‌سازی داخلی را می‌خواند.</p>
         </section>
         <script>
         (function(){
-          const status=document.getElementById('paper-performance-status');
-          const metrics=document.getElementById('paper-performance-metrics');
           const button=document.getElementById('paper-performance-refresh');
-          if(!status||!metrics||!button)return;
-          const fmt=(value,suffix='')=>value===null||value===undefined?'—':Number(value).toLocaleString(undefined,{maximumFractionDigits:4})+suffix;
+          const blofinStatus=document.getElementById('blofin-v2-performance-status');
+          const blofinMetrics=document.getElementById('blofin-v2-performance-metrics');
+          const blofinCycleLag=document.getElementById('blofin-v2-cycle-lag');
+          const paperStatus=document.getElementById('paper-performance-status');
+          const paperMetrics=document.getElementById('paper-performance-metrics');
+          if(!button||!blofinStatus||!blofinMetrics||!blofinCycleLag||!paperStatus||!paperMetrics)return;
+          const fmt=(value,suffix='')=>value===null||value===undefined?'داده‌ای ثبت نشده':Number(value).toLocaleString(undefined,{maximumFractionDigits:4})+suffix;
+          function render(target,rows){
+            target.replaceChildren(...rows.map(([label,value])=>{
+              const card=document.createElement('div');card.className='metric';
+              const title=document.createElement('span');title.textContent=label;
+              const content=document.createElement('strong');content.textContent=value;
+              card.append(title,content);return card;
+            }));
+          }
           async function refresh(){
-            button.disabled=true;status.textContent='در حال دریافت دفتر معاملات آزمایشی...';
+            button.disabled=true;
+            const token=String((document.getElementById('blofin-dashboard-token')||{}).value||'').trim();
+            if(!token){
+              blofinStatus.textContent='برای مشاهدهٔ گزارش خصوصی BloFin Demo، ابتدا توکن پنل را در کادر بالای بخش حساب وارد کن.';
+            }else{
+              blofinStatus.textContent='در حال دریافت گزارش BloFin Demo از Turso...';
+              try{
+                const br=await fetch('/api/blofin/demo/challenge1-v2/performance',{
+                  cache:'no-store',headers:{'Authorization':'Bearer '+token}
+                });
+                const b=await br.json();
+                if(!br.ok)throw new Error(b.message_fa||('HTTP '+br.status));
+                blofinCycleLag.hidden=!Boolean(b.cycle_lag_warning);
+                blofinCycleLag.textContent=b.cycle_lag_warning
+                  ? (b.cycle_lag_message_fa||'هشدار: بیش از ۲۵ دقیقه از آخرین چرخه موفق گذشته است.')
+                  : '';
+                blofinStatus.textContent=b.status==='NO_CLOSED_TRADES'
+                  ? 'هنوز معاملهٔ بسته‌شده‌ای ثبت نشده است. موقعیت‌های باز ثبت‌شده در دفتر V2: '+b.open_trade_count+' · سفارش‌های در انتظار تطبیق: '+b.pending_order_count+'.'
+                  : (b.message_fa||'گزارش BloFin Demo دریافت شد.')+' · وضعیت: '+b.status;
+                const g=b.groq_closed_trade_performance||{},d=b.groq_decision_counts||{};
+                render(blofinMetrics,[
+                  ['معاملات بسته‌شده / هدف',fmt(b.closed_order_count)+' / '+fmt(b.target_trade_count)],
+                  ['معاملات بسته‌شدهٔ معتبر',fmt(b.valid_closed_trade_count)],
+                  ['موقعیت‌های باز ثبت‌شده در دفتر V2',fmt(b.open_trade_count)],
+                  ['سفارش‌های در انتظار تطبیق',fmt(b.pending_order_count)],
+                  ['نرخ برد',fmt(b.win_rate_pct,'%')],
+                  ['سود/زیان ثبت‌شده پس از کارمزد معاملاتی',fmt(b.net_pnl_usdt,' USDT')],
+                  ['میانگین R',fmt(b.average_r)+' · نمونهٔ R: '+fmt(b.r_sample_size)],
+                  ['تصمیم‌های Groq · veto=true',fmt(d.vetoed)+' · معاملات بسته‌شده: '+fmt(g.vetoed&&g.vetoed.closed_trade_count)],
+                  ['نتایج veto=true',fmt(g.vetoed&&g.vetoed.win_rate_pct,'%')+' · PnL: '+fmt(g.vetoed&&g.vetoed.net_pnl_usdt,' USDT')],
+                  ['تصمیم‌های Groq · veto=false',fmt(d.not_vetoed)+' · معاملات بسته‌شده: '+fmt(g.not_vetoed&&g.not_vetoed.closed_trade_count)],
+                  ['نتایج veto=false',fmt(g.not_vetoed&&g.not_vetoed.win_rate_pct,'%')+' · PnL: '+fmt(g.not_vetoed&&g.not_vetoed.net_pnl_usdt,' USDT')],
+                  ['وضعیت دادهٔ Groq نامشخص',fmt(d.unknown)],
+                  ['معاملات بسته‌شدهٔ ردشده در اعتبارسنجی',fmt(b.rejected_or_unverified_closed_count)]
+                ]);
+                if(g.vetoed&&g.vetoed.interpretation_fa)blofinStatus.textContent+=' '+g.vetoed.interpretation_fa;
+              }catch(error){
+                blofinStatus.textContent='گزارش BloFin Demo دریافت نشد: '+String(error.message||error);
+              }
+            }
+            paperStatus.textContent='در حال دریافت گزارش Paper Bot...';
             try{
-              const response=await fetch('/paper-bot/status',{cache:'no-store'});
-              const data=await response.json();
-              if(!response.ok)throw new Error('HTTP '+response.status);
-              const p=data.performance||{};
-              status.textContent=(p.status==='REVIEWABLE'?'نمونه به حداقل تعداد رسیده؛ نیازمند بررسی مستقل است.':'نمونه هنوز کافی نیست.')+' '+(p.reason||'');
+              const pr=await fetch('/paper-bot/status',{cache:'no-store'});
+              const paper=await pr.json();
+              if(!pr.ok)throw new Error('HTTP '+pr.status);
+              const p=paper.performance||{};
+              const paperOpenCount=paper.open_position?1:0;
+              if(Number(p.sample_size||0)===0){
+                paperStatus.textContent='هنوز معاملهٔ بسته‌شده‌ای در دفترکل Paper ثبت نشده است. موقعیت باز فعلی Paper: '+paperOpenCount+'.';
+              }else{
+                paperStatus.textContent=(p.status==='REVIEWABLE'?'نمونه به حداقل تعداد رسیده؛ نیازمند بررسی مستقل است.':'نمونه Paper هنوز به حداقل تعداد نرسیده است.');
+              }
               const feeStatus=p.fee_data_status==='COMPLETE'?'کامل':p.fee_data_status==='INCOMPLETE'?'ناقص':'بدون داده';
               const feeRows=p.fee_data_status==='INCOMPLETE'
                 ? [['اجزای کارمزد مشاهده‌شده (جمع جزئی)',fmt(p.known_recorded_fees_usd,' USD')]]
                 : [];
-              const rows=[
-                ['تعداد معاملات بسته‌شده',fmt(p.sample_size)+' / '+fmt(p.minimum_sample_size)],
+              render(paperMetrics,[
+                ['معاملات بسته‌شده / هدف',fmt(p.sample_size)+' / '+fmt(p.minimum_sample_size)],
                 ['نرخ برد',fmt(p.win_rate_pct,'%')],
                 ['امید ریاضی خالص هر معامله',fmt(p.net_expectancy_usd_per_trade,' USD')],
                 ['Profit Factor خالص',fmt(p.profit_factor_net)],
@@ -9042,15 +10009,10 @@ async function loadBlofinInstruments(){
                 ['کل کارمزد ثبت‌شده (فقط با پوشش کامل)',fmt(p.total_recorded_fees_usd,' USD')],
                 ...feeRows,
                 ['نمونهٔ معتبر R',fmt(p.r_sample_size)+' · Expectancy R: '+fmt(p.net_expectancy_r)]
-              ];
-              metrics.replaceChildren(...rows.map(([label,value])=>{
-                const card=document.createElement('div');card.className='metric';
-                const title=document.createElement('span');title.textContent=label;
-                const content=document.createElement('strong');content.textContent=value;
-                card.append(title,content);return card;
-              }));
-            }catch(error){status.textContent='گزارش عملکرد دریافت نشد: '+String(error.message||error);}
-            finally{button.disabled=false;}
+              ]);
+            }catch(error){
+              paperStatus.textContent='گزارش Paper Bot دریافت نشد: '+String(error.message||error);
+            }finally{button.disabled=false;}
           }
           button.addEventListener('click',refresh);refresh();
         })();
@@ -9309,7 +10271,7 @@ async function loadBlofinInstruments(){
           </style>
           <div id="live-market-radar">
             <h3>نمودار زندهٔ کندل و رادار موج‌ها</h3>
-            <p class="muted">کندل‌های Spot از Binance و Bybit دریافت می‌شوند. نمودار هر ۱۵ ثانیه تازه‌سازی می‌شود؛ فقط کندل‌های بسته‌شده در تشخیص سقف/کف و سیگنال استفاده می‌شوند.</p>
+            <p class="muted">کندل‌های Spot از چند منبع مستقل (Binance، Bybit، OKX و Kraken) دریافت و تطبیق می‌شوند. نمودار هر ۱۵ ثانیه تازه‌سازی می‌شود؛ فقط کندل‌های بسته‌شده در تشخیص سقف/کف و سیگنال استفاده می‌شوند.</p>
             <div class="live-radar-custom-search">
               <label for="live-radar-custom-symbol">نماد دلخواه برای تحلیل زنده (مثلاً PEPE، DOGE، SUI یا SHIBUSDT)
                 <input id="live-radar-custom-symbol" type="text" inputmode="text" autocomplete="off" maxlength="20" placeholder="مثلاً PEPE یا SHIBUSDT">
@@ -9354,6 +10316,7 @@ async function loadBlofinInstruments(){
               <p class="easy-robot-caption"><strong id="easy-robot-market">بازار: در انتظار داده</strong> · ربات فقط تحلیل را نمایش می‌دهد و مستقلاً سفارش نمی‌فرستد.</p>
             </section>
             <p id="live-radar-status" class="muted" aria-live="polite">در حال دریافت کندل‌های زنده...</p>
+            <p id="live-radar-chart-error" role="alert" aria-live="assertive" hidden style="color:#ff8f9a;background:#321b25;border:1px solid #a94d60;border-radius:10px;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere"></p>
             <div class="live-candle-wrap">
               <canvas id="live-candle-chart" width="1440" height="560" role="img" aria-label="نمودار بزرگ کندل، موج قیمت، نشانه‌های ساده خرید و فروش و حجم بازار"></canvas>
             </div>
@@ -9367,7 +10330,6 @@ async function loadBlofinInstruments(){
               </div>
               <div class="future-forecast-wrap"><canvas id="future-forecast-chart" width="1440" height="360" role="img" aria-label="سناریوهای احتمالی مسیر آینده قیمت و موج الیوت"></canvas></div>
               <p id="future-forecast-explanation" class="future-forecast-note" aria-live="polite">در انتظار دادهٔ معتبر بازار برای ساخت سناریوهای احتمالی.</p>
-              <p id="future-forecast-evidence" class="future-forecast-note" aria-live="polite">وضعیت نهنگ‌ها و اخبار مرتبط پس از دریافت داده نمایش داده می‌شود.</p>
             </section>
             <div id="live-volume-status" class="live-volume-caption" role="status" aria-live="polite">حجم بازار پس از دریافت کندل‌ها نمایش داده می‌شود.</div>
             <section class="card manual-wave-trade" id="manual-wave-trade">
@@ -9443,7 +10405,7 @@ async function loadBlofinInstruments(){
             </section>
             <p id="live-radar-reason" class="live-radar-note" aria-live="polite">سیگنال خرید/فروش پس از تأیید ساختار قیمت و اعتبارسنجی دو منبع نمایش داده می‌شود.</p>
             <p id="live-radar-provider" class="live-radar-note">اعتبارسنجی چندمنبعی: در انتظار داده</p>
-            <p class="live-radar-note">این نمودار رادار پژوهشی Spot از Binance/Bybit و تایم‌فریم انتخابی است؛ سفارش نمی‌فرستد و از موتور Challenge 1 فیوچرز BloFin جداست. Challenge 1 به‌طور مستقل فقط کندل‌های بسته‌شدهٔ ۵ دقیقه‌ای BloFin را همراه با ساختار قیمت، موج الیوت و دو ناظر مستقل بررسی می‌کند؛ تایم‌فریم‌های ۱۵ دقیقه و یک‌ساعته شرط اجباری ورود نیستند. هیچ الگوریتمی کف یا سقف مطلق را تضمین نمی‌کند. کندل در حال تشکیل صرفاً برای نمایش است و ممکن است تغییر کند.</p>
+            <p class="live-radar-note">این نمودار رادار پژوهشی Spot از Binance، Bybit، OKX و Kraken و تایم‌فریم انتخابی است؛ سفارش نمی‌فرستد و از موتور Challenge 1 فیوچرز BloFin جداست. Challenge 1 به‌طور مستقل فقط کندل‌های بسته‌شدهٔ ۵ دقیقه‌ای BloFin را همراه با ساختار قیمت، موج الیوت و ناظر Groq بررسی می‌کند؛ تایم‌فریم‌های ۱۵ دقیقه و یک‌ساعته شرط اجباری ورود نیستند. هیچ الگوریتمی کف یا سقف مطلق را تضمین نمی‌کند. کندل در حال تشکیل صرفاً برای نمایش است و ممکن است تغییر کند.</p>
           </div>
           <script>
           (function(){
@@ -9455,11 +10417,20 @@ async function loadBlofinInstruments(){
             const button=document.getElementById('live-radar-refresh');
             const status=document.getElementById('live-radar-status');
             const canvas=document.getElementById('live-candle-chart');
-            const ctx=canvas.getContext('2d');
+            const ctx=canvas&&typeof canvas.getContext==='function'?canvas.getContext('2d'):null;
+            const chartErrorBox=document.getElementById('live-radar-chart-error');
+            function showChartError(error,source){
+              const detail=String(error&&error.stack||error&&error.message||error||'خطای نامشخص');
+              const message=(source?source+' · ':'')+detail;
+              if(chartErrorBox){chartErrorBox.hidden=false;chartErrorBox.textContent='خطای رسم نمودار: '+message;}
+              if(status)status.textContent='رسم چارت متوقف شد: '+message.slice(0,900);
+              return message;
+            }
+            window.addEventListener('error',event=>{if(event&&event.error)showChartError(event.error,'JavaScript global error');});
+            window.addEventListener('unhandledrejection',event=>{showChartError(event&&event.reason,'Unhandled promise rejection');});
             const forecastCanvas=document.getElementById('future-forecast-chart');
             const forecastCtx=forecastCanvas?forecastCanvas.getContext('2d'):null;
             const forecastExplanation=document.getElementById('future-forecast-explanation');
-            const forecastEvidence=document.getElementById('future-forecast-evidence');
             let forecastHorizon='15m',latestChartData=null;
             const fields={
               action:document.getElementById('live-radar-action'),
@@ -9534,12 +10505,12 @@ async function loadBlofinInstruments(){
               manualTrade.long.disabled=true;manualTrade.short.disabled=true;manualTrade.status.textContent='در حال بررسی حساب BloFin Demo...';manualTrade.result.textContent='';
               try{const result=await manualTradeRequest('/api/blofin-demo/manual-wave-order',{instrument_id:manualLastInstrument,side:side,margin_usdt:Number(manualTrade.margin.value),leverage:Number(manualTrade.leverage.value),tpTriggerPrice:Number(manualTrade.tp.value),slTriggerPrice:Number(manualTrade.sl.value)});
                 manualTrade.result.textContent=JSON.stringify(result,null,2);manualTrade.status.textContent='پاسخ صرافی: '+result.status+' · سفارش: '+(result.exchange_order_id||result.client_order_id||'نامشخص')+' · TP/SL را در حساب صرافی بررسی کن.';manualTrade.close.disabled=false;
-              }catch(error){const detail=error&&error.payload?error.payload:{status:'CLIENT_ERROR',message_fa:String(error&&error.message||error||'خطای نامشخص')};manualTrade.status.textContent='سفارش انجام نشد / نتیجه نیازمند بررسی است: '+String(detail.message_fa||detail.error_message||detail.error_type||detail.status||'خطای نامشخص');manualTrade.result.textContent='جزئیات خطا (بدون نمایش توکن):\n'+JSON.stringify({http_status:error&&error.httpStatus||null,...detail},null,2);}finally{manualTrade.long.disabled=false;manualTrade.short.disabled=false;}
+              }catch(error){const detail=error&&error.payload?error.payload:{status:'CLIENT_ERROR',message_fa:String(error&&error.message||error||'خطای نامشخص')};manualTrade.status.textContent='سفارش انجام نشد / نتیجه نیازمند بررسی است: '+String(detail.message_fa||detail.error_message||detail.error_type||detail.status||'خطای نامشخص');manualTrade.result.textContent='جزئیات خطا (بدون نمایش توکن):\\n'+JSON.stringify({http_status:error&&error.httpStatus||null,...detail},null,2);}finally{manualTrade.long.disabled=false;manualTrade.short.disabled=false;}
             }
             manualTrade.long.addEventListener('click',()=>submitManualWave('LONG'));manualTrade.short.addEventListener('click',()=>submitManualWave('SHORT'));
             manualTrade.close.addEventListener('click',async()=>{if(!window.confirm('پوزیشن همین نماد در BloFin Demo با قیمت بازار بسته شود؟'))return;manualTrade.close.disabled=true;
               try{const result=await manualTradeRequest('/api/blofin-demo/manual-wave-close',{instrument_id:manualLastInstrument,position_side:'net'});manualTrade.result.textContent=JSON.stringify(result,null,2);manualTrade.status.textContent=result.message_fa||'درخواست بستن ارسال شد.';}
-              catch(error){const detail=error&&error.payload?error.payload:{status:'CLIENT_ERROR',message_fa:String(error&&error.message||error||'خطای نامشخص')};manualTrade.status.textContent='بستن پوزیشن ناموفق بود: '+String(detail.message_fa||detail.error_message||detail.error_type||detail.status);manualTrade.result.textContent='جزئیات خطا (بدون نمایش توکن):\n'+JSON.stringify({http_status:error&&error.httpStatus||null,...detail},null,2);manualTrade.close.disabled=false;}});
+              catch(error){const detail=error&&error.payload?error.payload:{status:'CLIENT_ERROR',message_fa:String(error&&error.message||error||'خطای نامشخص')};manualTrade.status.textContent='بستن پوزیشن ناموفق بود: '+String(detail.message_fa||detail.error_message||detail.error_type||detail.status);manualTrade.result.textContent='جزئیات خطا (بدون نمایش توکن):\\n'+JSON.stringify({http_status:error&&error.httpStatus||null,...detail},null,2);manualTrade.close.disabled=false;}});
             [manualTrade.margin,manualTrade.leverage,manualTrade.tp].forEach(el=>el.addEventListener('input',updateManualProfit));
             function updateEasyTraderRobot(analysis,signal,symbolValue,intervalValue){
               if(!easyRobot.root)return;
@@ -9608,7 +10579,33 @@ async function loadBlofinInstruments(){
               });
             }
             let busy=false,lastSignalKey=null,timer=null;
+            function normalizeChartPayload(input){
+              if(!input||typeof input!=='object')throw new TypeError('پاسخ API شیء JSON معتبر نیست.');
+              if(!Array.isArray(input.candles))throw new TypeError('فیلد candles در پاسخ API آرایه نیست.');
+              const candles=input.candles.map((bar,index)=>{
+                if(!bar||typeof bar!=='object')throw new TypeError('کندل شماره '+(index+1)+' شیء معتبر نیست.');
+                let stamp=bar.time;
+                if(typeof stamp==='string'&&!/^\d+(?:\.\d+)?$/.test(stamp))stamp=Date.parse(stamp);
+                else stamp=Number(stamp);
+                if(Number.isFinite(stamp)&&stamp>0&&stamp<100000000000)stamp*=1000;
+                const normalized={time:stamp,open:Number(bar.open),high:Number(bar.high),low:Number(bar.low),close:Number(bar.close),volume:Number(bar.volume||0),is_closed:bar.is_closed!==false};
+                if(!Number.isFinite(normalized.time)||!Number.isFinite(normalized.open)||!Number.isFinite(normalized.high)||!Number.isFinite(normalized.low)||!Number.isFinite(normalized.close))throw new TypeError('زمان یا OHLC کندل شماره '+(index+1)+' نامعتبر است: '+JSON.stringify(bar));
+                if(normalized.high<Math.max(normalized.open,normalized.close)||normalized.low>Math.min(normalized.open,normalized.close))throw new RangeError('محدوده high/low کندل شماره '+(index+1)+' ناسازگار است.');
+                return normalized;
+              }).sort((a,b)=>a.time-b.time);
+              const unique=[];candles.forEach(bar=>{if(!unique.length||unique[unique.length-1].time!==bar.time)unique.push(bar);else unique[unique.length-1]=bar;});
+              return {...input,candles:unique};
+            }
             function draw(data){
+              try{
+                if(!ctx)throw new Error('Canvas 2D context برای نمودار اصلی در این مرورگر در دسترس نیست.');
+                const normalized=normalizeChartPayload(data);
+                if(!normalized.candles.length)throw new Error('API هیچ کندل قابل رسم ارسال نکرد.');
+                if(chartErrorBox)chartErrorBox.hidden=true;
+                drawUnsafe(normalized);
+              }catch(error){showChartError(error,'main chart');throw error;}
+            }
+            function drawUnsafe(data){
               const bars=data.candles||[];
               ctx.clearRect(0,0,canvas.width,canvas.height);
               ctx.fillStyle='#07131f';ctx.fillRect(0,0,canvas.width,canvas.height);
@@ -9827,9 +10824,10 @@ async function loadBlofinInstruments(){
               if(busy)return;busy=true;button.disabled=true;status.textContent='در حال دریافت و تطبیق کندل‌ها...';
               try{
                 const url='/api/live-market-radar?symbol='+encodeURIComponent(symbol.value)+'&interval='+encodeURIComponent(interval.value)+(force?'&refresh=1':'');
-                const response=await fetch(url,{cache:'no-store'});const data=await response.json();
-                if(!response.ok)throw new Error(data.error||('HTTP '+response.status));
-                latestChartData=data;draw(data);
+                const response=await fetch(url,{cache:'no-store'});const raw=await response.text();let data;try{data=JSON.parse(raw);}catch(parseError){throw new Error('HTTP '+response.status+' · پاسخ JSON نامعتبر: '+String(parseError.message||parseError)+' · '+raw.slice(0,180));}
+                if(!response.ok)throw new Error((data&&data.error)||('HTTP '+response.status));
+                if(!data||!Array.isArray(data.candles)||!data.candles.length)throw new Error((data&&data.error)||'پاسخ سرور فاقد آرایهٔ کندل معتبر است.');
+                data=normalizeChartPayload(data);latestChartData=data;draw(data);
                 const s=data.signal||{},w=data.elliott_waves||{},cv=data.cross_validation||{};
                 const analysis=data.market_analysis||{},d=analysis.direction||{},wave=analysis.wave_structure||{},quality=analysis.data_quality||{};
                 renderFlow(data.market_flow||{});
@@ -9846,7 +10844,7 @@ async function loadBlofinInstruments(){
                 fields.stop.textContent=number(s.stop_loss);
                 fields.target.textContent=number(s.take_profit);
                 updateManualTradeDefaults(data,s);
-                drawFutureForecast(data,forecastHorizon);
+                try{drawFutureForecast(data,forecastHorizon);}catch(forecastError){showChartError(forecastError,'future forecast chart');}
                 fields.rr.textContent=s.reward_risk===null||s.reward_risk===undefined?'—':s.reward_risk+'R';
                 fields.wave.textContent=(w.pattern||'نامشخص')+' · '+(w.phase||'داده ناکافی');
                 fields.bias.textContent=d.label_fa||faDirection(d.bias);
@@ -9888,7 +10886,8 @@ async function loadBlofinInstruments(){
                   lastSignalKey=s.signal_key;status.textContent+=' · هشدار جدید '+(labels[s.signal]||s.signal);
                 }
               }catch(error){
-                status.textContent='دادهٔ تازه در دسترس نیست؛ سیگنال تازه صادر نمی‌شود: '+String(error.message||error);
+                const detail=String(error&&error.stack||error&&error.message||error||'خطای نامشخص');showChartError(error,'refresh / chart pipeline');status.textContent='خطای دریافت چارت: '+detail+' · سیگنال تازه صادر نمی‌شود.';
+                fields.reason.textContent='خطای دقیق سرور/مرورگر: '+detail;
                 draw({candles:[]});
                 fields.action.textContent='نامشخص';
                 updateEasyTraderRobot({candlestick_patterns:[]},{signal:'UNKNOWN'},symbol.value,interval.value);
@@ -9930,7 +10929,6 @@ async function loadBlofinInstruments(){
               const ranges=bars.map(item=>Math.max(0,Number(item.high)-Number(item.low))).filter(Number.isFinite);
               const atr=ranges.length?ranges.reduce((sum,value)=>sum+value,0)/ranges.length:Math.abs(last)*.002;
               const avgMove=closes.length>1?(closes[closes.length-1]-closes[0])/(closes.length-1):0;
-              const forecast=data.future_forecast||{};
               const bias=String(direction.bias||direction.trend||'').toUpperCase();
               const waveBias=String(wave.pattern||wave.direction||wave.bias||'').toUpperCase();
               const divergenceType=String(divergence.type||divergence.direction||'').toUpperCase();
@@ -9958,30 +10956,27 @@ async function loadBlofinInstruments(){
               if(Math.abs(maSlope)>.00005)scoreParts.push({name:'شیب میانگین متحرک',score:maSlope>0?1.4:-1.4});
               if(Math.abs(avgMove)>Math.abs(last)*.00001)scoreParts.push({name:'شتاب قیمت',score:avgMove>0?.6:-.6});
               const totalScore=scoreParts.reduce((sum,item)=>sum+item.score,0);
-              const scenario=String(forecast.scenario||'NEUTRAL').toUpperCase();
-              const bullish=scenario==='BULLISH'||(scenario==='NEUTRAL'&&totalScore>0);
-              const bearish=scenario==='BEARISH'||(scenario==='NEUTRAL'&&totalScore<0);
-              const color=bullish?'#32d99a':bearish?'#ff647b':'#ffc66d';
-              const confidencePct=Number.isFinite(Number(forecast.confidence_pct))?Number(forecast.confidence_pct):null;
+              const bullish=totalScore>0;
+              const color=bullish?'#32d99a':'#ff647b';
               const scenarioLabel=bullish?'سناریوی محتمل: صعودی':'سناریوی محتمل: اصلاحی / نزولی';
               const horizonSteps={'15m':3,'1h':6,'4h':10,'1d':14}[horizon]||3;
               const horizonLabel={'15m':'۱۵ دقیقه آینده','1h':'۱ ساعت آینده','4h':'۴ ساعت آینده','1d':'۱ روز آینده'}[horizon]||'افق کوتاه';
-              const stepMove=Math.max(Number(forecast.atr)||atr,atr*.18);
-              const band=Array.isArray(forecast.confidence_band)?forecast.confidence_band:[];
+              const stepMove=Math.max(atr*.18,Math.abs(last)*.00015);
+              const confidence=Math.max(.2,Math.min(.8,Math.abs(totalScore)/8));
+              const signedDrift=(bullish?1:-1)*Math.max(stepMove*.22,Math.abs(avgMove)*.45)*(.65+confidence);
               const future=[];let previous=last;
-              for(let i=0;i<Math.min(horizonSteps,band.length||horizonSteps);i++){
-                const point=band[i]||{};
-                const close=Number.isFinite(Number(point.center))?Number(point.center):previous+(bullish?1:bearish?-1:0)*stepMove*.12;
-                const high=Number.isFinite(Number(point.upper))?Number(point.upper):Math.max(previous,close)+stepMove*.65;
-                const low=Number.isFinite(Number(point.lower))?Number(point.lower):Math.min(previous,close)-stepMove*.65;
-                future.push({open:previous,close,high,low,upper:high,lower:low});
+              for(let i=1;i<=horizonSteps;i++){
+                const waveNoise=Math.sin(i*.92)*stepMove*.10;
+                const close=previous+signedDrift+waveNoise;
+                const open=previous;
+                const wick=stepMove*(.22+(i%3)*.035);
+                future.push({open,close,high:Math.max(open,close)+wick,low:Math.min(open,close)-wick});
                 previous=close;
               }
-              if(!future.length)future.push({open:last,close:last,high:last+stepMove,low:last-stepMove,upper:last+stepMove,lower:last-stepMove});
               const target=future[future.length-1].close;
               const turnIndex=Math.max(0,Math.min(future.length-1,Math.floor(future.length*.55)-1));
               const turnPrice=future[turnIndex].close;
-              const allValues=[...bars.flatMap(item=>[Number(item.high),Number(item.low)]),...future.flatMap(item=>[item.high,item.low]),(forecast.invalidation_price===null?NaN:Number(forecast.invalidation_price)),(forecast.bullish_start===null?NaN:Number(forecast.bullish_start)),(forecast.stagnation_start?Number(forecast.stagnation_start.lower):NaN),(forecast.stagnation_start?Number(forecast.stagnation_start.upper):NaN)].filter(Number.isFinite);
+              const allValues=[...bars.flatMap(item=>[Number(item.high),Number(item.low)]),...future.flatMap(item=>[item.high,item.low])].filter(Number.isFinite);
               const lo=Math.min(...allValues),hi=Math.max(...allValues),pad=(hi-lo)*.16||Math.abs(last)*.002;
               const min=lo-pad,max=hi+pad,top=34,bottom=h-42,y=value=>bottom-(value-min)/(max-min)*(bottom-top);
               const left=62,right=126,plotW=w-left-right,split=left+plotW*.61;
@@ -10000,14 +10995,7 @@ async function loadBlofinInstruments(){
                 ctx.fillRect(xx-body/2,y1,body,Math.max(2,y2-y1));
               });
               const futureX=i=>split+12+(i/(horizonSteps+1))*(w-right-split-24);
-              ctx.save();
-              if(band.length){
-                ctx.beginPath();
-                future.forEach((bar,i)=>i?ctx.lineTo(futureX(i+1),y(bar.upper)):ctx.moveTo(futureX(i+1),y(bar.upper)));
-                for(let i=future.length-1;i>=0;i--)ctx.lineTo(futureX(i+1),y(future[i].lower));
-                ctx.closePath();ctx.fillStyle='rgba(119,165,255,.16)';ctx.fill();
-              }
-              ctx.strokeStyle=color;ctx.lineWidth=3;ctx.setLineDash([7,5]);ctx.beginPath();
+              ctx.save();ctx.strokeStyle=color;ctx.lineWidth=3;ctx.setLineDash([7,5]);ctx.beginPath();
               future.forEach((bar,i)=>i?ctx.lineTo(futureX(i+1),y(bar.close)):ctx.moveTo(futureX(0),y(last)));
               ctx.stroke();ctx.setLineDash([]);
               future.forEach((bar,i)=>{
@@ -10026,18 +11014,6 @@ async function loadBlofinInstruments(){
               ctx.font='bold 13px sans-serif';ctx.fillText('هدف '+fmt(target),Math.max(split+4,targetX-105),Math.max(top+14,targetY-10));
               ctx.fillStyle='#ffd27a';ctx.beginPath();ctx.arc(turnX,turnY,4,0,Math.PI*2);ctx.fill();
               ctx.fillStyle='#ffd27a';ctx.fillText('چرخش '+fmt(turnPrice),Math.max(split+4,turnX-110),Math.min(bottom-4,turnY+18));
-              if(forecast.invalidation_price!==null&&Number.isFinite(Number(forecast.invalidation_price))){
-                const iy=y(Number(forecast.invalidation_price));ctx.strokeStyle='#ff5364';ctx.lineWidth=2;ctx.setLineDash([8,4]);ctx.beginPath();ctx.moveTo(split,iy);ctx.lineTo(w-right+2,iy);ctx.stroke();ctx.setLineDash([]);
-                ctx.fillStyle='#ff7b85';ctx.font='bold 12px sans-serif';ctx.fillText('⛔ خط ابطال پیش‌بینی: '+fmt(forecast.invalidation_price),split+8,Math.max(top+14,Math.min(bottom-6,iy-7)),w-right-split-16);
-              }
-              if(forecast.bullish_start!==null&&Number.isFinite(Number(forecast.bullish_start))){
-                const by=y(Number(forecast.bullish_start));ctx.strokeStyle='#32d99a';ctx.setLineDash([3,4]);ctx.beginPath();ctx.moveTo(split,by);ctx.lineTo(w-right+2,by);ctx.stroke();ctx.setLineDash([]);
-                ctx.fillStyle='#58e3aa';ctx.fillText('🟢 نقطه شروع صعود '+fmt(forecast.bullish_start),split+8,Math.max(top+14,Math.min(bottom-6,by-7)),w-right-split-16);
-              }
-              if(forecast.stagnation_start&&Number.isFinite(Number(forecast.stagnation_start.lower))&&Number.isFinite(Number(forecast.stagnation_start.upper))){
-                const sy1=y(Number(forecast.stagnation_start.upper)),sy2=y(Number(forecast.stagnation_start.lower));ctx.fillStyle='rgba(255,210,122,.15)';ctx.fillRect(split,Math.min(sy1,sy2),w-right-split,Math.abs(sy2-sy1));
-                ctx.fillStyle='#ffd27a';ctx.fillText('🟡 شروع رکود / چرخش',split+8,Math.max(top+14,Math.min(bottom-6,Math.min(sy1,sy2)-5)),w-right-split-16);
-              }
               ctx.restore();
               ctx.fillStyle='#d7e8f5';ctx.font='bold 14px sans-serif';ctx.fillText('۲۰ کندل واقعی اخیر',left,20);
               ctx.fillStyle='#b9a1ff';ctx.fillText('مسیر واحد · '+horizonLabel,split+10,20);
@@ -10046,10 +11022,9 @@ async function loadBlofinInstruments(){
               const boxX=split+8,boxY=top+8,boxW=Math.max(170,w-right-boxX-8),boxH=72;
               ctx.save();ctx.fillStyle='rgba(5,17,28,.91)';ctx.strokeStyle=color;ctx.lineWidth=1.5;ctx.fillRect(boxX,boxY,boxW,boxH);ctx.strokeRect(boxX,boxY,boxW,boxH);
               ctx.fillStyle=color;ctx.font='bold 13px sans-serif';ctx.fillText(scenarioLabel,boxX+9,boxY+18,boxW-18);
-              ctx.fillStyle='#e5eff7';ctx.font='11px sans-serif';ctx.fillText('قدرت سناریو: '+(confidencePct===null?'نامشخص':confidencePct.toLocaleString('fa-IR')+'٪'),boxX+9,boxY+38,boxW-18);
-              ctx.fillStyle='#bdcedb';ctx.fillText('هدف تقریبی: '+fmt(target)+' · پژوهشی / NO_TRADE',boxX+9,boxY+57,boxW-18);ctx.restore();
-              if(forecastExplanation)forecastExplanation.textContent=horizonLabel+' · '+scenarioLabel+' · قدرت سناریو: '+(confidencePct===null?'نامشخص':confidencePct+'%')+' · هدف تقریبی '+fmt(target)+' · برآورد پژوهشی، نه سیگنال سفارش.';
-              if(forecastEvidence)forecastEvidence.textContent='وضعیت نهنگ‌ها: '+(forecast.whale_summary_fa||'داده تأییدشده موجود نیست')+' | خبر مرتبط '+(data.symbol||'')+': '+(forecast.news_summary_fa||'داده تأییدشده موجود نیست')+' | سطوح 1H/4H فقط در صورت دریافت داده معتبر محاسبه می‌شوند.';
+              ctx.fillStyle='#e5eff7';ctx.font='11px sans-serif';ctx.fillText('هدف تخمینی: '+fmt(target),boxX+9,boxY+38,boxW-18);
+              ctx.fillStyle='#bdcedb';ctx.fillText('برآورد پژوهشی · نه سیگنال سفارش',boxX+9,boxY+57,boxW-18);ctx.restore();
+              if(forecastExplanation)forecastExplanation.textContent=horizonLabel+' · '+scenarioLabel+' · '+reason+' · هدف تخمینی '+fmt(target)+' · برآورد پژوهشی، نه پیش‌بینی قطعی و نه سیگنال سفارش.';
             }
             document.querySelectorAll('[data-forecast-horizon]').forEach(button=>{
               button.addEventListener('click',()=>{
@@ -10059,68 +11034,93 @@ async function loadBlofinInstruments(){
               });
             });
             function drawMiniChart(canvasElement,data){
-              const bars=(data&&Array.isArray(data.candles)?data.candles:[]).slice(-48);
-              const context=canvasElement.getContext('2d');
-              const width=canvasElement.width,height=canvasElement.height;
-              context.clearRect(0,0,width,height);context.fillStyle='#07131f';context.fillRect(0,0,width,height);
-              if(!bars.length){context.fillStyle='#ffc66d';context.font='20px sans-serif';context.fillText('داده موجود نیست',18,34);return;}
-              const low=Math.min(...bars.map(item=>Number(item.low))),high=Math.max(...bars.map(item=>Number(item.high)));
-              const spread=Math.max(high-low,Math.abs(high)*0.0001,1e-9),top=12,bottom=height-16;
-              const y=value=>bottom-((Number(value)-low)/spread)*(bottom-top);
-              const slot=width/bars.length,bodyWidth=Math.max(3,Math.min(9,slot*.62));
-              bars.forEach((bar,index)=>{
-                const x=(index+.5)*slot,up=Number(bar.close)>=Number(bar.open),color=up?'#53d6a0':'#ff7b85';
-                context.strokeStyle=color;context.fillStyle=color;context.lineWidth=2;
-                context.beginPath();context.moveTo(x,y(bar.high));context.lineTo(x,y(bar.low));context.stroke();
-                const candleTop=y(Math.max(Number(bar.open),Number(bar.close)));
-                const candleBottom=y(Math.min(Number(bar.open),Number(bar.close)));
-                context.fillRect(x-bodyWidth/2,candleTop,bodyWidth,Math.max(2,candleBottom-candleTop));
-              });
-              const indexByTime=new Map(bars.map((bar,index)=>[Date.parse(bar.time),index]));
-              const pivots=(data.pivots||[]).map(point=>({index:indexByTime.get(Date.parse(point.timestamp)),price:Number(point.price)}))
-                .filter(point=>Number.isInteger(point.index)&&Number.isFinite(point.price));
-              if(pivots.length>1){
-                context.save();context.strokeStyle='#d7a9ff';context.lineWidth=3;context.beginPath();
-                pivots.forEach((point,index)=>{const x=(point.index+.5)*slot,py=y(point.price);if(index===0)context.moveTo(x,py);else context.lineTo(x,py);});
-                context.stroke();context.restore();
-                pivots.forEach(point=>{context.fillStyle='#e8cfff';context.beginPath();context.arc((point.index+.5)*slot,y(point.price),4,0,Math.PI*2);context.fill();});
-              }
-              context.fillStyle='#b9cad8';context.font='bold 16px sans-serif';context.fillText('کندل و مسیر موج',10,18);
+              try{
+                const bars=(data&&Array.isArray(data.candles)?data.candles:[]).slice(-48);
+                if(!canvasElement||typeof canvasElement.getContext!=='function')throw new Error('عنصر Canvas مینی‌چارت در دسترس نیست.');
+                const context=canvasElement.getContext('2d');
+                if(!context)throw new Error('Canvas 2D context مینی‌چارت ساخته نشد.');
+                const width=canvasElement.width,height=canvasElement.height;
+                context.clearRect(0,0,width,height);context.fillStyle='#07131f';context.fillRect(0,0,width,height);
+                if(!bars.length){context.fillStyle='#ffc66d';context.font='20px sans-serif';context.fillText('داده موجود نیست',18,34);return;}
+                const low=Math.min(...bars.map(item=>Number(item.low))),high=Math.max(...bars.map(item=>Number(item.high)));
+                const spread=Math.max(high-low,Math.abs(high)*0.0001,1e-9),top=12,bottom=height-16;
+                const y=value=>bottom-((Number(value)-low)/spread)*(bottom-top);
+                const slot=width/bars.length,bodyWidth=Math.max(3,Math.min(9,slot*.62));
+                bars.forEach((bar,index)=>{
+                  const x=(index+.5)*slot,up=Number(bar.close)>=Number(bar.open),color=up?'#53d6a0':'#ff7b85';
+                  context.strokeStyle=color;context.fillStyle=color;context.lineWidth=2;
+                  context.beginPath();context.moveTo(x,y(bar.high));context.lineTo(x,y(bar.low));context.stroke();
+                  const candleTop=y(Math.max(Number(bar.open),Number(bar.close)));
+                  const candleBottom=y(Math.min(Number(bar.open),Number(bar.close)));
+                  context.fillRect(x-bodyWidth/2,candleTop,bodyWidth,Math.max(2,candleBottom-candleTop));
+                });
+                const indexByTime=new Map(bars.map((bar,index)=>[Number(bar.time),index]));
+                const pivots=(data.pivots||[]).map(point=>{
+                  const stamp=typeof point.timestamp==='number'?point.timestamp:Date.parse(point.timestamp);
+                  return {index:indexByTime.get(stamp),price:Number(point.price)};
+                }).filter(point=>Number.isInteger(point.index)&&Number.isFinite(point.price));
+                if(pivots.length>1){
+                  context.save();context.strokeStyle='#d7a9ff';context.lineWidth=3;context.beginPath();
+                  pivots.forEach((point,index)=>{const x=(point.index+.5)*slot,py=y(point.price);if(index===0)context.moveTo(x,py);else context.lineTo(x,py);});
+                  context.stroke();context.restore();
+                  pivots.forEach(point=>{context.fillStyle='#e8cfff';context.beginPath();context.arc((point.index+.5)*slot,y(point.price),4,0,Math.PI*2);context.fill();});
+                }
+                context.fillStyle='#b9cad8';context.font='bold 16px sans-serif';context.fillText('کندل و مسیر موج',10,18);
+              }catch(error){showChartError(error,'mini chart');throw error;}
             }
             function renderWaveWatchCard(symbolValue,data){
               const card=document.createElement('article');card.className='live-wave-card';
               const title=document.createElement('h5');title.textContent=symbolValue;
               const mini=document.createElement('canvas');mini.className='live-wave-mini';mini.width=640;mini.height=180;
               mini.setAttribute('role','img');mini.setAttribute('aria-label',symbolValue+' نمودار کوچک کندل و موج');
-              drawMiniChart(mini,data);
               const candles=Array.isArray(data.candles)?data.candles:[];
-              const waveMatch=phase.match(/WAVE[_ ]?([1-5])/);
+              const analysis=data.market_analysis||{},waveStructure=analysis.wave_structure||{},waves=data.elliott_waves||{};
+              const phase=String(waveStructure.phase||waves.phase||waves.pattern||'');
+              const lastCandle=candles[candles.length-1]||{};
+              const price=document.createElement('div');price.className='live-wave-meta';
+              price.textContent='آخرین قیمت: '+number(lastCandle.close);
+              try{drawMiniChart(mini,data);}catch(miniError){mini.setAttribute('aria-label',symbolValue+' مینی‌چارت با خطا: '+String(miniError.message||miniError));}
+              const waveMatch=phase.match(/WAVE[_ ]?([1-5])/i);
               const wave=document.createElement('div');wave.className='live-wave-meta';
-              wave.textContent='موج فعلی: '+(waveMatch?'W'+waveMatch[1]:(waves.phase||waves.pattern||'نامشخص'));
+              wave.textContent='موج فعلی: '+(waveMatch?'W'+waveMatch[1]:(waves.phase||waves.pattern||waveStructure.pattern||'نامشخص'));
               const fib=data.wave4_fibonacci||{},levels=fib.levels||{};
               const fibonacci=document.createElement('div');fibonacci.className='live-wave-meta';
               fibonacci.textContent=fib.status==='CONFIRMED'?'فیبوناچی W4 · 38.2% '+number(levels['0.382'])+' · 50% '+number(levels['0.5'])+' · 61.8% '+number(levels['0.618']):'فیبوناچی W4: تأیید نشده';
-              const divergence=((data.market_analysis||{}).direction||{}).divergence||{};
+              const divergence=(analysis.direction||{}).divergence||{};
               const div=document.createElement('div');div.className='live-wave-meta';
               div.textContent='واگرایی RSI: '+({BULLISH:'مثبت',BEARISH:'منفی',NONE:'شناسایی نشد'}[divergence.type]||'نامشخص');
               const action=document.createElement('button');action.type='button';action.textContent='نمایش روی نمودار بزرگ ↗';
               action.addEventListener('click',()=>{let opt=Array.from(symbol.options).find(item=>item.value===symbolValue);if(!opt){opt=document.createElement('option');opt.value=symbolValue;opt.textContent=symbolValue.replace(/USDT$/,'');symbol.appendChild(opt);}symbol.value=symbolValue;refresh(true);});
               card.append(title,mini,price,wave,fibonacci,div,action);return card;
             }
+            const waitForWaveSlot=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+            async function fetchWaveCard(symbolValue){
+              const controller=new AbortController();
+              const timeout=setTimeout(()=>controller.abort(),8000);
+              try{
+                const response=await fetch('/api/live-market-radar?symbol='+encodeURIComponent(symbolValue)+'&interval=5m',{cache:'no-store',signal:controller.signal});
+                const raw=await response.json();if(!response.ok)throw new Error(raw.error||('HTTP '+response.status));
+                return raw;
+              }finally{clearTimeout(timeout);}
+            }
             async function refreshWaveWatchlist(){
               const symbols=['BTCUSDT','ETHUSDT','SOLUSDT','XRPUSDT','LINKUSDT'];
-              const results=await Promise.all(symbols.map(async item=>{
-                try{
-                  const response=await fetch('/api/live-market-radar?symbol='+encodeURIComponent(item)+'&interval=5m',{cache:'no-store'});
-                  const data=await response.json();if(!response.ok)throw new Error(data.error||('HTTP '+response.status));
-                  return {symbol:item,data};
-                }catch(error){return {symbol:item,error:String(error.message||error)};}
-              }));
+              const results=[];
               waveWatchGrid.replaceChildren();
-              results.forEach(item=>{
-                if(item.data){waveWatchGrid.appendChild(renderWaveWatchCard(item.symbol,item.data));}
-                else{const card=document.createElement('article');card.className='live-wave-card';const title=document.createElement('h5');title.textContent=item.symbol;const note=document.createElement('p');note.className='live-wave-meta';note.textContent='داده در دسترس نیست: '+item.error;card.append(title,note);waveWatchGrid.appendChild(card);}
-              });
+              for(let index=0;index<symbols.length;index++){
+                const item=symbols[index];
+                if(index>0)await waitForWaveSlot(400);
+                try{
+                  const raw=await fetchWaveCard(item);
+                  const data=normalizeChartPayload(raw);
+                  const result={symbol:item,data};results.push(result);
+                  waveWatchGrid.appendChild(renderWaveWatchCard(item,data));
+                }catch(error){
+                  const result={symbol:item,error:String(error.name==='AbortError'?'Timeout after 8 seconds':(error.message||error))};results.push(result);
+                  const card=document.createElement('article');card.className='live-wave-card';const title=document.createElement('h5');title.textContent=item;const note=document.createElement('p');note.className='live-wave-meta';note.textContent='داده در دسترس نیست: '+result.error;card.append(title,note);waveWatchGrid.appendChild(card);
+                }
+              }
+              return results;
             }
             button.addEventListener('click',()=>refresh(true));
             customSearch.addEventListener('click',searchCustomSymbol);
@@ -10128,8 +11128,7 @@ async function loadBlofinInstruments(){
             symbol.addEventListener('change',()=>refresh(true));
             function scheduleRefresh(){if(timer!==null)clearInterval(timer);timer=setInterval(()=>refresh(false),interval.value==='1s'?5000:15000);}
             interval.addEventListener('change',()=>{scheduleRefresh();refresh(true);});
-            refresh(true);
-            refreshWaveWatchlist();
+            refresh(true).then(()=>refreshWaveWatchlist());
             scheduleRefresh();
             const waveWatchTimer=setInterval(refreshWaveWatchlist,30000);
             window.addEventListener('beforeunload',()=>{if(timer!==null)clearInterval(timer);clearInterval(waveWatchTimer);});
@@ -10233,9 +11232,9 @@ async function loadBlofinInstruments(){
           </script>
         </section>
         <section class="card" id="ai-dry-run-panel">
-          <h2>تست واقعی یکپارچگی Nemotron · بدون معامله</h2>
+          <h2>تست واقعی یکپارچگی ناظر Groq · بدون معامله</h2>
           <p class="muted">در این تست، درخواست واقعی و تازه به مدل انتخاب‌شده ارسال می‌شود؛ ورودی فقط یک سناریوی ساختگی BTC با ۱۲ فیلتر نمونه است، نه قیمت یا سیگنال زنده. قالب JSON، جهت LONG، نظر مدیریت ریسک و شناسه مدل بررسی می‌شود. حتی اگر مدل سناریو را تأیید کند، این خروجی اجازه ورود به Paper ندارد و هیچ پوزیشن یا سفارشی ساخته نمی‌شود. این تست از سهمیه API رایگان استفاده می‌کند.</p>
-          <button id="ai-dry-run-run" type="button">اجرای تست واقعی Nemotron (Dry-Run)</button>
+          <button id="ai-dry-run-run" type="button">اجرای تست واقعی Groq (Dry-Run)</button>
           <pre id="ai-dry-run-result" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
           <script>
           (function(){
@@ -10244,7 +11243,7 @@ async function loadBlofinInstruments(){
             if(!button||!output)return;
             button.addEventListener('click',async function(){
               button.disabled=true;
-              output.textContent='در حال ارسال سناریوی ساختگی به Nemotron و اعتبارسنجی پاسخ واقعی...';
+              output.textContent='در حال ارسال سناریوی ساختگی به Groq و اعتبارسنجی پاسخ واقعی...';
               try{
                 const response=await fetch('/api/ai/dry-run',{
                   method:'POST',
@@ -10383,6 +11382,47 @@ async function loadBlofinInstruments(){
           q.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();b.click();}});
         })();
         </script>
+        <section class="card" id="alpha-personality-panel">
+          <h2>شخصیت معاملاتی ALPHA</h2>
+          <p id="alpha-active-status" class="muted">در حال دریافت وضعیت از Turso...</p>
+          <div class="grid">
+            <div><strong>ترس و طمع بازار</strong><p id="alpha-fear-greed">UNAVAILABLE</p></div>
+            <div><strong>حافظه یادگیری Turso</strong><p id="alpha-learning-summary">UNAVAILABLE</p></div>
+          </div>
+          <p><strong>آخرین رأی‌های ناظر Groq</strong></p>
+          <ul id="alpha-groq-votes"><li>در انتظار داده معتبر</li></ul>
+          <p class="muted" id="alpha-observation">آخرین مشاهده ALPHA: UNAVAILABLE</p>
+        </section>
+        <script>
+        (async function(){
+          const el=id=>document.getElementById(id);
+          try {
+            const response=await fetch('/api/alpha/status',{cache:'no-store'});
+            const data=await response.json();
+            el('alpha-active-status').textContent=data.status==='OK'
+              ? ('ALPHA · '+(data.active?'فعال در چرخه اخیر Demo':'در چرخه اخیر فعال نیست'))
+              : 'وضعیت ALPHA/Turso در دسترس نیست: '+(data.error_type||data.status||'UNAVAILABLE');
+            const fg=data.fear_greed||{};
+            el('alpha-fear-greed').textContent=fg.status==='AVAILABLE'
+              ? (fg.index+'/100 · '+fg.label+' · '+((data.latest_observation||{}).symbol||''))
+              : 'UNAVAILABLE · شواهد کامل قیمت/حجم/Funding/واگرایی موجود نیست';
+            const memory=data.learning_memory||{};
+            el('alpha-learning-summary').textContent=memory.status==='AVAILABLE'
+              ? ('تصمیم‌ها '+memory.decision_count+' · نتایج نهایی '+memory.outcome_count+' · منتظر نتیجه '+memory.pending_outcome_count+' · صحت زنجیره '+(memory.integrity||{}).status)
+              : (memory.status||'UNAVAILABLE');
+            const votes=Array.isArray(data.groq_recent_votes)?data.groq_recent_votes:[];
+            const list=el('alpha-groq-votes');list.replaceChildren();
+            if(!votes.length){const li=document.createElement('li');li.textContent='رأی ثبت‌شده‌ای موجود نیست';list.appendChild(li);}
+            votes.forEach(v=>{const li=document.createElement('li');li.textContent=[v.model,v.decision,v.verified?'تأییدشده':'اعتبارسنجی‌نشده',v.reason].filter(Boolean).join(' · ');list.appendChild(li);});
+            const obs=data.latest_observation||{};
+            el('alpha-observation').textContent='آخرین مشاهده: '+(obs.symbol||'UNAVAILABLE')+' · '+(obs.profile_decision||'UNAVAILABLE')+' · '+(obs.observed_at_utc||'');
+          } catch(e) {
+            el('alpha-active-status').textContent='خطا در خواندن پنل ALPHA';
+            el('alpha-fear-greed').textContent='UNAVAILABLE';
+            el('alpha-learning-summary').textContent='UNAVAILABLE';
+          }
+        })();
+        </script>
         <section class="card" id="market-tools">
           <h2>ماشین‌حساب حرفه‌ای سناریوی Spot</h2>
           <p class="muted">محاسبهٔ سود/زیان فرضی Long بدون اهرم؛ زمان انتخابی فقط افق سناریو است، نه پیش‌بینی زمان سود.</p>
@@ -10448,6 +11488,38 @@ async function loadBlofinInstruments(){
     def do_POST(self):
         global SCAN_RUNNING
         route = urlparse(self.path).path
+        if route == "/api/blofin/demo-challenges/scan":
+            origin = self.headers.get("Origin", "")
+            request_host = self.headers.get("Host", "")
+            if not origin or urlparse(origin).netloc.lower() != request_host.lower():
+                return self._send(403, b'{"status":"FORBIDDEN","code":"SAME_ORIGIN_REQUIRED"}',
+                                  "application/json; charset=utf-8")
+            if "application/json" not in self.headers.get("Content-Type", "").lower():
+                return self._send(415, b'{"status":"JSON_REQUIRED"}', "application/json; charset=utf-8")
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except (TypeError, ValueError):
+                return self._send(400, b'{"status":"INVALID_CONTENT_LENGTH"}', "application/json; charset=utf-8")
+            if length <= 0 or length > 1024:
+                return self._send(413, b'{"status":"INVALID_PAYLOAD_SIZE"}', "application/json; charset=utf-8")
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("JSON object required")
+                report = scan_blofin_demo_challenges(
+                    _fetch_blofin_demo_public_page, activity_url=BLOFIN_ACTIVITY_URL, max_pages=30,
+                )
+                return self._send(200, json.dumps(report, ensure_ascii=False, default=str).encode(),
+                                  "application/json; charset=utf-8")
+            except (ValueError, UnicodeDecodeError) as exc:
+                return self._send(400, json.dumps({"status":"INVALID_REQUEST","message_fa":str(exc)},
+                                                   ensure_ascii=False).encode(), "application/json; charset=utf-8")
+            except Exception as exc:
+                return self._send(502, json.dumps({
+                    "status":"SCAN_UNAVAILABLE", "error_type":type(exc).__name__,
+                    "message_fa":"دریافت اطلاعات عمومی BloFin ناموفق بود؛ هیچ نتیجه‌ای به‌عنوان مسابقه فعال تأیید نمی‌شود.",
+                    "read_only":True, "orders_submitted":False, "registration_submitted":False,
+                }, ensure_ascii=False).encode(), "application/json; charset=utf-8")
         if route in {"/api/blofin-demo/manual-wave-order", "/api/blofin-demo/manual-wave-close"}:
             expected_token=os.getenv("BLOFIN_DASHBOARD_TOKEN","").strip()
             if not _blofin_dashboard_token_valid(self.headers.get("Authorization",""),expected_token):
@@ -10485,6 +11557,31 @@ async function loadBlofinInstruments(){
                     "environment":"BLOFIN_DEMO", "orders_submitted":"UNKNOWN",
                     "retry_allowed":False,
                 },ensure_ascii=False).encode(),"application/json; charset=utf-8")
+        if route == "/api/ai-copilot/chat":
+            origin = self.headers.get("Origin", "")
+            request_host = self.headers.get("Host", "")
+            if not origin or urlparse(origin).netloc.lower() != request_host.lower():
+                return self._send(403, b'{"status":"FORBIDDEN","code":"SAME_ORIGIN_REQUIRED"}', "application/json; charset=utf-8")
+            if "application/json" not in self.headers.get("Content-Type", "").lower():
+                return self._send(415, b'{"status":"JSON_REQUIRED"}', "application/json; charset=utf-8")
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except (TypeError, ValueError):
+                return self._send(400, b'{"status":"INVALID_CONTENT_LENGTH"}', "application/json; charset=utf-8")
+            if length <= 0 or length > 32768:
+                return self._send(413, b'{"status":"INVALID_PAYLOAD_SIZE"}', "application/json; charset=utf-8")
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("JSON object required")
+                answer = ai_copilot_chat(payload.get("message", ""), _ai_copilot_dashboard_context, client_key=self.client_address[0] if self.client_address else "unknown")
+                return self._send(200, json.dumps(answer, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+            except CopilotError as exc:
+                return self._send(exc.status, json.dumps({"status":"ERROR", "code":exc.code, "read_only":True, "orders_submitted":False}, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+            except (ValueError, UnicodeDecodeError):
+                return self._send(400, b'{"status":"INVALID_JSON"}', "application/json; charset=utf-8")
+            except Exception as exc:
+                return self._send(503, json.dumps({"status":"ERROR", "code":"COPILOT_UNAVAILABLE", "error_type":type(exc).__name__, "read_only":True, "orders_submitted":False}).encode(), "application/json; charset=utf-8")
         api_jobs_request = route == "/api/jobs"
         if api_jobs_request:
             route = "/scan"
@@ -10662,7 +11759,7 @@ async function loadBlofinInstruments(){
                     return self._send(503, b'{"status":"WORKER_START_FAILED"}', "application/json; charset=utf-8")
                 return self._send(202, json.dumps({
                     "status": "QUEUED", "job_id": job_id,
-                    "message_fa": "چرخه واقعی CHALLENGE_1_V2 در محیط BloFin Demo آغاز شد؛ ورود فقط با تأیید هر دو ناظر و کنترل‌های ریسک مجاز است.",
+                    "message_fa": "چرخه واقعی CHALLENGE_1_V2 در محیط BloFin Demo آغاز شد؛ ورود فقط با تأیید معتبر Groq و عبور از کنترل‌های مستقل ریسک مجاز است.",
                 }, ensure_ascii=False).encode(), "application/json; charset=utf-8")
 
             if route == "/api/blofin/demo/autopilot/control":
@@ -10726,6 +11823,12 @@ async function loadBlofinInstruments(){
                             "message_fa": "ذخیره‌سازی پایدار Turso برای چرخه V2 آماده نیست.",
                             "orders_submitted": False,
                         }, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+                    return self._send(410, json.dumps({
+                        "status": "RETIRED",
+                        "blocker": "GITHUB_ACTIONS_ONLY",
+                        "message_fa": "زمان‌بند قدیمی سرور غیرفعال است؛ چرخه CHALLENGE_1_V2 فقط از مسیر زمان‌بندی GitHub Actions اجرا می‌شود.",
+                        "orders_submitted": False,
+                    }, ensure_ascii=False).encode(), "application/json; charset=utf-8")
                 else:
                     readiness = _blofin_demo_execution_readiness()
                     if readiness.get("status") != "READY":
@@ -11051,7 +12154,7 @@ async function loadBlofinInstruments(){
                         JOBS.pop(oldest)
                     SCAN_QUEUE.put_nowait(task)
                     if route == "/scan":
-                        timer = threading.Timer(15.0, _expire_manual_scan_job, args=(job_id,))
+                        timer = threading.Timer(float(JOB_LEASE_SECONDS), _expire_manual_scan_job, args=(job_id,))
                         timer.daemon = True
                         timer.start()
             if api_jobs_request:
@@ -11074,7 +12177,7 @@ async function loadBlofinInstruments(){
                     "<p><a href='/'>بازگشت به داشبورد</a></p>"
                     "<script>(function(){const id='" + job_id + "',state=document.getElementById('futures-state'),report=document.getElementById('futures-report'),out=document.getElementById('futures-result');"
                     "function addLine(label,value){const row=document.createElement('p'),strong=document.createElement('strong'),span=document.createElement('span');strong.textContent=label+'： ';span.textContent=value===null||value===undefined||value===''?'—':String(value);row.appendChild(strong);row.appendChild(span);report.appendChild(row);}"
-                    "async function poll(){try{const r=await fetch('/jobs/'+id,{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();"
+                    "async function poll(){try{const r=await fetch('/jobs/'+id,{cache:'no-store'});if(r.status===404){document.getElementById('state').textContent='شناسهٔ کار در این نمونهٔ سرور پیدا نشد؛ احتمالاً فرایند Render بازراه‌اندازی شده است. اسکن تازه لازم است.';return;}if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();"
                     "if(j.status==='completed'){const p=j.result||{},c=p.cycle||{},f=p.report_fa||{},s=p.futures_state||{},a=s.account||{},risk=s.risk_controls||{};"
                     "state.textContent='چرخه تکمیل شد؛ نتیجه در گزارش فارسی آمده است.';report.replaceChildren();"
                     "addLine('نتیجه',f.status||c.status_fa||'نامشخص');addLine('تصمیم',f.decision||c.decision_fa||'نامشخص');addLine('جهت',f.direction||c.direction_fa||'بدون معامله');"
@@ -11097,14 +12200,16 @@ async function loadBlofinInstruments(){
                 "<section class='card'><h3>کف و سقف در بازه‌های مختلف</h3><div id='timeframe-range-table'></div><p id='candle-age-note' class='muted'></p></section>"
                 "<section class='card'><h3>نمای کلی بازار و نمودار</h3><div id='market-summary' class='grid'></div>"
                 "<div id='range-table'></div><canvas id='candles' width='1000' height='320'></canvas></section>"
-                "<section class='card'><h3>Market Intelligence · DEX و مشتقات</h3><div id='mi-summary' class='grid'></div><div id='mi-notes' class='muted'></div></section>"
-                "<section class='card'><h3>۱۲ فیلتر</h3><div id='gate-table'></div></section>"
+                "<section class='card'><h3>هوش بازار · تفکیک منابع</h3><div id='mi-summary'></div><div id='mi-notes' class='muted'></div></section>"
+                "<section class='card'><h3>۱۲ فیلتر تأیید</h3><p class='muted'>سبز: تأیید شد · قرمز: رد شد · خاکستری: داده دریافت نشد.</p><div id='gate-table'></div></section>"
+                "<section class='card'><h3>موارد دریافت‌نشده</h3><div id='missing-data'></div></section>"
+                "<section class='card'><h3>خلاصه نتیجه اسکن</h3><p id='scan-status-explanation' aria-live='polite'></p><div id='scan-summary' class='grid'></div></section>"
                 "<section class='card'><h3>خلاصه نتیجه اسکن</h3><div id='scan-summary' class='grid'></div></section><p><a href='/'>بازگشت</a></p>"
                 "<script>const job='" + job_id + "';"
                 "function cell(tag,text){const e=document.createElement(tag);e.textContent=text??'UNKNOWN';return e;}"
                 "function table(container,headers,rows){const t=document.createElement('table'),h=document.createElement('thead'),hr=document.createElement('tr');headers.forEach(v=>hr.appendChild(cell('th',v)));h.appendChild(hr);t.appendChild(h);const b=document.createElement('tbody');rows.forEach(row=>{const tr=document.createElement('tr');row.forEach(v=>tr.appendChild(cell('td',v)));b.appendChild(tr);});t.appendChild(b);container.replaceChildren(t);}"
                 "function renderMarket(m){const box=document.getElementById('market-summary');"
-                "const items=[['وضعیت دارایی',m.asset_regime],['رژیم معیار',m.benchmark_regime],['قیمت آخر',m.current_price],['سن کندل (ساعت)',m.candle_age_hours],['وضعیت کف/سقف',m.status],['الگوی هندسی',(m.chart_pattern||{}).pattern||'نامشخص'],['وضعیت الگو',(m.chart_pattern||{}).status||'UNKNOWN'],['تأیید شکست با حجم',(m.chart_pattern||{}).breakout_confirmation||'UNKNOWN'],['حجم شکست / میانه ۲۰ کندل',(m.chart_pattern||{}).breakout_volume_ratio||'UNKNOWN']];"
+                "const items=[['وضعیت دارایی',displayFa(m.asset_regime)],['رژیم معیار',displayFa(m.benchmark_regime)],['قیمت آخر',displayFa(m.current_price)],['سن کندل (ساعت)',displayFa(m.candle_age_hours)],['وضعیت کف/سقف',displayFa(m.status)],['الگوی هندسی',displayFa((m.chart_pattern||{}).pattern)],['وضعیت الگو',displayFa((m.chart_pattern||{}).status)],['تأیید شکست با حجم',displayFa((m.chart_pattern||{}).breakout_confirmation)],['حجم شکست / میانه ۲۰ کندل',displayFa((m.chart_pattern||{}).breakout_volume_ratio)]];"
                 "box.replaceChildren();items.forEach(([k,v])=>{const d=document.createElement('div');d.className='metric';d.appendChild(cell('span',k));const strong=cell('strong',v);d.appendChild(strong);box.appendChild(d);});"
                 "const labels={'7':'۷ روز','30':'۳۰ روز','90':'۹۰ روز','365':'۳۶۵ روز'};"
                 "const rows=Object.entries(m.ranges||{}).map(([k,v])=>[labels[k]||k,v.status,v.low,v.high,v.candle_count,v.coverage_pct]);"
@@ -11113,16 +12218,20 @@ async function loadBlofinInstruments(){
                 "if(!bars.length){ctx.fillStyle='#f59e0b';ctx.fillText('تاریخچه OHLC برای نمودار موجود نیست',20,30);return;}"
                 "const lo=Math.min(...bars.map(x=>x.low)),hi=Math.max(...bars.map(x=>x.high)),span=Math.max(hi-lo,1e-12),pad=20,w=(canvas.width-2*pad)/bars.length;"
                 "bars.forEach((x,i)=>{const cx=pad+i*w+w/2,y=v=>canvas.height-pad-(v-lo)/span*(canvas.height-2*pad);const up=x.close>=x.open;ctx.strokeStyle=up?'#22c55e':'#ef4444';ctx.fillStyle=ctx.strokeStyle;ctx.beginPath();ctx.moveTo(cx,y(x.high));ctx.lineTo(cx,y(x.low));ctx.stroke();const top=y(Math.max(x.open,x.close)),bottom=y(Math.min(x.open,x.close));ctx.fillRect(cx-w*.32,top,Math.max(1,w*.64),Math.max(1,bottom-top));});const shape=m.chart_pattern||{};if(shape.status==='FORMING'||shape.status==='BREAKOUT_UP'||shape.status==='BREAKOUT_DOWN'){const drawLine=(line,color)=>{if(!line)return;ctx.save();ctx.strokeStyle=color;ctx.lineWidth=2;ctx.setLineDash([7,5]);ctx.beginPath();ctx.moveTo(pad+(line.start_index+.5)*w,y(line.start_price));ctx.lineTo(pad+(line.end_index+.5)*w,y(line.end_price));ctx.stroke();ctx.restore();};drawLine(shape.upper_line,'#ffc66d');drawLine(shape.lower_line,'#72a7ff');(shape.pivots||[]).forEach(p=>{ctx.fillStyle=p.kind==='HIGH'?'#ffc66d':'#72a7ff';ctx.beginPath();ctx.arc(pad+(p.index+.5)*w,y(p.price),4,0,Math.PI*2);ctx.fill();});ctx.fillStyle='#edf4fb';ctx.fillText('Triangle: '+(shape.status||'UNKNOWN')+' / '+(shape.breakout||'NO BREAKOUT'),pad,16);}}"
-                "function renderTimeframes(rows){const labels={'1h':'۱ ساعت','6h':'۶ ساعت','12h':'۱۲ ساعت','1d':'۱ روز','1w':'۱ هفته','1mo':'۱ ماه'};const data=Object.entries(rows||{}).map(([k,v])=>[labels[k]||k,v.status==='KNOWN'?'کامل':v.status==='PARTIAL'?'ناقص':'ناموجود',v.low,v.high,v.bar_count+'/'+v.expected_bars,v.coverage_pct===undefined?'—':v.coverage_pct+'%',v.age_hours===null||v.age_hours===undefined?'—':v.age_hours+' ساعت']);table(document.getElementById('timeframe-range-table'),['بازه','وضعیت داده','کف','سقف','تعداد کندل','پوشش','سن آخرین کندل'],data);}"
+                "function renderTimeframes(rows){const labels={'1h':'۱ ساعت','6h':'۶ ساعت','12h':'۱۲ ساعت','1d':'۱ روز','1w':'۱ هفته','1mo':'۱ ماه'};const data=Object.entries(rows||{}).map(([k,v])=>[labels[k]||k,v.status==='KNOWN'?'کامل':v.status==='PARTIAL'?'ناقص':'داده دریافت نشد',displayFa(v.low),displayFa(v.high),v.bar_count+'/'+v.expected_bars,v.coverage_pct===undefined?'—':v.coverage_pct+'%',v.age_hours===null||v.age_hours===undefined?'—':v.age_hours+' ساعت']);table(document.getElementById('timeframe-range-table'),['بازه','وضعیت داده','کف','سقف','تعداد کندل','پوشش','سن آخرین کندل'],data);}"
                 "function renderDiagnosis(d){const title=document.getElementById('diagnosis-title'),head=document.getElementById('diagnosis-headline');title.textContent='تشخیص نهایی · '+(d.coin_name||'رمزارز')+' ('+(d.symbol||'')+')';head.replaceChildren(cell('strong',d.final_recommendation||'تشخیص در دسترس نیست'),cell('div','وضعیت کلی: '+(d.overall_signal_fa||'خنثی')+' · '+(d.explanation||'')));const makeCard=(label,item)=>{const box=document.createElement('div');box.className='metric';box.appendChild(cell('strong',label));box.appendChild(cell('div',item.action_fa||'ناموجود'));(item.reasons||[]).forEach(reason=>{const p=cell('p','• '+reason);box.appendChild(p);});return box;};document.getElementById('diagnosis-short').replaceChildren(makeCard('تصمیم کوتاه‌مدت',d.short_term||{}));document.getElementById('diagnosis-long').replaceChildren(makeCard('تصمیم بلندمدت / نگهداری',d.long_term||{}));const list=document.createElement('ul');(d.blockers||[]).forEach(row=>{const li=cell('li',(row.name?row.name+' — ':'')+row.reason+' ['+row.status+']');list.appendChild(li);});const reasons=document.getElementById('diagnosis-reasons');reasons.replaceChildren(cell('h4','چرا خرید توصیه می‌شود یا نمی‌شود؟'),list);document.getElementById('candle-age-note').textContent=d.candle_age_text||'سن کندل در دسترس نیست.';}"
-                "function renderMarketIntelligence(m){const d=m.dex_screener||{},c=m.coinglass||{},s=m.scoring||{};"
-                "const w=c.whale_intelligence||{};const items=[['وضعیت کلی',m.status],['توکن DEX',(d.token_name||'')+' '+(d.token_symbol||'')],['نقدینگی DEX (USD)',d.liquidity_usd],['حجم DEX در ۲۴ ساعت (USD)',d.volume_24h_usd],['سهم تعداد تراکنش خرید %',d.buy_transaction_share_pct],['تعداد تراکنش ۲۴ ساعت',d.total_transactions_24h],['عمر جفت‌ارز (ساعت)',d.pair_age_hours],['وضعیت CoinGlass',c.status],['Funding میانه %',c.funding_median_pct],['تعداد صرافی‌های Funding',c.funding_exchange_count],['Open Interest (USD)',c.open_interest_usd],['تغییر OI در ۲۴ ساعت %',c.open_interest_change_24h_pct],['وضعیت Whale API',w.status],['پوزیشن‌های نهنگ Hyperliquid',w.position_count],['کیف‌پول‌های نهنگ',w.wallet_count],['ارزش پوزیشن لانگ (USD)',w.long_notional_usd],['ارزش پوزیشن شورت (USD)',w.short_notional_usd],['خالص مواجهه جهت‌دار (USD)',w.net_directional_notional_usd],['هشدارهای ورود',w.open_alert_count],['هشدارهای خروج',w.close_alert_count],['تعدیل امتیاز تأیید',s.confirmation_adjustment],['تعدیل امتیاز ریسک',s.risk_adjustment],['فشار DEX',s.dex_flow_bias],['ازدحام مشتقات',s.coinglass_crowding]];const box=document.getElementById('mi-summary');box.replaceChildren();items.forEach(([k,v])=>{const d=document.createElement('div');d.className='metric';d.appendChild(cell('span',k));d.appendChild(cell('strong',v===null||v===undefined?'ناموجود':v));box.appendChild(d);});const whaleWallets=(w.positions||[]).slice(0,5).map(x=>'نهنگ '+(x.wallet||'آدرس نامشخص')+' · '+x.direction+' · '+(x.position_value_usd??'—')+' USD · اهرم '+(x.leverage??'—')+'x · PnL '+(x.unrealized_pnl_usd??'—'));const whaleAlerts=(w.alerts||[]).slice(0,5).map(x=>'هشدار '+x.action+' '+x.direction+' · '+(x.wallet||'آدرس نامشخص')+' · '+(x.position_value_usd??'—')+' USD');const notes=[...(s.notes||[]),d.reason,c.reason,w.reason,w.coverage,...whaleWallets,...whaleAlerts,m.disclaimer].filter(Boolean);document.getElementById('mi-notes').textContent=notes.join(' · ')||'دادهٔ تکمیلی خاصی از منابع بیرونی گزارش نشده است.';}"
+                "const statusFa=v=>({PASS:'تأیید شد',FAIL:'رد شد',UNKNOWN:'داده کافی نیست',NOT_AVAILABLE:'داده دریافت نشد',PARTIAL:'تحلیل نیمه‌کامل',NO_TRADE:'فعلاً معامله نکن',KNOWN:'داده کامل'}[String(v||'').toUpperCase()]||v||'داده دریافت نشد');"
+                "const displayFa=v=>{if(v===null||v===undefined||v==='')return 'داده دریافت نشد';const key=String(v).toUpperCase();if(['NOT_AVAILABLE','UNKNOWN','PARTIAL','NO_TRADE','PASS','FAIL','KNOWN'].includes(key))return statusFa(key);return v;};"
+                "const filterLabels={trend:'روند بازار',momentum:'شتاب قیمت',relative_strength:'قدرت نسبی',volume_confirmation:'تأیید حجم',buy_sell_pressure:'فشار خرید و فروش',capital_flow:'جریان سرمایه',whale_activity:'فعالیت نهنگ‌ها',liquidity_depth:'عمق نقدینگی',market_integrity:'سلامت بازار',contract_security:'امنیت قرارداد',holder_distribution:'توزیع دارندگان',market_regime_validation:'تأیید وضعیت کلی بازار'};"
+                "function germanyTime(value){if(!value)return 'زمان ثبت نشده';const d=new Date(value);if(Number.isNaN(d.getTime()))return String(value);return d.toLocaleString('fa-IR',{timeZone:'Europe/Berlin',dateStyle:'short',timeStyle:'medium'})+' وقت آلمان (CET/CEST)';}"
+                "function renderGates(gates){const root=document.getElementById('gate-table');if(!root)return;const rows=Array.isArray(gates)?gates:Object.entries(gates||{}).map(([key,value])=>typeof value==='object'?{filter_id:key,...value}:{filter_id:key,status:value});const byId=new Map();rows.forEach(g=>{if(!g||typeof g!=='object')return;const key=String(g.filter_id||g.gate_id||g.id||g.name||'').toLowerCase();if(key)byId.set(key,g);});const ids=Object.keys(filterLabels),grid=document.createElement('div');grid.className='grid';grid.style.gridTemplateColumns='repeat(auto-fit,minmax(220px,1fr))';const missing=[];ids.forEach((id,index)=>{const g=byId.get(id)||rows[index]||{},raw=String(g.status||g.result||g.status_code||'UNKNOWN').toUpperCase(),pass=raw==='PASS',fail=raw==='FAIL',card=document.createElement('article');card.className='metric';card.style.borderColor=pass?'#278b68':fail?'#a94350':'#667085';const badge=cell('span',pass?'🟢 تأیید شد':fail?'🔴 رد شد':'⚪ داده دریافت نشد');badge.style.color=pass?'#53d6a0':fail?'#ff7b85':'#aab4c3';card.append(cell('strong',(index+1)+'. '+filterLabels[id]),badge,cell('p',g.reason_fa||g.reason||(pass?'شواهد این فیلتر تأیید شده است.':fail?'شرط لازم این فیلتر رد شده است.':'برای این فیلتر شواهد معتبر دریافت نشده است.')));grid.appendChild(card);if(!pass&&!fail)missing.push(filterLabels[id]+': '+(g.reason_fa||g.reason||'شواهد دریافت نشده'));});root.replaceChildren(grid);const missingRoot=document.getElementById('missing-data');if(missingRoot){const details=document.createElement('details'),summary=cell('summary','📋 موارد دریافت‌نشده در این اسکن (کلیک برای مشاهده)'),list=document.createElement('ul');details.appendChild(summary);missing.forEach(x=>list.appendChild(cell('li',x)));if(!missing.length)list.appendChild(cell('li','برای ۱۲ فیلتر مورد دریافت‌نشده‌ای ثبت نشده است.'));details.appendChild(list);missingRoot.replaceChildren(details);}}"
+                "function renderMarketIntelligence(m){const d=m.dex_screener||{},c=m.coinglass||{},w=c.whale_intelligence||{},s=m.scoring||{},root=document.getElementById('mi-summary');root.replaceChildren();const groups=[['منبع DEX',d.status||m.status,[['نام توکن',(d.token_name||'')+' '+(d.token_symbol||'')],['نقدینگی (دلار)',d.liquidity_usd],['حجم ۲۴ساعته (دلار)',d.volume_24h_usd],['سهم خرید (%)',d.buy_transaction_share_pct],['تعداد معاملات',d.total_transactions_24h],['عمر جفت‌ارز (ساعت)',d.pair_age_hours]]],['مشتقات و CoinGlass',c.status,[['Funding میانه (%)',c.funding_median_pct],['تعداد صرافی‌های Funding',c.funding_exchange_count],['ارزش قراردادهای باز (دلار)',c.open_interest_usd],['تغییر OI در ۲۴ ساعت (%)',c.open_interest_change_24h_pct]]],['فعالیت نهنگ‌ها',w.status,[['پوزیشن‌های نهنگ',w.position_count],['کیف‌پول‌های نهنگ',w.wallet_count],['ارزش پوزیشن لانگ (دلار)',w.long_notional_usd],['ارزش پوزیشن شورت (دلار)',w.short_notional_usd],['خالص مواجهه جهت‌دار (دلار)',w.net_directional_notional_usd]]]];const missing=[];groups.forEach(([title,status,items])=>{const section=document.createElement('section');section.className='card';section.style.margin='10px 0';section.appendChild(cell('h3',title+' · '+statusFa(status)));const grid=document.createElement('div');grid.className='grid';items.forEach(([label,value])=>{const absent=value===null||value===undefined||value===''||String(value).toUpperCase()==='NOT_AVAILABLE'||String(value).toUpperCase()==='UNKNOWN';if(absent){missing.push(title+'، '+label);return;}const metric=document.createElement('div');metric.className='metric';metric.append(cell('span',label),cell('strong',value));grid.appendChild(metric);});section.appendChild(grid);root.appendChild(section);});const notes=[...(s.notes||[]),d.reason,c.reason,w.reason,w.coverage,m.disclaimer].filter(Boolean);document.getElementById('mi-notes').textContent=notes.join(' · ')||'توضیح تکمیلی از منابع دریافت نشده است.';const missingRoot=document.getElementById('missing-data');if(missingRoot&&missing.length){let details=missingRoot.querySelector('details');if(!details){details=document.createElement('details');details.appendChild(cell('summary','📋 موارد دریافت‌نشده در این اسکن (کلیک برای مشاهده)'));details.appendChild(document.createElement('ul'));missingRoot.appendChild(details);}const list=details.querySelector('ul');missing.forEach(x=>list.appendChild(cell('li',x)));}}"
                 "window.CryptoRadar.scanning('radar-asset-scan', 'در حال جمع‌آوری داده و اجرای فیلترهای تحلیلی...');"
-                "let pollAttempts=0;const pollStarted=Date.now();async function poll(){try{const controller=new AbortController(),requestTimer=setTimeout(()=>controller.abort(),4000);const r=await fetch('/jobs/'+job,{cache:'no-store',signal:controller.signal});clearTimeout(requestTimer);if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();pollAttempts=0;document.getElementById('state').textContent=j.status;"
-                "if(j.status==='completed'){const s=j.result||{};if(s.fast_asset_scan){const f=s.fast_scan||{},box=document.getElementById('scan-summary');window.CryptoRadar.update('radar-asset-scan',[{symbol:f.symbol||s.asset,name:f.token_name,signal:'NO_TRADE'}],{state:'complete',caption:'اسکن سریع Gem Hunter V3 · پژوهشی و فقط‌خواندنی'});document.getElementById('state').textContent=f.message_fa||'تحلیل سریع تکمیل شد.';const rows=[['توکن',(f.token_name||'نامشخص')+' ('+(f.symbol||'—')+')'],['قیمت USD',f.price_usd],['نقدینگی USD',f.liquidity_usd],['حجم ۲۴ ساعت USD',f.volume_24h_usd],['امتیاز فرصت',f.opportunity_score],['امتیاز ریسک',f.risk_score],['فاز پامپ/دامپ',f.pump_phase_fa],['قیمت ابطال سناریو USD',f.risk_invalidation_price_usd],['خط قرمز امنیتی',f.red_flag_fa],['جریان نهنگ‌ها',(f.whale_flow||{}).message_fa],['مجوز معامله','NO_TRADE · هیچ سفارشی ارسال نشد']];box.replaceChildren();rows.forEach(([k,v])=>{const d=document.createElement('div');d.className='metric';d.appendChild(cell('span',k));d.appendChild(cell('strong',v===null||v===undefined?'ناموجود':v));box.appendChild(d);});document.getElementById('diagnosis-title').textContent='گزارش اسکن سریع اختصاصی دارایی';document.getElementById('diagnosis-headline').textContent='وضعیت: '+f.status+' · فقط پژوهشی';document.getElementById('diagnosis-reasons').textContent='اطلاعات نهنگ‌ها و امنیت مستقل در این مسیر سریع ممکن است ناموجود باشد؛ UNKNOWN به معنی PASS نیست.';return;}window.CryptoRadar.update('radar-asset-scan',[{symbol:s.symbol||s.asset,name:s.coin_name,signal:s.signal}],{state:'complete',caption:'نتیجهٔ واقعی موتور تحلیل: '+String(s.signal||'UNKNOWN')+' · امتیاز تأیید به‌تنهایی مجوز ورود نیست.'});renderDiagnosis(j.result.diagnosis||{});renderTimeframes(j.result.timeframe_ranges||{});renderMarket(j.result.market_overview||{});renderMarketIntelligence(j.result.market_intelligence||{});renderGates(j.result.gates);const s=j.result,box=document.getElementById('scan-summary');const items=[['نام ارز',s.coin_name||s.asset],['نماد',s.symbol||'—'],['وضعیت',((s.diagnosis||{}).overall_signal_fa)||s.signal],['امتیاز خام تأیید (مجوز ورود نیست)',s.confirmation_score],['امتیاز ریسک',s.estimated_risk_score],['رتبه فرصت',s.opportunity_rank],['خلاصه',s.summary_fa]];box.replaceChildren();items.forEach(([k,v])=>{const d=document.createElement('div');d.className='metric';d.appendChild(cell('span',k));d.appendChild(cell('strong',v));box.appendChild(d);});return;}"
+                "let pollAttempts=0;const pollStarted=Date.now();async function poll(){try{const controller=new AbortController(),requestTimer=setTimeout(()=>controller.abort(),4000);const r=await fetch('/jobs/'+job,{cache:'no-store',signal:controller.signal});clearTimeout(requestTimer);if(!r.ok)throw new Error('HTTP '+r.status);const j=await r.json();pollAttempts=0;document.getElementById('state').textContent='وضعیت: '+String(j.status||'UNKNOWN').toUpperCase()+' · '+(j.message_fa||j.progress_fa||'پیگیری خودکار ادامه دارد');"
+                "if(['completed','partial'].includes(String(j.status||'').toLowerCase())){const s=j.result||{};const partial=String(s.status||j.status||'').toUpperCase()==='PARTIAL'||String(j.status||'').toLowerCase()==='partial';document.getElementById('scan-status-explanation').textContent=partial?'تحلیل نیمه‌کامل است: بخشی از داده‌های DEX دریافت شد، اما داده‌های کندلی یا تأیید مستقل و مشتقات کامل نیستند؛ بنابراین فعلاً معامله‌ای مجاز نیست.':'تحلیل دریافت شد؛ وضعیت معامله فقط بر اساس شواهد معتبر و فیلترهای تأیید نمایش داده می‌شود.';window.CryptoRadar.update('radar-asset-scan',[{symbol:s.symbol||s.asset,name:s.coin_name,signal:s.signal||'NO_TRADE'}],{state:'complete',caption:partial?'تحلیل نیمه‌کامل · فعلاً معامله نکن':'تحلیل تکمیل شد · وضعیت بر اساس شواهد ثبت‌شده'});renderDiagnosis(s.diagnosis||{});renderTimeframes(s.timeframe_ranges||{});renderMarket(s.market_overview||{});renderMarketIntelligence(s.market_intelligence||{});renderGates(s.gates);const box=document.getElementById('scan-summary');const items=[['نام ارز',s.coin_name||s.asset],['نماد',s.symbol||'—'],['وضعیت',((s.diagnosis||{}).overall_signal_fa)||s.signal],['امتیاز خام تأیید (مجوز ورود نیست)',s.confirmation_score],['امتیاز ریسک',s.estimated_risk_score],['رتبه فرصت',s.opportunity_rank],['خلاصه',s.summary_fa]];box.replaceChildren();items.forEach(([k,v])=>{const d=document.createElement('div');d.className='metric';d.appendChild(cell('span',k));d.appendChild(cell('strong',v));box.appendChild(d);});return;}"
                 "if(j.status==='failed'){const state=document.getElementById('state');state.textContent=j.message_fa||('اسکن ناموفق بود: '+j.error);window.CryptoRadar.error('radar-asset-scan',j.message_fa||'اسکن کامل نشد؛ هیچ سیگنال خرید یا فروشی ثبت نشده است.');const back=document.createElement('a');back.href='/';back.textContent='بازگشت سریع به داشبورد';state.appendChild(document.createTextNode(' '));state.appendChild(back);return;}"
-                "if(Date.now()-pollStarted>=15000){const state=document.getElementById('state');state.textContent='مهلت پیگیری ۱۵ ثانیه‌ای تمام شد؛ اسکن متوقف شد. ';const back=document.createElement('a');back.href='/';back.textContent='بازگشت سریع به داشبورد';state.appendChild(back);return;}"
-                "}catch(e){pollAttempts+=1;const elapsed=Date.now()-pollStarted;if(elapsed>=15000){const state=document.getElementById('state');state.textContent='مهلت بازیابی ارتباط تمام شد؛ نتیجه در دسترس نیست. ';const back=document.createElement('a');back.href='/';back.textContent='بازگشت سریع به داشبورد';state.appendChild(back);return;}const delay=Math.min(30000,2500*Math.pow(2,Math.min(pollAttempts,4)));document.getElementById('state').textContent='ارتباط موقتاً قطع شد؛ تلاش مجدد خودکار برای همان شناسه در '+Math.ceil(delay/1000)+' ثانیه...';setTimeout(poll,delay);return;}"
+                "document.getElementById('state').textContent='اسکن هنوز در سرور در حال اجراست؛ پیگیری خودکار ادامه دارد.';"
+                "}catch(e){pollAttempts+=1;const delay=Math.min(30000,2500*Math.pow(2,Math.min(pollAttempts,4)));document.getElementById('state').textContent='خطای دقیق پیگیری '+String(e&&e.name||'Error')+': '+String(e&&e.message||e)+' · تلاش مجدد برای همین شناسه در '+Math.ceil(delay/1000)+' ثانیه';setTimeout(poll,delay);return;}"
                 "setTimeout(poll,2500);}poll();</script>"
             )
             return self._send(202, _page(body, "Scan Running"))
@@ -11205,6 +12314,10 @@ def _blofin_demo_next_scan_after_cycle(
     return delay_seconds, target.isoformat()
 
 def _blofin_demo_autopilot_worker(max_cycles: int | None = None) -> None:
+    if os.getenv("CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED", "").strip().lower() == "true":
+        with LOCK:
+            BLOFIN_AUTOPILOT_STATE.update({"enabled": False, "status": "V2_EXCLUSIVE", "execution_profile": "CHALLENGE_1_V2"})
+        return
     """Run Challenge 1 on BloFin Demo; max_cycles enables safe scheduled one-shot runs."""
     interval_seconds = 300
     raw_symbols = os.getenv(
@@ -11643,6 +12756,10 @@ def _schedule_blofin_demo_startup_recovery() -> None:
 
 
 def _start_blofin_demo_autopilot() -> None:
+    if os.getenv("CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED", "").strip().lower() == "true":
+        with LOCK:
+            BLOFIN_AUTOPILOT_STATE.update({"enabled": False, "status": "V2_EXCLUSIVE", "execution_profile": "CHALLENGE_1_V2", "interval_seconds": 600})
+        return
     """Start the in-web worker only in WEB role; API and WORKER roles stay separate."""
     global BLOFIN_AUTOPILOT_THREAD
     role = os.getenv("BLOFIN_DEMO_AUTOPILOT_ROLE", "WEB").strip().upper() or "WEB"
@@ -11754,12 +12871,13 @@ def _queue_blofin_completed_job_reports(job_id: str, instrument_id: str) -> dict
 
 def _run_challenge1_supervisor_reviews(
     analysis: Any, asset: AssetSpec, *, signal_id: str | None = None,
+    single_reviewer: bool = True,
 ) -> dict[str, Any]:
-    """Compatibility wrapper around the shared two-reviewer approval contract."""
+    """Use Groq as the sole Challenge 1 entry reviewer."""
     return run_challenge1_v2_supervisor_reviews(
         analysis, asset, signal_id=signal_id,
-        primary_reviewer=run_free_ai_second_opinion,
         second_reviewer=run_independent_ai_supervisor,
+        single_reviewer=True,
     )
 
 def _blofin_manual_decimal(value: Any, field_name: str) -> Decimal:
@@ -12945,9 +14063,8 @@ def _blofin_activity_journal_snapshot(job_id: str, instrument_id: str, job: dict
         {},
     )
 
-    # The successful execution result keeps a compact primary ai_review for the UI,
-    # while the full two-reviewer council stays at the job root. Prefer the complete
-    # reviewer records and preserve both independently in the activity journal.
+    # The successful execution result keeps a compact primary ai_review for the UI.
+    # Preserve the actual Groq reviewer record; never invent a second reviewer.
     raw_reviews = result.get("ai_reviews") if isinstance(result.get("ai_reviews"), list) else (
         current.get("ai_reviews") if isinstance(current.get("ai_reviews"), list) else []
     )
@@ -12957,8 +14074,8 @@ def _blofin_activity_journal_snapshot(job_id: str, instrument_id: str, job: dict
         )
         if fallback:
             raw_reviews = [{
-                "reviewer_id": fallback.get("reviewer_id") or "nemotron",
-                "actor": "Nemotron Supervisor",
+                "reviewer_id": fallback.get("reviewer_id") or "groq",
+                "actor": "Groq Sole Supervisor",
                 "review": fallback,
             }]
 
@@ -12969,9 +14086,8 @@ def _blofin_activity_journal_snapshot(job_id: str, instrument_id: str, job: dict
         review = item.get("review") if isinstance(item.get("review"), dict) else item
         reviewer_id = str(item.get("reviewer_id") or review.get("reviewer_id") or "")
         actor = str(item.get("actor") or (
-            "Nemotron Supervisor" if reviewer_id == "nemotron" else
-            "Second AI Supervisor" if reviewer_id == "second_ai" else
-            "AI Supervisor"
+            "Groq Sole Supervisor" if reviewer_id == "groq" else
+            "Legacy Reviewer"
         ))
         request_attempted = review.get("request_attempted")
         review_status = str(review.get("status") or "UNKNOWN").upper()
@@ -13000,8 +14116,7 @@ def _blofin_activity_journal_snapshot(job_id: str, instrument_id: str, job: dict
 
     present_reviewers = {item["reviewer_id"] for item in ai_reviews if item.get("reviewer_id")}
     for reviewer_id, actor in (
-        ("nemotron", "Nemotron Supervisor"),
-        ("second_ai", "Second AI Supervisor"),
+        ("groq", "Groq Sole Supervisor"),
     ):
         if reviewer_id not in present_reviewers:
             ai_reviews.append({
@@ -13028,10 +14143,10 @@ def _blofin_activity_journal_snapshot(job_id: str, instrument_id: str, job: dict
     consensus = {
         key: raw_consensus.get(key)
         for key in (
-            "status", "primary_status", "second_status",
-            "primary_verified", "second_verified",
-            "primary_approved", "second_approved",
-            "two_reviewer_approval", "decision",
+            "status", "reviewer_id", "reviewer_status",
+            "reviewer_verified", "provider_is_groq", "model_is_groq_allowlisted",
+            "reviewer_approved", "single_groq_reviewer_approval",
+            "single_reviewer_approval", "entry_gate_enforced", "decision",
         )
         if key in raw_consensus
     }
@@ -13040,10 +14155,10 @@ def _blofin_activity_journal_snapshot(job_id: str, instrument_id: str, job: dict
         consensus.get("status") or ("NOT_CALLED" if all_not_called else "NOT_COMPARABLE")
     ).upper()
     ai_status = (
-        "APPROVED_BY_BOTH"
-        if consensus.get("two_reviewer_approval") is True
-        and consensus.get("primary_verified") is True
-        and consensus.get("second_verified") is True
+        "APPROVED_BY_GROQ"
+        if consensus.get("single_reviewer_approval") is True
+        and consensus.get("reviewer_id") == "groq"
+        and consensus.get("reviewer_verified") is True
         else "NOT_CALLED" if all_not_called
         else reviewer_consensus
     )
@@ -13091,7 +14206,7 @@ def _blofin_activity_journal_snapshot(job_id: str, instrument_id: str, job: dict
         "reviewer_consensus": reviewer_consensus,
         "ai_consensus": consensus,
         "ai_reviews": ai_reviews,
-        "source_url": (os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/") + "/api/blofin/demo/autopilot/status") if os.getenv("RENDER_EXTERNAL_URL", "").strip() else "",
+        "source_url": (os.getenv("PUBLIC_APP_URL", "").rstrip("/") + "/api/blofin/demo/autopilot/status") if os.getenv("PUBLIC_APP_URL", "").strip() else "",
     }
 
 def _queue_blofin_activity_journal(job_id: str, instrument_id: str, job: dict) -> dict:
@@ -13213,8 +14328,8 @@ def _blofin_job_notion_events(job_id: str, instrument_id: str, job: dict) -> lis
             current.get("ai_review") if isinstance(current.get("ai_review"), dict) else {}
         )
         if single:
-            reviews = [{"reviewer_id": single.get("reviewer_id") or "nemotron",
-                        "actor": "Nemotron Supervisor", "review": single}]
+            reviews = [{"reviewer_id": single.get("reviewer_id") or "groq",
+                        "actor": "Groq Sole Supervisor", "review": single}]
     if reviews:
         present_reviewers = {
             str(item.get("reviewer_id") or (item.get("review") or {}).get("reviewer_id") or "").lower()
@@ -13223,22 +14338,11 @@ def _blofin_job_notion_events(job_id: str, instrument_id: str, job: dict) -> lis
         not_called_reason = (
             "این ناظر در این چرخه فراخوانی نشد؛ نتیجهٔ عدم فراخوانی صریحاً ثبت شده است."
         )
-        if "nemotron" not in present_reviewers:
+        if "groq" not in present_reviewers:
             reviews.append({
-                "reviewer_id": "nemotron", "actor": "Nemotron Supervisor",
+                "reviewer_id": "groq", "actor": "Groq Sole Supervisor",
                 "review": {
-                    "reviewer_id": "nemotron", "status": "NOT_CALLED",
-                    "request_attempted": False, "skip_reason_code": "REVIEWER_NOT_PRESENT",
-                    "response_source": "NONE", "response_validated": False,
-                    "model_verified": False, "paper_entry_eligible": False,
-                    "reason": not_called_reason,
-                },
-            })
-        if not ({"second_ai", "second"} & present_reviewers):
-            reviews.append({
-                "reviewer_id": "second_ai", "actor": "Second AI Supervisor",
-                "review": {
-                    "reviewer_id": "second_ai", "status": "NOT_CALLED",
+                    "reviewer_id": "groq", "status": "NOT_CALLED",
                     "request_attempted": False, "skip_reason_code": "REVIEWER_NOT_PRESENT",
                     "response_source": "NONE", "response_validated": False,
                     "model_verified": False, "paper_entry_eligible": False,
@@ -13252,30 +14356,17 @@ def _blofin_job_notion_events(job_id: str, instrument_id: str, job: dict) -> lis
             "هیچ فراخوانی خارجی برای این چرخه انجام نشد؛ ربات پیش از مرحله بازبینی AI "
             f"در مرحله {blocked_stage} متوقف شد."
         )
-        reviews = [
-            {
-                "reviewer_id": "nemotron",
-                "actor": "Nemotron Supervisor",
-                "review": {
-                    "reviewer_id": "nemotron", "status": "NOT_CALLED",
-                    "request_attempted": False, "skip_reason_code": "UPSTREAM_STAGE_BLOCKED",
-                    "response_source": "NONE", "response_validated": False,
-                    "model_verified": False, "paper_entry_eligible": False,
-                    "reason": blocked_reason,
-                },
+        reviews = [{
+            "reviewer_id": "groq",
+            "actor": "Groq Sole Supervisor",
+            "review": {
+                "reviewer_id": "groq", "status": "NOT_CALLED",
+                "request_attempted": False, "skip_reason_code": "UPSTREAM_STAGE_BLOCKED",
+                "response_source": "NONE", "response_validated": False,
+                "model_verified": False, "paper_entry_eligible": False,
+                "reason": blocked_reason,
             },
-            {
-                "reviewer_id": "second_ai",
-                "actor": "Second AI Supervisor",
-                "review": {
-                    "reviewer_id": "second_ai", "status": "NOT_CALLED",
-                    "request_attempted": False, "skip_reason_code": "UPSTREAM_STAGE_BLOCKED",
-                    "response_source": "NONE", "response_validated": False,
-                    "model_verified": False, "paper_entry_eligible": False,
-                    "reason": blocked_reason,
-                },
-            },
-        ]
+        }]
 
     consensus = result.get("ai_consensus") if isinstance(result.get("ai_consensus"), dict) else (
         current.get("ai_consensus") if isinstance(current.get("ai_consensus"), dict) else {}
@@ -13296,9 +14387,9 @@ def _blofin_job_notion_events(job_id: str, instrument_id: str, job: dict) -> lis
             for item in reviews
         )
         consensus_status = (
-            "AGREEMENT" if len(verified) >= 2 and len({
-                str(item.get("status") or "").upper() for item in verified
-            }) == 1 else
+            "APPROVED_BY_GROQ" if len(verified) == 1
+            and str(verified[0].get("reviewer_id") or "").lower() == "groq"
+            and str(verified[0].get("status") or "").upper() == "APPROVED" else
             "SINGLE_REVIEWER" if len(verified) == 1 else
             "NOT_CALLED" if all_not_called else
             "NOT_COMPARABLE"
@@ -13388,7 +14479,7 @@ def _blofin_job_notion_events(job_id: str, instrument_id: str, job: dict) -> lis
         "experience_id": experience_id,
         "order_id": order_id,
         "position_id": position_id,
-        "source_url": (os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/") + "/api/blofin/demo/autopilot/status") if os.getenv("RENDER_EXTERNAL_URL", "").strip() else "",
+        "source_url": (os.getenv("PUBLIC_APP_URL", "").rstrip("/") + "/api/blofin/demo/autopilot/status") if os.getenv("PUBLIC_APP_URL", "").strip() else "",
         "input_data_type": "LIVE_MARKET",
         "reviewer_consensus": consensus_status,
     }
@@ -13661,8 +14752,10 @@ def _start_notion_sync_worker() -> None:
         NOTION_SYNC_THREAD.start()
 
 
+
 def main():
     """Run the Render dashboard HTTP server only; trading workers remain external."""
+    # Render deployment contract: bind to PORT and expose the existing /health route.
     port = int(os.getenv("PORT", "10000"))
     host = os.getenv("HOST", "0.0.0.0")
     server = ThreadingHTTPServer((host, port), Handler)

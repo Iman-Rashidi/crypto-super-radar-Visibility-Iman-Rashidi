@@ -45,7 +45,8 @@ def build_future_forecast(
     bars = [row for row in candles if isinstance(row, dict) and _finite(row.get("close")) is not None]
     if len(bars) < 15:
         return {
-            "status": "INSUFFICIENT_DATA", "scenario": "NEUTRAL", "confidence_pct": None,\n            "trade_permission": "NO_TRADE", "orders_submitted": False,
+            "status": "INSUFFICIENT_DATA", "scenario": "NEUTRAL", "confidence_pct": None,
+            "trade_permission": "NO_TRADE", "orders_submitted": False,
             "symbol": symbol, "whale_summary_fa": "داده تأییدشده موجود نیست",
             "news_summary_fa": "داده تأییدشده موجود نیست", "confidence_band": [],
             "bullish_start": None, "stagnation_start": None, "invalidation_price": None,
@@ -163,6 +164,7 @@ def build_future_forecast(
     invalidation = (nearest_support if nearest_support is not None else local_low) - 0.35 * atr if scenario == "BULLISH" else (nearest_resistance if nearest_resistance is not None else local_high) + 0.35 * atr if scenario == "BEARISH" else None
     return {
         "status": "PASS" if scenario != "NEUTRAL" else "MIXED_EVIDENCE",
+        "trade_permission": "NO_TRADE", "orders_submitted": False,
         "symbol": symbol, "interval": interval, "scenario": scenario,
         "confidence_pct": confidence, "score": round(score, 3), "atr": round(atr, 12),
         "confidence_band": band, "bullish_start": bullish_start,
