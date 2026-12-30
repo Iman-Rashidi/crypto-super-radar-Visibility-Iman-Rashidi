@@ -30,7 +30,9 @@ else:
         return "ZeroGPU package unavailable outside Hugging Face Spaces"
 
 SYMBOLS = ("BTC", "ETH", "SOL", "XRP", "LINK")
-MAX_ROWS_PER_TABLE = 500
+MAX_ROWS_PER_TABLE = 200
+SNAPSHOT_CACHE_SECONDS = 300
+_snapshot_cache = {"loaded_at": 0.0, "panels": None}
 
 
 def _safe_name(value: str) -> str:
@@ -56,18 +58,72 @@ def _rows(connection, sql: str, parameters=()):
     return result
 
 
+_DASHBOARD_TABLES = {
+    "challenge1_v2_autopilot_cycles": (
+        ("cycle_id", "symbol", "started_at_utc", "finished_at_utc", "environment", "mode", "status", "signal", "reason", "orders_submitted"),
+        "finished_at_utc",
+        "",
+    ),
+    "csr_notion_event_outbox": (
+        ("payload_json", "created_at_utc"),
+        "created_at_utc",
+        "WHERE payload_json LIKE '%POSITION_CLOSED%'",
+    ),
+    "csr_challenge1_audit_events": (
+        ("event_key", "occurred_at_utc", "payload_json"),
+        "occurred_at_utc",
+        "WHERE lower(payload_json) LIKE '%groq_veto%'",
+    ),
+    "gem_hunter_watchlist_ledger": (
+        ("token_name", "token_symbol", "chain", "initial_price_usd", "latest_price_usd", "first_detected_utc", "last_seen_utc", "status", "liquidity_usd", "volume_24h_usd"),
+        "last_seen_utc",
+        "",
+    ),
+    "gem_hunter_candidates": (
+        ("chain", "token_address", "first_seen_utc", "first_price_usd", "latest_price_usd", "candidate_status", "updated_at_utc"),
+        "updated_at_utc",
+        "",
+    ),
+    "gem_hunter_v2_candidates": (
+        ("chain", "token_address", "score", "status", "liquidity_usd", "payload_json", "first_seen_utc", "last_seen_utc"),
+        "last_seen_utc",
+        "",
+    ),
+    # Legacy/fixture tables kept for older deployments.
+    "cycle_runs": (("completed_at", "status"), "completed_at", ""),
+    "market_signals": (("symbol", "decision", "reason"), None, ""),
+    "gem_hunter_watchlist": (("symbol", "score", "status", "budget_eur"), None, ""),
+}
+
+
 def _load_database_snapshot(connection) -> dict[str, list[dict[str, Any]]]:
-    """Discover available tables without assuming a migration/schema version."""
-    tables = _rows(
+    """Read only dashboard tables/columns, newest first, with a hard row cap.
+
+    The previous implementation ran SELECT * over every table every minute.
+    On Turso that burns row-read quota and can end in a BLOCKED
+    OperationalError, after which the whole dashboard looks disconnected.
+    """
+    placeholders = ",".join("?" for _ in _DASHBOARD_TABLES)
+    schemas = _rows(
         connection,
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        f"SELECT name, sql FROM sqlite_master WHERE type='table' AND name IN ({placeholders})",
+        tuple(_DASHBOARD_TABLES),
     )
     snapshot = {}
-    for item in tables:
+    for item in schemas:
         name = str(item.get("name", ""))
-        if not name:
+        wanted, order_column, where = _DASHBOARD_TABLES.get(name, ((), None, ""))
+        schema_sql = str(item.get("sql") or "").lower()
+        columns = [column for column in wanted if column.lower() in schema_sql]
+        if not columns:
             continue
-        rows = _rows(connection, f"SELECT * FROM {_safe_name(name)} LIMIT ?", (MAX_ROWS_PER_TABLE,))
+        select_columns = ", ".join(_safe_name(column) for column in columns)
+        order = f" ORDER BY {_safe_name(order_column)} DESC" if order_column in columns else ""
+        rows = _rows(
+            connection,
+            f"SELECT {select_columns} FROM {_safe_name(name)} {where}{order} LIMIT ?",
+            (MAX_ROWS_PER_TABLE,),
+        )
         if rows:
             snapshot[name] = rows
     return snapshot
@@ -102,7 +158,7 @@ def _format_cycle(snapshot):
     candidates = _records(snapshot, ("cycle", "run", "autopilot", "heartbeat", "worker", "audit", "outbox"))
     best = None
     for table, row in candidates:
-        stamp = _key(row, "completed_at", "finished_at", "updated_at", "created_at", "timestamp", "started_at")
+        stamp = _key(row, "completed_at", "finished_at_utc", "finished_at", "updated_at", "created_at", "timestamp", "started_at_utc", "started_at")
         if stamp is not None and (best is None or str(stamp) > str(best[1])):
             best = (table, stamp, row)
     if not best:
@@ -155,7 +211,7 @@ def _format_trades(snapshot):
             f"تعداد رخدادهای Groq veto قابل‌شناسایی در Audit: {vetoed}." )
 
 def _format_markets(snapshot):
-    candidates = _records(snapshot, ("signal", "analysis", "market", "decision", "scan", "audit"))
+    candidates = _records(snapshot, ("signal", "analysis", "market", "decision", "scan", "audit", "autopilot", "cycle"))
     lines = []
     for symbol in SYMBOLS:
         matched = []
@@ -241,7 +297,7 @@ def _latest_cycle(snapshot):
     candidates = _records(snapshot, ("cycle", "run", "autopilot", "heartbeat", "worker", "audit", "outbox"))
     valid = []
     for table, row in candidates:
-        stamp = _key(row, "completed_at", "finished_at", "updated_at", "created_at", "timestamp", "started_at")
+        stamp = _key(row, "completed_at", "finished_at_utc", "finished_at", "updated_at", "created_at", "timestamp", "started_at_utc", "started_at")
         if stamp is not None:
             valid.append((table, stamp, row))
     return sorted(valid, key=lambda item: str(item[1]), reverse=True)[:1]
@@ -259,21 +315,31 @@ def _age_minutes(value, now):
 
 
 def load_panels(connection_factory=None):
-    """Read live Turso data; injectable factory keeps unit tests fully offline."""
+    """Read Turso data with a five-minute cache; tests inject a factory."""
+    import time
+
+    now = time.monotonic()
+    use_cache = connection_factory is None
+    if use_cache and _snapshot_cache["panels"] is not None:
+        if now - float(_snapshot_cache["loaded_at"]) < SNAPSHOT_CACHE_SECONDS:
+            return _snapshot_cache["panels"]
     if connection_factory is None:
         from crypto_super_radar.database import connect_database
         connection_factory = connect_database
     connection = connection_factory()
     try:
         snapshot = _load_database_snapshot(connection)
-        return render_panels(snapshot)
+        panels = render_panels(snapshot)
     finally:
         close = getattr(connection, "close", None)
         if callable(close):
             close()
+    if use_cache:
+        _snapshot_cache.update({"loaded_at": now, "panels": panels})
+    return panels
 
 
-def _render_dashboard(panels, db_status="UNKNOWN"):
+def _render_dashboard(panels, connected=True):
     cycle, trades, markets, gems = panels
     def safe(value):
         return html.escape(str(value), quote=True)
@@ -321,12 +387,8 @@ def _render_dashboard(panels, db_status="UNKNOWN"):
     archived_table = table_head + ''.join(archived_rows[:100]) + '</tbody></table>' if archived_rows else '<div class="empty">مورد ARCHIVED ثبت نشده است.</div>'
     gem_table = '<div class="sub">' + safe(budget_line) + '</div>' + active_table + '<details style="margin-top:12px"><summary>موارد ARCHIVED (' + str(len(archived_rows)) + ')</summary>' + archived_table + '</details>'
     pnl_tone = "green" if net.startswith("+") else ("red" if net.startswith("-") else "muted")
-    cycle_ok = "تفسیر: **موفق**" in cycle
-    cycle_label = "چرخه موفق" if cycle_ok else "نیازمند بررسی"
-    cycle_tone = "green" if cycle_ok else "yellow"
-    db_state = str(db_status or "UNKNOWN").upper()
-    db_tone = "green" if db_state == "CONNECTED" else ("red" if db_state == "DISCONNECTED" else "yellow")
-    db_label = {"CONNECTED": "● TURSO CONNECTED", "DISCONNECTED": "● TURSO DISCONNECTED"}.get(db_state, "● TURSO: در حال بررسی")
+    cycle_label = "نیازمند بررسی" if "موفقیت تأیید نشده" in cycle or "نامشخص" in cycle else "چرخه ثبت شده"
+    cycle_tone = "yellow" if cycle_label == "نیازمند بررسی" else "green"
     page = '''
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap');
@@ -342,29 +404,9 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 .empty{padding:14px;color:#94a3b8;text-align:center}.foot{margin-top:18px;border-top:1px solid #1e293b;padding-top:12px;color:#64748b;font-size:10px}
 @media(max-width:850px){.markets{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:560px){.csr{padding:12px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.markets{grid-template-columns:1fr}h1{font-size:18px}.value{font-size:15px}}
-/* Explicit contrast rules: prevent Gradio/browser theme inheritance from dimming dashboard text. */
-.csr{color-scheme:dark!important;background:#0b1120!important;color:#f8fafc!important}
-.csr .card,.csr .card *,.csr .stat,.csr .stat *,.csr .market,.csr .market *{color:#f8fafc!important}
-.csr .card *{color:#f8fafc!important}
-.csr .card .sub,.csr .stat .label,.csr .card .label,.csr .market p,.csr td,.csr .foot{color:#e2e8f0!important}
-.csr h1,.csr .section,.csr .head,.csr .card,.csr .stat,.csr .market,
-.csr .market-head,.csr strong,.csr b,.csr summary{color:#f8fafc!important}
-.csr .sub,.csr .label,.csr .empty{color:#cbd5e1!important}
-.csr .value{color:#f8fafc!important}
-.csr .market p,.csr td{color:#e2e8f0!important}
-.csr th{color:#f8fafc!important;background:#1e293b!important}
-.csr .green{color:#4ade80!important}.csr .red{color:#fb7185!important}
-.csr .yellow{color:#fbbf24!important}.csr .muted{color:#cbd5e1!important}
-.csr .card{background:#142139!important;border-color:#334155!important}
-.csr .stat,.csr .market{background:#17263f!important;border-color:#3b4b63!important}
-.csr table{background:#111d33!important}
-.csr td{border-bottom-color:#334155!important}
-.csr a{color:#7dd3fc!important;text-decoration:underline}
-.csr .foot{color:#94a3b8!important;border-top-color:#334155!important}
-@media(max-width:560px){.csr .section{font-size:15px!important}.csr .value{font-size:16px!important}}
 </style>
 <div class="csr" dir="rtl" lang="fa">
-<div class="head"><div><h1>◈ CRYPTO SUPER RADAR</h1><div class="sub">داشبورد نظارتی زنده · فقط‌خواندنی · Turso Cloud</div></div><span class="badge __DB_TONE__">__DB_LABEL__</span></div>
+<div class="head"><div><h1>◈ CRYPTO SUPER RADAR</h1><div class="sub">داشبورد نظارتی زنده · فقط‌خواندنی · Turso Cloud</div></div><span class="__CONNECTION_TONE__">● __CONNECTION_LABEL__</span></div>
 <div class="section">وضعیت چرخه و سلامت ربات</div><div class="grid"><div class="card"><span class="badge __CYCLE_TONE__">__CYCLE_LABEL__</span><p class="sub">وضعیت چرخه از رکورد دیتابیس</p></div><div class="card">__CYCLE__</div></div>
 <div class="section">کارنامه BloFin Demo · CHALLENGE_1_V2</div>
 <div class="stats">
@@ -379,9 +421,9 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
 </div>
 '''
     replacements = {
+        "__CONNECTION_TONE__": "green" if connected else "red",
+        "__CONNECTION_LABEL__": "TURSO CONNECTED" if connected else "TURSO DISCONNECTED",
         "__CYCLE_TONE__": cycle_tone,
-        "__DB_TONE__": db_tone,
-        "__DB_LABEL__": safe(db_label),
         "__CYCLE_LABEL__": safe(cycle_label),
         "__CYCLE__": safe(cycle),
         "__COUNT__": count,
@@ -398,35 +440,116 @@ table{width:100%;border-collapse:collapse}td{padding:10px;border-bottom:1px soli
     return page
 
 
+def _ema(values, period):
+    if len(values) < period:
+        return None
+    k = 2 / (period + 1)
+    value = sum(values[:period]) / period
+    for price in values[period:]:
+        value = price * k + value * (1 - k)
+    return value
+
+
+def _rsi(values, period=14):
+    if len(values) <= period:
+        return None
+    gains, losses = [], []
+    for previous, current in zip(values[:-1], values[1:]):
+        change = current - previous
+        gains.append(max(change, 0.0))
+        losses.append(max(-change, 0.0))
+    avg_gain = sum(gains[-period:]) / period
+    avg_loss = sum(losses[-period:]) / period
+    if avg_loss == 0:
+        return 100.0
+    return 100 - (100 / (1 + avg_gain / avg_loss))
+
+
+def _public_market_lines():
+    """Read-only public-market fallback when the Turso database route is gone.
+
+    This never submits orders and never invents Demo trades/PnL.
+    """
+    import requests
+
+    lines = []
+    for symbol in SYMBOLS:
+        try:
+            response = requests.get(
+                "https://www.okx.com/api/v5/market/candles",
+                params={"instId": f"{symbol}-USDT", "bar": "1H", "limit": 100},
+                timeout=8,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if str(payload.get("code")) != "0":
+                raise ValueError("OKX public candles unavailable")
+            closes = [float(row[4]) for row in reversed(payload.get("data") or [])]
+            ema20, ema50, rsi = _ema(closes, 20), _ema(closes, 50), _rsi(closes)
+            if ema20 is None or ema50 is None or rsi is None:
+                raise ValueError("insufficient public candles")
+            if closes[-1] > ema20 > ema50 and 45 <= rsi <= 70:
+                decision = "LONG"
+            elif closes[-1] < ema20 < ema50 and 30 <= rsi <= 55:
+                decision = "SHORT"
+            else:
+                decision = "NO_TRADE"
+            lines.append(
+                f"- **{symbol}** — {decision} · تحلیل عمومی OKX 1h · "
+                f"قیمت {closes[-1]:,.4f} · EMA20 {ema20:,.4f} · EMA50 {ema50:,.4f} · RSI {rsi:.1f} · منبع: `public-market-fallback`"
+            )
+        except Exception as exc:
+            lines.append(f"- **{symbol}**: داده عمومی بازار دریافت نشد ({type(exc).__name__}).")
+    return "\n".join(lines)
+
+
+def _fallback_panels():
+    cycle, trades, _markets, gems = render_panels({})
+    return cycle, trades, _public_market_lines(), gems
+
+
 def build_app():
     import gradio as gr
-    from independent_radar.app import render_independent_radar_tab
 
-    css = "body,.gradio-container{background:#0b1120!important;direction:rtl!important;text-align:right!important}.gradio-container{max-width:1440px!important;margin:auto!important}footer{display:none!important}.gradio-container [role=tablist]{display:flex!important;position:sticky!important;top:0!important;z-index:30!important;background:#0b1120!important;border-bottom:1px solid #334155!important;padding:8px 12px!important;gap:8px!important}.gradio-container [role=tab]{color:#e2e8f0!important;background:#17263f!important;border:1px solid #334155!important;border-radius:10px 10px 0 0!important;font-weight:800!important}.gradio-container [role=tab][aria-selected=true]{color:#f8fafc!important;background:#1e3a8a!important;border-color:#60a5fa!important}"
-    with gr.Blocks(title="CRYPTO SUPER RADAR — داشبورد + Independent Radar", css=css, theme=gr.themes.Base()) as demo:
-        with gr.Tabs():
-            with gr.Tab("📊 داشبورد نظارتی · Turso"):
-                status = gr.Markdown("در حال دریافت داده از Turso…")
-                dashboard = gr.HTML(value=_render_dashboard(render_panels({}), "CONNECTING"), elem_id="csr-dashboard")
-                # Hidden, never auto-invoked event handler satisfies ZeroGPU startup scan.
-                zerogpu_probe_button = gr.Button("ZeroGPU probe", visible=False)
-                zerogpu_probe_button.click(fn=_zerogpu_probe, inputs=None, outputs=None)
-                refresh = gr.Button("به‌روزرسانی داده‌ها", variant="primary")
+    css = "body,.gradio-container{background:#0b1120!important;direction:rtl!important;text-align:right!important}.gradio-container{max-width:1440px!important;margin:auto!important}footer{display:none!important}"
+    with gr.Blocks(title="CRYPTO SUPER RADAR — داشبورد فقط‌خواندنی", css=css, theme=gr.themes.Base()) as demo:
+        status = gr.Markdown("در حال دریافت داده از Turso…")
+        dashboard = gr.HTML(value=_render_dashboard(render_panels({}), connected=False), elem_id="csr-dashboard")
+        # Hidden, never auto-invoked event handler satisfies ZeroGPU startup scan.
+        zerogpu_probe_button = gr.Button("ZeroGPU probe", visible=False)
+        zerogpu_probe_button.click(fn=_zerogpu_probe, inputs=None, outputs=None)
+        refresh = gr.Button("به‌روزرسانی داده‌ها", variant="primary")
 
-                def refresh_view():
-                    try:
-                        panels = load_panels()
-                        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-                        return f"**Turso Cloud: CONNECTED** · آخرین دریافت: {stamp} · فقط‌خواندنی", _render_dashboard(panels, "CONNECTED")
-                    except Exception as exc:
-                        message = f"اتصال یا خواندن Turso ناموفق است: {type(exc).__name__}: {exc}"
-                        return message, _render_dashboard(render_panels({}), "DISCONNECTED")
+        def refresh_view():
+            try:
+                panels = load_panels()
+                stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                return f"**Turso Cloud** · آخرین دریافت: {stamp} · فقط‌خواندنی", _render_dashboard(panels)
+            except Exception as exc:
+                detail = f"{type(exc).__name__}: {exc}"
+                if "no route configured for host" in detail.lower():
+                    message = (
+                        "دیتابیس Turso با این هاست پیدا نمی‌شود (no route configured for host)؛ "
+                        "یعنی دیتابیس حذف/آرشیو شده یا URL قدیمی است. بدون پرداخت، داشبورد با "
+                        "تحلیل عمومی بازار فعال می‌ماند؛ کارنامه Demo جعلی ساخته نمی‌شود. "
+                        "برای فعال‌سازی کامل، در Turso یک دیتابیس رایگان تازه بساز و URL/Token تازه را "
+                        "در GitHub Secrets و Hugging Face Secrets جایگزین کن. جزئیات: " + detail
+                    )
+                    return message, _render_dashboard(_fallback_panels(), connected=False)
+                if "blocked" in detail.lower() or "quota" in detail.lower():
+                    message = (
+                        "Turso خواندن SQL را مسدود کرده است؛ محتمل‌ترین علت تمام‌شدن سهمیه "
+                        "خواندن/نوشتن یا فضای پلن است. داشبورد فقط‌خواندنی و محیط Demo است؛ "
+                        "تا ریست سهمیه یا ارتقای پلن داده تازه نمی‌آید. جزئیات: " + detail
+                    )
+                else:
+                    message = f"اتصال یا خواندن Turso ناموفق است: {detail}"
+                return message, _render_dashboard(_fallback_panels(), connected=False)
 
-                refresh.click(refresh_view, outputs=[status, dashboard])
-                demo.load(refresh_view, outputs=[status, dashboard])
-                refresh_timer = gr.Timer(60)
-                refresh_timer.tick(refresh_view, outputs=[status, dashboard])
-            render_independent_radar_tab()
+        refresh.click(refresh_view, outputs=[status, dashboard])
+        demo.load(refresh_view, outputs=[status, dashboard])
+        refresh_timer = gr.Timer(60)
+        refresh_timer.tick(refresh_view, outputs=[status, dashboard])
     return demo
 
 
