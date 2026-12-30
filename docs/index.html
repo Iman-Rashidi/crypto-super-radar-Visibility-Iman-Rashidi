@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CRYPTO SUPER RADAR — داشبورد دمو</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1120;color:#e5edf8;font-family:Tahoma,Arial,sans-serif;line-height:1.8}
+.wrap{max-width:980px;margin:auto;padding:16px}h1{font-size:22px;margin:4px 0}.sub{color:#94a3b8;font-size:13px}
+.badge{display:inline-block;border:1px solid #b45309;background:#3a2a08;color:#fbbf24;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:700}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin:14px 0}.stat,.card{background:#111d33;border:1px solid #263449;border-radius:16px;padding:14px}
+.label{color:#94a3b8;font-size:12px}.value{font-size:19px;font-weight:800;direction:ltr;text-align:right}
+.grid{display:grid;grid-template-columns:1fr;gap:10px}.head{display:flex;justify-content:space-between;align-items:center}
+.sym{font-size:20px;font-weight:800;direction:ltr}.sig{border-radius:999px;padding:2px 10px;font-size:12px;font-weight:800}
+.long{background:#052e24;color:#4ade80}.short{background:#3b101b;color:#fb7185}.hold{background:#3a2a08;color:#fbbf24}
+.meta{color:#cbd5e1;font-size:13px;direction:ltr;text-align:right}.fa{color:#94a3b8;font-size:13px}
+button{background:#f59e0b;color:#111827;border:0;border-radius:12px;padding:12px 16px;font-weight:800;width:100%;margin:12px 0;font-size:16px}
+.green{color:#4ade80}.red{color:#fb7185}table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:8px;border-bottom:1px solid #263449;text-align:right}
+@media(min-width:700px){.stats{grid-template-columns:repeat(4,1fr)}.grid{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body><div class="wrap">
+<div class="badge">🦂🔥 محیط دمو · ترید کاغذی · بدون پول واقعی</div>
+<h1>◈ CRYPTO SUPER RADAR</h1>
+<div class="sub">داشبورد ساده موبایل‌اول روی GitHub Pages · داده عمومی بازار · بدون کلید صرافی و بدون سفارش واقعی</div>
+<div class="stats">
+<div class="stat"><div class="label">موجودی مجازی</div><div class="value" id="balance">—</div></div>
+<div class="stat"><div class="label">سود/ضرر کاغذی بسته‌شده</div><div class="value" id="pnl">—</div></div>
+<div class="stat"><div class="label">معاملات کاغذی</div><div class="value" id="count">—</div></div>
+<div class="stat"><div class="label">آخرین به‌روزرسانی</div><div class="value" id="stamp" style="font-size:14px">—</div></div>
+</div>
+<button id="refresh">به‌روزرسانی و اجرای چرخه دمو</button>
+<div class="grid" id="markets"></div>
+<h2>دفتر معاملات کاغذی</h2>
+<div class="card" id="ledger">هنوز معامله کاغذی ثبت نشده است.</div>
+<p class="sub">قانون دمو: سیگنال با EMA20/EMA50 و RSI روی کندل ۱ ساعته؛ هر معامله مجازی ۱۰۰ USDT، حد سود ۲٪ و حد ضرر ۱٪. این کارنامه BloFin نیست و سود واقعی تضمین نمی‌شود.</p>
+</div>
+<script>
+const SYMBOLS=["BTC","ETH","SOL","XRP","LINK"];
+const KEY="csr-paper-demo-v1";
+let state=JSON.parse(localStorage.getItem(KEY)||"null")||{balance:10000,pnl:0,open:{},closed:[]};
+function save(){localStorage.setItem(KEY,JSON.stringify(state))}
+function ema(v,p){if(v.length<p)return null;const k=2/(p+1);let x=v.slice(0,p).reduce((a,b)=>a+b,0)/p;for(const n of v.slice(p))x=n*k+x*(1-k);return x}
+function rsi(v,p=14){let g=0,l=0;for(let i=v.length-p;i<v.length;i++){const d=v[i]-v[i-1];g+=Math.max(d,0);l+=Math.max(-d,0)}g/=p;l/=p;return l===0?100:100-100/(1+g/l)}
+function fmt(n,d=2){return Number(n).toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d})}
+async function loadSymbol(s){
+  const r=await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${s}USDT&interval=1h&limit=100`);
+  if(!r.ok)throw new Error(s+" "+r.status);
+  const rows=await r.json();const closes=rows.map(x=>Number(x[4]));
+  const price=closes[closes.length-1],e20=ema(closes,20),e50=ema(closes,50),r14=rsi(closes);
+  let signal="NO_TRADE";
+  if(price>e20&&e20>e50&&r14>=45&&r14<=70)signal="LONG";
+  else if(price<e20&&e20<e50&&r14>=30&&r14<=55)signal="SHORT";
+  return{symbol:s,price,e20,e50,rsi:r14,signal};
+}
+function cycle(m){
+  const open=state.open[m.symbol];
+  if(open){
+    const change=(m.price/open.entry-1)*100*(open.side==="LONG"?1:-1);
+    if(change>=2||change<=-1){
+      const pnl=100*change/100;state.balance+=pnl;state.pnl+=pnl;
+      state.closed.unshift({...open,exit:m.price,pnl,closedAt:new Date().toISOString()});
+      delete state.open[m.symbol];
+    }
+  }else if(m.signal!=="NO_TRADE"){
+    state.open[m.symbol]={symbol:m.symbol,side:m.signal,entry:m.price,size:100,openedAt:new Date().toISOString()};
+  }
+}
+function render(markets){
+  document.getElementById("balance").textContent=fmt(state.balance)+" USDT";
+  const pnl=document.getElementById("pnl");pnl.textContent=(state.pnl>=0?"+":"")+fmt(state.pnl)+" USDT";pnl.className="value "+(state.pnl>=0?"green":"red");
+  document.getElementById("count").textContent=(state.closed.length+Object.keys(state.open).length)+" / 50";
+  document.getElementById("stamp").textContent=new Date().toLocaleTimeString("fa-IR");
+  document.getElementById("markets").innerHTML=markets.map(m=>{
+    const cls=m.signal==="LONG"?"long":m.signal==="SHORT"?"short":"hold";
+    const label=m.signal==="NO_TRADE"?"بدون معامله":m.signal;
+    const open=state.open[m.symbol];
+    return `<article class="card"><div class="head"><span class="sym">${m.symbol}</span><span class="sig ${cls}">${label}</span></div>
+    <div class="meta">Price ${fmt(m.price,4)}<br>EMA20 ${fmt(m.e20,4)} · EMA50 ${fmt(m.e50,4)} · RSI ${fmt(m.rsi,1)}</div>
+    <div class="fa">${open?`پوزیشن کاغذی باز: ${open.side} از ${fmt(open.entry,4)}`:"پوزیشن کاغذی باز ندارد"}</div></article>`;
+  }).join("");
+  const rows=[...Object.values(state.open).map(o=>`<tr><td>${o.symbol}</td><td>${o.side}</td><td dir="ltr">${fmt(o.entry,4)}</td><td>باز</td></tr>`),
+    ...state.closed.slice(0,20).map(o=>`<tr><td>${o.symbol}</td><td>${o.side}</td><td dir="ltr">${fmt(o.entry,4)} → ${fmt(o.exit,4)}</td><td class="${o.pnl>=0?"green":"red"}" dir="ltr">${o.pnl>=0?"+":""}${fmt(o.pnl)} USDT</td></tr>`)];
+  document.getElementById("ledger").innerHTML=rows.length?`<table><tr><th>بازار</th><th>جهت</th><th>ورود/خروج</th><th>نتیجه</th></tr>${rows.join("")}</table>`:"هنوز معامله کاغذی ثبت نشده است.";
+}
+async function refresh(){
+  const btn=document.getElementById("refresh");btn.disabled=true;btn.textContent="در حال دریافت داده بازار…";
+  try{const markets=await Promise.all(SYMBOLS.map(loadSymbol));markets.forEach(cycle);save();render(markets)}
+  catch(e){document.getElementById("markets").innerHTML=`<div class="card">داده بازار دریافت نشد: ${e.message}</div>`}
+  btn.disabled=false;btn.textContent="به‌روزرسانی و اجرای چرخه دمو";
+}
+document.getElementById("refresh").onclick=refresh;
+refresh();setInterval(refresh,60000);
+</script></body></html>
