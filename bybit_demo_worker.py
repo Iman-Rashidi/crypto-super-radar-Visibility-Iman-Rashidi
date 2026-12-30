@@ -36,4 +36,15 @@ def run_cycle():
   except Exception as exc: results.append({"event_key":row["event_key"],"status":"PENDING_WORKER_ERROR","reason":type(exc).__name__})
  with sqlite3.connect(mirror.path) as c: c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
  return {"status":"CYCLE_COMPLETE","sync":sync,"pending_scanned":len(rows),"events":results}
-if __name__=="__main__": print(json.dumps(run_cycle(),ensure_ascii=False,default=str))
+if __name__=="__main__":
+    print(json.dumps(run_cycle(),ensure_ascii=False,default=str))
+    # Copy-trading learner (Bybit Demo only): learn multiplier from demo
+    # closed PnL and place one tiny guarded demo order if no position open.
+    try:
+        import bybit_demo_copytrade
+        bybit_demo_copytrade.REPORT_PATH = __import__("pathlib").Path(
+            __import__("os").getenv("INDEPENDENT_RADAR_DATA_DIR", "./independent_radar_data")
+        ) / "bybit-demo-copytrade-last.json"
+        print("COPY_TRADE_DEMO_RESULT", bybit_demo_copytrade.main())
+    except Exception as exc:
+        print("COPY_TRADE_DEMO_ERROR", type(exc).__name__, str(exc)[:200])
