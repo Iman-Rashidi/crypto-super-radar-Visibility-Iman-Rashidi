@@ -1,0 +1,186 @@
+name: Deploy read-only dashboard to Hugging Face Space
+
+on:
+  push:
+    branches:
+      - independent-radar/2026-11-30
+      - independent-radar/telegram-digest-2026-12-01
+    paths:
+      - app.py
+      - hf-requirements.txt
+      - README.md
+      - crypto_super_radar/**
+      - tests/test_hf_space_deployment.py
+      - scripts/rebuild_source_archive.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: hf-space-read-only-dashboard
+  cancel-in-progress: false
+
+jobs:
+  wait-for-offline-ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Wait for Offline CI on this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 140); do
+            runs="$(gh run list --repo "$GH_REPO" --workflow offline-tests.yml --commit "$TARGET_SHA" --limit 10 --json databaseId,headSha,status,conclusion)"
+            run_id="$(printf '%s' "$runs" | jq -r --arg sha "$TARGET_SHA" '[.[] | select(.headSha == $sha)] | .[0].databaseId // empty')"
+            if [[ -n "$run_id" ]]; then
+              state="$(gh run view "$run_id" --repo "$GH_REPO" --json status,conclusion)"
+              status="$(printf '%s' "$state" | jq -r '.status')"
+              conclusion="$(printf '%s' "$state" | jq -r '.conclusion // ""')"
+              echo "Offline CI run $run_id: status=$status conclusion=$conclusion"
+              if [[ "$status" == "completed" ]]; then
+                [[ "$conclusion" == "success" ]] || { echo "Offline CI did not pass; HF deployment is blocked."; exit 1; }
+                exit 0
+              fi
+            fi
+            sleep 15
+          done
+          echo "Timed out waiting for Offline CI on $TARGET_SHA; HF deployment is blocked."
+          exit 1
+
+  deploy:
+    needs: wait-for-offline-ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Hugging Face deployment client
+        run: python -m pip install --disable-pip-version-check "huggingface_hub>=0.26"
+      - name: Configure safe Space and upload Gradio app
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          CSR_ADMIN_TOKEN: ${{ secrets.CSR_ADMIN_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$HF_TOKEN" || { echo "HF_TOKEN is missing; no Space changes were made."; exit 1; }
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          repo_id = "Iman121/crypto-super-radar-dashboard"
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          # Preserve the Space's existing ZeroGPU (zero-a10g) hardware selection.
+          # A hidden @spaces.GPU Gradio handler is registered by app.py; it is
+          # never invoked, so the read-only dashboard does not consume GPU quota.
+          print("Leaving existing Hugging Face Space hardware unchanged (ZeroGPU).")
+          for key in (
+              "CHALLENGE_1_V2_DEMO_AUTOPILOT_ENABLED",
+              "BLOFIN_DEMO_TRADING_ENABLED",
+              "BLOFIN_DEMO_AUTOPILOT_ENABLED",
+              "BLOFIN_DEMO_SMOKE_TEST_ENABLED",
+          ):
+              api.add_space_variable(repo_id=repo_id, key=key, value="false")
+          api.add_space_variable(repo_id=repo_id, key="BLOFIN_DEMO_AUTOPILOT_ROLE", value="READ_ONLY")
+
+          synced = []
+          for key in ("TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN", "CSR_ADMIN_TOKEN"):
+              value = os.environ.get(key, "")
+              if value:
+                  api.add_space_secret(repo_id=repo_id, key=key, value=value)
+                  synced.append(key)
+          print("Safety variables enforced; synchronized secret names: " + ", ".join(synced))
+
+          # Remove the obsolete Docker entrypoint from the Space repository.
+          try:
+              api.delete_file(path_in_repo="Dockerfile", repo_id=repo_id, repo_type="space",
+                              commit_message="Switch Space runtime from Docker to Gradio")
+              print("Removed obsolete Space Dockerfile.")
+          except Exception as exc:
+              if "404" not in str(exc) and "not found" not in str(exc).lower():
+                  raise
+
+          api.upload_folder(
+              folder_path=".",
+              repo_id=repo_id,
+              repo_type="space",
+              allow_patterns=["README.md", "app.py", "crypto_super_radar/**"],
+              ignore_patterns=["**/__pycache__/**", "**/*.pyc"],
+              commit_message="Deploy free read-only Gradio dashboard " + os.environ.get("GITHUB_SHA", "unknown"),
+          )
+          api.upload_file(
+              path_or_fileobj="hf-requirements.txt",
+              path_in_repo="requirements.txt",
+              repo_id=repo_id,
+              repo_type="space",
+              commit_message="Install Gradio Space-only dependencies",
+          )
+          print("Gradio source and HF-specific requirements uploaded.")
+          PY
+      - name: Wait for Gradio Space and verify live page
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          SPACE_URL: https://iman121-crypto-super-radar-dashboard.hf.space
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import time
+          from huggingface_hub import HfApi
+
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          repo_id = "Iman121/crypto-super-radar-dashboard"
+          terminal_errors = {"CONFIG_ERROR", "BUILD_ERROR", "RUNTIME_ERROR"}
+          for attempt in range(60):
+              runtime = api.get_space_runtime(repo_id=repo_id)
+              stage_value = getattr(runtime.stage, "value", str(runtime.stage))
+              stage = stage_value.upper().split(".")[-1]
+              hardware = getattr(runtime, "hardware", None)
+              requested_hardware = getattr(runtime, "requested_hardware", None)
+              print(f"Hugging Face Space runtime stage: {stage}; hardware={hardware}; requested_hardware={requested_hardware}")
+              if stage == "RUNNING":
+                  break
+              if stage in terminal_errors:
+                  print(f"Space entered {stage}; collecting Hugging Face container build logs.")
+                  try:
+                      from itertools import islice
+                      from huggingface_hub import fetch_space_logs
+                      lines = list(islice(fetch_space_logs(repo_id=repo_id, build=True, token=os.environ["HF_TOKEN"]), 500))
+                      for line in lines:
+                          safe_line = str(line).replace(os.environ["HF_TOKEN"], "[REDACTED]")
+                          print(safe_line, end="" if safe_line.endswith("\\n") else "\\n")
+                      if not lines:
+                          print("Hugging Face returned no buffered build-log lines.")
+                  except Exception as log_exc:
+                      print(f"Could not retrieve build logs through HfApi: {type(log_exc).__name__}: {log_exc}")
+                      print(f"Container logs URL: https://huggingface.co/spaces/{repo_id}/logs/container")
+                  raise SystemExit(f"Hugging Face Space entered {stage}; build logs were emitted above.")
+              time.sleep(15)
+          else:
+              raise SystemExit("Timed out waiting for Hugging Face Space to reach RUNNING.")
+          PY
+          for attempt in $(seq 1 30); do
+            code="$(curl --silent --show-error --output /tmp/hf-page.html --write-out '%{http_code}' "$SPACE_URL/" || true)"
+            if [[ "$code" == "200" ]] && grep -Eqi 'gradio|CRYPTO SUPER RADAR' /tmp/hf-page.html; then
+              echo "Hugging Face Gradio page returned HTTP 200."
+              exit 0
+            fi
+            echo "Page probe attempt $attempt returned HTTP ${code:-unknown}; retrying."
+            sleep 10
+          done
+          echo "Hugging Face Gradio page did not return HTTP 200."
+          cat /tmp/hf-page.html 2>/dev/null || true
+          exit 1
