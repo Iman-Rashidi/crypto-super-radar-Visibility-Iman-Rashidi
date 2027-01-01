@@ -1038,11 +1038,34 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
         "trader_personality_profile":requested_personality,
         "trader_personality_active":bool(alpha_profile_active),
         "symbols":rows,"symbol_priority_order":list(ordered_symbols),"orders_submitted":submitted,"trade_executed":submitted,"decision_funnel":{"scanned":len(rows),"directional":sum(str(r.get("signal") or "").upper() in {"LONG","SHORT"} for r in rows),"gate_approved":sum((r.get("demo_learning_gate") or {}).get("approved") is True for r in rows),"orders_submitted":sum(bool(r.get("orders_submitted")) for r in rows),"daily_target":3,"daily_max":6}}
+    # Heartbeat + funnel (2027-01-01 wake-up fix): every cycle records a
+    # heartbeat row so dashboards can show FRESH/STALE honestly instead of
+    # ambiguous IDLE. Failure here must never break the trading cycle.
+    heartbeat_at = _utc_now()
+    funnel = dict(cycle_payload.get("decision_funnel") or {})
+    funnel["filled"] = sum(bool(r.get("orders_submitted")) for r in rows)
+    funnel["no_trade"] = max(0, funnel.get("scanned", 0) - funnel.get("orders_submitted", 0))
+    try:
+        connection.execute("""CREATE TABLE IF NOT EXISTS robot_heartbeat (
+            motor TEXT NOT NULL, cycle_id TEXT NOT NULL, heartbeat_at_utc TEXT NOT NULL,
+            status TEXT NOT NULL, funnel_json TEXT NOT NULL,
+            PRIMARY KEY (motor, cycle_id))""")
+        connection.execute(
+            "INSERT OR REPLACE INTO robot_heartbeat (motor,cycle_id,heartbeat_at_utc,status,funnel_json) VALUES (?,?,?,?,?)",
+            ("MOTOR1_BLOFIN_DEMO", cycle_id, heartbeat_at, cycle_payload["status"],
+             json.dumps(funnel, ensure_ascii=False, sort_keys=True)))
+        connection.commit()
+        heartbeat_recorded = True
+    except Exception:
+        heartbeat_recorded = False
     telegram_report_status = send_four_hour_telegram_summary(
         client, connection, cycle=cycle_payload, notifier=notifier
     )
     return {"cycle_id":cycle_id,"status":"CYCLE_COMPLETED" if not blocked else "CYCLE_PARTIAL",
         "telegram_report_status":telegram_report_status,
+        "heartbeat":{"motor":"MOTOR1_BLOFIN_DEMO","at_utc":heartbeat_at,
+            "recorded":heartbeat_recorded,"stale_after_minutes":45},
+        "decision_funnel":funnel,
         "mode":"DEMO_AUTOPILOT" if trading_active else "DRY_RUN","environment":"BLOFIN_DEMO",
         "symbols":rows,"symbol_priority_order":list(ordered_symbols),"orders_submitted":submitted,"trade_executed":submitted,
         "safe_mode_active":safe_mode_active,"api_error_count":api_error_count,
