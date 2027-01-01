@@ -32,6 +32,9 @@ button{background:#f59e0b;color:#111827;border:0;border-radius:12px;padding:12px
 </div>
 <button id="refresh">به‌روزرسانی و اجرای چرخه دمو</button>
 <div class="grid" id="markets"></div>
+<h2>🦂🔥 Mega Hunter → Hunter Analyzer · رادار توکن زیر یک سنت</h2>
+<div class="card"><div class="fa">Mega Hunter نامزدها را پیدا و امتیاز می‌دهد (امنیت/نقدینگی ۲۵، ارزش‌گذاری/آنلاک ۲۰، محصول/تیم ۲۰، جریان/نهنگ ۱۵، نمودار ۱۰، کاتالیزور ۱۰)؛ زیر ۶۵ رد، ۶۵ تا ۷۵ زیر نظر، بالای ۷۵ نامزد جدی. بعد Hunter Analyzer هر نامزد ≥۶۵ را عمیق بررسی می‌کند و حکم می‌دهد: رد / زیر نظر / نامزد سبد کاغذی. هیچ نامزدی فقط با امتیاز هانتر وارد سبد نمی‌شود. هویت همیشه شبکه + آدرس قرارداد است، نه نماد تنها. تحلیل است، توصیه خرید نیست؛ آدرس درست یعنی امن نیست.</div>
+<div id="megaHunter" class="fa">در حال دریافت اسنپ‌شات رادار…</div></div>
 <h2>دفتر معاملات کاغذی</h2>
 <div class="card" id="ledger">هنوز معامله کاغذی ثبت نشده است.</div>
 <p class="sub">قانون چندایجنتی: معامله فقط با اجماع حداقل ۰٫۳۰، موافقت ۳ از ۴ تحلیلگر و تأیید مدیریت ریسک (بدون وتو)؛ مکث ۱۲ ساعته بعد از هر خروج، حداکثر ۳ پوزیشن باز و سقف ضرر روزانه ۳٪؛ هر معامله مجازی ۱۰۰ USDT، حد سود ۲٪، حد ضرر ۱٪، با کارمزد و اسلیپیج. تحلیلگر اخبار/بنیادی پروکسی داده بازار است، نه خبر زنده. سود تضمین نمی‌شود؛ بک‌تست ۱۰۰۰ کندل ساعتی سودده نبود.</p>
@@ -117,4 +120,21 @@ async function refresh(){
 }
 document.getElementById("refresh").onclick=refresh;
 refresh();setInterval(refresh,60000);
+async function loadMegaHunter(){
+  const el=document.getElementById("megaHunter");
+  try{
+    const r=await fetch("mega_hunter_snapshot.json",{cache:"no-store"});
+    if(!r.ok)throw new Error("snapshot "+r.status);
+    const d=await r.json();
+    const ageMin=Math.round((Date.now()-Date.parse(d.generated_at_utc))/60000);
+    const stale=ageMin>45;
+    const rows=(d.candidates||[]).map(c=>`<tr><td>${c.symbol||"—"}</td><td>${c.chain}</td><td dir="ltr" style="word-break:break-all">${c.contract}</td><td>${c.score}</td><td>${c.analyzer_verdict||c.verdict}</td><td dir="ltr">${c.price_usd??"—"}</td><td dir="ltr">${c.liquidity_usd??"—"}</td><td>${(c.reasons||[]).join("؛ ")}</td></tr>`).join("");
+    el.innerHTML=`<div class="${stale?"red":"green"}">${stale?"⚠️ داده کهنه است":"داده تازه است"} · آخرین اسکن: ${d.generated_at_utc} (${ageMin} دقیقه پیش)</div>`+
+      (rows?`<table><tr><th>نماد</th><th>شبکه</th><th>قرارداد</th><th>امتیاز</th><th>حکم Analyzer</th><th>قیمت $</th><th>نقدینگی $</th><th>دلیل/ریسک</th></tr>${rows}</table>`:"در آخرین اسکن نامزد واجد شرایطی نبود؛ نتیجه خالی صادقانه است، عدد ساختگی نمایش داده نمی‌شود.");
+  }catch(e){
+    el.innerHTML="⚠️ هنوز اسنپ‌شات اسکن Mega Hunter ثبت نشده است؛ رادار داده زنده جعلی نشان نمی‌دهد. اولین اسکن زمان‌بندی‌شده این بخش را پر می‌کند.";
+  }
+}
+loadMegaHunter();setInterval(loadMegaHunter,60000);
+
 </script></body></html>
