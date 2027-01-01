@@ -39,8 +39,8 @@ class ReadOnlyDiagnosticTests(unittest.TestCase):
 
         executor = ReadOnlyExecutor()
         result = diagnostic._read_exchange_snapshot(executor)
-        self.assertTrue(result["account_flat_and_order_free"])
-        self.assertEqual(len(executor.read_calls), 8)
+        self.assertTrue(result["derivatives_flat_and_order_free"])
+        self.assertEqual(len(executor.read_calls), 16)
         self.assertFalse(executor.orders_enabled)
 
     def test_exchange_reader_holds_on_nonempty_account(self):
@@ -52,7 +52,7 @@ class ReadOnlyDiagnosticTests(unittest.TestCase):
                 return []
 
         result = diagnostic._read_exchange_snapshot(ReadOnlyExecutor())
-        self.assertFalse(result["account_flat_and_order_free"])
+        self.assertFalse(result["derivatives_flat_and_order_free"])
         self.assertEqual(len(result["nonzero_positions"]), 1)
 
     def test_invalid_exchange_response_fails_closed(self):
