@@ -78,9 +78,12 @@ def _read_journal_snapshot(conn):
                  "hl_deribit_fills"):
         out["tables_present"][name] = name in tables
 
+    schema_complete = all(out["tables_present"].values())
     active_lock = any(item["present"] for item in out["locks"].values())
-    if active_lock or not lease_table_ok or unresolved is None or unresolved != 0:
+    if active_lock or not schema_complete or not lease_table_ok or unresolved is None or unresolved != 0:
         out["status"] = "SAFE_HOLD"
+        if not schema_complete:
+            out["reason"] = "JOURNAL_SCHEMA_INCOMPLETE"
     else:
         out["status"] = "READ_ONLY_SNAPSHOT_OK"
     return out
