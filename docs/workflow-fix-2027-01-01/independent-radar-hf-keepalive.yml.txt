@@ -1,0 +1,83 @@
+name: Independent Radar Hugging Face Keep-Alive
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/independent-radar-hf-keepalive.yml"
+  schedule:
+    - cron: "9,24,39,54 * * * *"
+    # Stage 2 execution is single-owner: GitHub Actions only (HF UI is read-only).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: independent-radar-hf-keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping-space:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Wake and verify the public Hugging Face Space
+        shell: bash
+        env:
+          SPACE_URL: https://iman121-crypto-super-radar-dashboard.hf.space/
+        run: |
+          set -euo pipefail
+          for attempt in {1..5}; do
+            code="$(curl --location --silent --show-error --output /tmp/space.html --write-out '%{http_code}' --connect-timeout 15 --max-time 45 "$SPACE_URL" || true)"
+            if [[ "$code" == "200" ]]; then
+              echo "Hugging Face Space responded with HTTP 200."
+              exit 0
+            fi
+            echo "Space probe attempt $attempt returned HTTP ${code:-unknown}; retrying."
+            sleep 20
+          done
+          echo "Hugging Face Space did not return HTTP 200 after wake-up retries."
+          exit 1
+
+  copy-stage2:
+    # Decoupled 2027-01-01: HF sleep must not sleep Motor 2. Ping job is informational only.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: independent-radar-deribit-testnet-stage2
+      cancel-in-progress: false
+    env:
+      PYTHONPATH: .
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      DERIBIT_TESTNET_CLIENT_ID: ${{ secrets.DERIBIT_TESTNET_CLIENT_ID }}
+      DERIBIT_TESTNET_CLIENT_SECRET: ${{ secrets.DERIBIT_TESTNET_CLIENT_SECRET }}
+      DERIBIT_TESTNET_COPY_ENABLED: "true"
+      DERIBIT_TESTNET_ORDERS_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: independent-radar/stage2-evidence-journal-2026-12-01
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install isolated Stage 2 worker dependencies
+        run: python -m pip install --disable-pip-version-check requests websockets turso_serverless
+      - name: Validate required secret names without exposing values
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, sys
+          required = ("TURSO_DATABASE_URL", "TURSO_AUTH_TOKEN", "DERIBIT_TESTNET_CLIENT_ID", "DERIBIT_TESTNET_CLIENT_SECRET")
+          missing = [key for key in required if not os.getenv(key, "").strip()]
+          if missing:
+              print("Required GitHub Actions secrets are missing: " + ", ".join(missing))
+              sys.exit(2)
+          print("Required Turso and Deribit Testnet credential variables are present; values redacted.")
+          PY
+      - name: Run one durable Stage 2 copy-mirror cycle
+        run: python scripts/run_copy_mirror_cycle.py
