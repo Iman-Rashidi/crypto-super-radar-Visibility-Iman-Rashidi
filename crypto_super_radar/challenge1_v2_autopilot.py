@@ -15,6 +15,7 @@ from .ai_second_opinion import GROQ_DEFAULT_MODEL, GROQ_FALLBACK_MODEL, GROQ_ALL
 from .position_manager import PositionManager, ActionType
 from .trader_personality_lab import evaluate_alpha_observation, rank_alpha_opportunity
 from .alpha_learning import alpha_experience_id, record_alpha_decision, record_alpha_outcome, alpha_learning_context
+from .demo_learning_gate import evaluate_executor_gate
 
 SYMBOLS = ("BTC-USDT", "ETH-USDT", "SOL-USDT", "XRP-USDT", "LINK-USDT")
 TABLE = "challenge1_v2_autopilot_cycles"
@@ -171,15 +172,15 @@ def build_v2_demo_risk_policy():
     """Return the four-slot Demo policy with evenly allocated risk and margin."""
     from .blofin_demo_executor import BloFinDemoRiskPolicy
     return BloFinDemoRiskPolicy(
-        risk_per_trade_pct=0.005,
-        daily_loss_limit_pct=0.02,
+        risk_per_trade_pct=0.0025,
+        daily_loss_limit_pct=0.01,
         max_drawdown_pct=0.05,
         max_margin_usage_pct=0.10,
         max_aggregate_risk_pct=0.005,
         max_position_notional_usdt=5000.0,
         max_leverage=1,
         max_concurrent_positions=4,
-        min_reward_risk=1.4,
+        min_reward_risk=1.8,
     )
 
 
@@ -200,7 +201,7 @@ def _safe_record(record: Mapping[str, Any]) -> dict[str, Any]:
         "elliott_evidence_snapshot", "challenge1_v2_evidence", "challenge1_evidence",
         "elliott_wave", "wave_evidence", "trend_evidence", "filter_evidence",
         "confirmation_filters", "confirmed_filters", "failed_filters", "opposing_factors",
-        "risk_factors", "reasons_fa", "score_parts", "confidence_score", "confirmation_score",
+        "risk_factors", "reasons_fa", "demo_learning_gate", "score_parts", "confidence_score", "confirmation_score",
         "risk_score", "gross_rr", "net_reward_risk", "atr", "atr_value", "funding_rate",
         "spread_fraction", "rejection_code", "block_reason_code", "data_quality",
         "trade_context", "market_data_diagnostics", "fast_trigger_diagnostic",
@@ -691,6 +692,49 @@ def _save_api_error_streak(connection: Any, count: int, failure_kind: str | None
     connection.commit()
 
 
+def _demo_learning_context(client: Any, connection: Any, direction: str) -> dict[str, Any]:
+    """Real same-direction/daily evidence; missing evidence blocks entry."""
+    same_direction = 99
+    try:
+        rows = _summary_rows(client.get_positions())
+        same_direction = 0
+        for row in rows:
+            size = Decimal(str(row.get("positions") or 0))
+            if size == 0:
+                continue
+            side = "LONG" if size > 0 else "SHORT"
+            if side == direction:
+                same_direction += 1
+    except Exception:
+        same_direction = 99
+    trades_today = 99
+    minutes_since_last = None
+    daily_loss_pct = 99.0
+    try:
+        today = datetime.now(timezone.utc).date().isoformat()
+        row = connection.execute(
+            "SELECT COUNT(*), MAX(finished_at_utc) FROM challenge1_v2_autopilot_cycles "
+            "WHERE orders_submitted=1 AND substr(finished_at_utc,1,10)=?", (today,)).fetchone()
+        trades_today = int(row[0] or 0)
+        if row[1]:
+            last = datetime.fromisoformat(str(row[1]).replace("Z", "+00:00"))
+            minutes_since_last = (datetime.now(timezone.utc) - last).total_seconds() / 60.0
+        snap = connection.execute(
+            "SELECT equity_usdt FROM blofin_demo_equity_snapshots WHERE utc_day=? "
+            "ORDER BY sampled_at ASC, sequence ASC LIMIT 1", (today,)).fetchone()
+        latest = connection.execute(
+            "SELECT equity_usdt FROM blofin_demo_equity_snapshots WHERE utc_day=? "
+            "ORDER BY sampled_at DESC, sequence DESC LIMIT 1", (today,)).fetchone()
+        if snap and latest and float(snap[0]) > 0:
+            daily_loss_pct = max(0.0, (float(snap[0]) - float(latest[0])) / float(snap[0]) * 100.0)
+        elif trades_today == 0:
+            daily_loss_pct = 0.0
+    except Exception:
+        pass
+    return {"same_direction_positions": same_direction, "trades_today": trades_today,
+            "minutes_since_last_entry": minutes_since_last, "daily_loss_pct": daily_loss_pct}
+
+
 def rank_alpha_symbol_order(
     symbols: tuple[str, ...],
     analyses: Mapping[str, Mapping[str, Any]],
@@ -913,7 +957,15 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
                 safe["learning_memory_status"] = "WRITE_FAILED"
                 logging.getLogger(__name__).warning("ALPHA_LEARNING_DECISION_WRITE_FAILED error_type=%s", type(memory_exc).__name__)
             alpha_candidate = alpha_observation.get("profile_decision") == "ALPHA_ENTRY_CANDIDATE"
-            if (trading_active and approved and str(safe.get("signal") or "").upper() in {"LONG","SHORT"}
+            demo_gate = {"approved": False, "status": "NOT_EVALUATED"}
+            if trading_active and str(safe.get("signal") or "").upper() in {"LONG","SHORT"}:
+                gate_context = _demo_learning_context(client, connection, str(safe.get("signal")).upper())
+                demo_gate = evaluate_executor_gate(
+                    result, leverage=int(env.get("CHALLENGE_1_V2_LEVERAGE","1")),
+                    risk_pct=0.25, now_ms=int(datetime.now(timezone.utc).timestamp()*1000),
+                    **gate_context)
+                safe["demo_learning_gate"] = demo_gate
+            if (trading_active and approved and demo_gate.get("approved") is True and str(safe.get("signal") or "").upper() in {"LONG","SHORT"}
                     and (not requested_personality == "ALPHA" or alpha_profile_active)
                     and (not alpha_profile_active or alpha_candidate)
                     and (not alpha_profile_active or safe.get("learning_memory_status") == "DECISION_RECORDED")):
@@ -947,6 +999,10 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
             elif (trading_active and not manage_only
                     and str(safe.get("signal") or "").upper() in {"LONG", "SHORT"} and not approved):
                 safe["entry_skipped_reason"]="GROQ_APPROVAL_NOT_PRESENT"
+            elif (trading_active and not manage_only
+                    and str(safe.get("signal") or "").upper() in {"LONG", "SHORT"}
+                    and demo_gate.get("approved") is not True):
+                safe["entry_skipped_reason"]=str(demo_gate.get("status") or "DEMO_LEARNING_GATE_BLOCKED")
         except Exception as exc:
             # Only transient exchange/network failures count. NO_TRADE and data errors do not.
             api_error_kind = _blofin_api_error_kind(exc)
@@ -981,7 +1037,7 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
         "mode":"DEMO_AUTOPILOT" if trading_active else "DRY_RUN","environment":"BLOFIN_DEMO",
         "trader_personality_profile":requested_personality,
         "trader_personality_active":bool(alpha_profile_active),
-        "symbols":rows,"symbol_priority_order":list(ordered_symbols),"orders_submitted":submitted,"trade_executed":submitted}
+        "symbols":rows,"symbol_priority_order":list(ordered_symbols),"orders_submitted":submitted,"trade_executed":submitted,"decision_funnel":{"scanned":len(rows),"directional":sum(str(r.get("signal") or "").upper() in {"LONG","SHORT"} for r in rows),"gate_approved":sum((r.get("demo_learning_gate") or {}).get("approved") is True for r in rows),"orders_submitted":sum(bool(r.get("orders_submitted")) for r in rows),"daily_target":3,"daily_max":6}}
     telegram_report_status = send_four_hour_telegram_summary(
         client, connection, cycle=cycle_payload, notifier=notifier
     )
@@ -1003,13 +1059,13 @@ def run_cycle(client: Any, connection: Any, *, analyzer=None, symbols: tuple[str
             "hard_safety_gates":["fresh_market_data","funding_freshness","spread_cap",
                 "atr_shock_cap","valid_stop_geometry","technical_reviewer_approval",
                 "isolated_margin","isolated_max_1x","full_size_exchange_sl",
-                "risk_per_trade_max_0_5pct","aggregate_risk_max_0_5pct",
+                "risk_per_trade_max_0_25pct","aggregate_risk_max_0_5pct",
                 "margin_usage_max_10pct","four_position_capacity","same_candle_idempotency"],
         },
-        "risk_policy":{"risk_per_trade_pct":0.005,"max_aggregate_risk_pct":0.005,
-            "daily_loss_limit_pct":0.02,"max_margin_usage_pct":0.10,
+        "risk_policy":{"risk_per_trade_pct":0.0025,"max_aggregate_risk_pct":0.005,
+            "daily_loss_limit_pct":0.01,"max_margin_usage_pct":0.10,
             "leverage":int(env.get("CHALLENGE_1_V2_LEVERAGE","1")),"max_leverage":1,
-            "max_concurrent_positions":4,"min_reward_risk":1.4},
+            "max_concurrent_positions":4,"min_reward_risk":1.8},
         "tpsl_verified":trading_active,"exit_manager":exit_summary,
         "ai_reviews_performed":any(bool(row.get("ai_reviews")) for row in rows),
         "ai_model_policy":{"provider":"Groq","primary_model":GROQ_DEFAULT_MODEL,
