@@ -38,6 +38,7 @@ TAKE_PROFIT_PCT = Decimal("0.02")
 STOP_LOSS_PCT = Decimal("0.01")
 RECV_WINDOW = "5000"
 REPORT_PATH = Path(os.getenv("BYBIT_DEMO_REPORT", "reports/bybit-demo-copytrade-last.json"))
+LEASE_PATH = Path(os.getenv("MOTOR2_LEASE_PATH", "reports/motor2-lease.json"))
 
 
 def learn_multiplier(closed_pnls: list[Decimal]) -> dict:
@@ -92,7 +93,7 @@ def floor_step(value: Decimal, step: Decimal) -> Decimal:
     return (value / step).to_integral_value(rounding=ROUND_DOWN) * step
 
 
-def main() -> int:
+def _run() -> int:
     report: dict = {
         "environment": "Bybit Demo (api-demo.bybit.com) — no real money",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -248,3 +249,29 @@ def finish(report: dict) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def main() -> int:
+    """Motor2 expiring lease: stale lease cleared only if demo account
+    verified flat with zero open orders (Iman 2027-01-01: سفارش نیست)."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from motor2_lease import Motor2Lease, LeaseHeld
+    client = BybitDemo()
+    def verify_flat():
+        pos = client.request("GET", "/v5/position/list", {"category": "linear", "symbol": SYMBOL})
+        open_pos = [p for p in (pos.get("list") or []) if Decimal(str(p.get("size", "0"))) > 0]
+        ords = client.request("GET", "/v5/order/realtime", {"category": "linear", "symbol": SYMBOL})
+        return {"open_positions": len(open_pos),
+                "open_orders": len(ords.get("list") or []),
+                "unresolved_intents": 0}
+    lease = Motor2Lease(LEASE_PATH)
+    try:
+        lease.acquire(verify_flat=verify_flat)
+    except LeaseHeld as exc:
+        return finish({"environment": "Bybit Demo", "order_placed": False,
+                       "status": str(exc)})
+    try:
+        return _run()
+    finally:
+        lease.release()
