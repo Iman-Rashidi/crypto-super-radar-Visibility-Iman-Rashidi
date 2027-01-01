@@ -32,7 +32,7 @@ jobs:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.CSR_TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.CSR_TELEGRAM_CHAT_ID || '1196927671' }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.CSR_TELEGRAM_CHAT_ID }}
         run: |
           if [[ -z "$TURSO_DATABASE_URL" || -z "$TURSO_AUTH_TOKEN" ]]; then
             echo "::warning::Turso secrets are not configured; scan skipped safely."
@@ -44,7 +44,7 @@ jobs:
       - name: Send Telegram alerts for newly discovered Gem Hunter tokens
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN || secrets.CSR_TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.CSR_TELEGRAM_CHAT_ID || '1196927671' }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || secrets.CSR_TELEGRAM_CHAT_ID }}
         run: |
           set -euo pipefail
           python - <<'PY'
@@ -72,7 +72,7 @@ jobs:
               raise SystemExit(0)
 
           token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip() or "1196927671"
+          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip() or ""
           if not token:
               raise SystemExit("New Gem Hunter candidates exist but Telegram bot token is missing; alert not delivered.")
 
