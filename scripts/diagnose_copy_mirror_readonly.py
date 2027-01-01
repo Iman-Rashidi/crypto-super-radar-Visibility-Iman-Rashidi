@@ -10,6 +10,7 @@ import json
 import os
 import sys
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 
 from crypto_super_radar.database import connect_database
 from deribit_testnet_executor import DeribitTestnetExecutor, TESTNET_WS_URL
@@ -125,126 +126,48 @@ def _read_journal_snapshot(conn):
 
 
 def _read_exchange_snapshot(executor):
-    """Read Testnet account state; no order-management method is called."""
+    """Read Testnet derivatives state; no order-management method is called."""
     positions_total = 0
     nonzero_positions = []
     open_orders_total = 0
     currencies = {}
     for currency in CURRENCIES:
-        positions = executor.get_positions(currency=currency, kind="future")
-        open_orders = executor.get_open_orders(currency=currency, kind="future")
-        if not isinstance(positions, list) or not isinstance(open_orders, list):
-            raise RuntimeError("DERIBIT_READ_RESPONSE_INVALID")
-        nonzero = [
-            {
-                "instrument_name": str(item.get("instrument_name") or ""),
-                "size": str(item.get("size") or "0"),
+        currency_snapshot = {}
+        for kind in ("future", "option"):
+            positions = executor.get_positions(currency=currency, kind=kind)
+            open_orders = executor.get_open_orders(currency=currency, kind=kind)
+            if not isinstance(positions, list) or not isinstance(open_orders, list):
+                raise RuntimeError("DERIBIT_READ_RESPONSE_INVALID")
+            nonzero = []
+            for item in positions:
+                if not isinstance(item, dict):
+                    raise RuntimeError("DERIBIT_POSITION_ROW_INVALID")
+                try:
+                    size = Decimal(str(item.get("size") or "0"))
+                except (InvalidOperation, TypeError, ValueError):
+                    raise RuntimeError("DERIBIT_POSITION_SIZE_INVALID")
+                if not size.is_finite():
+                    raise RuntimeError("DERIBIT_POSITION_SIZE_INVALID")
+                if size != 0:
+                    nonzero.append({
+                        "kind": kind,
+                        "instrument_name": str(item.get("instrument_name") or ""),
+                        "size": str(size),
+                    })
+            positions_total += len(positions)
+            open_orders_total += len(open_orders)
+            nonzero_positions.extend(nonzero)
+            currency_snapshot[kind] = {
+                "position_rows": len(positions),
+                "nonzero_position_rows": len(nonzero),
+                "open_order_rows": len(open_orders),
             }
-            for item in positions
-            if isinstance(item, dict) and str(item.get("size") or "0") not in {"0", "0.0", "0E-8"}
-        ]
-        positions_total += len(positions)
-        open_orders_total += len(open_orders)
-        nonzero_positions.extend(nonzero)
-        currencies[currency] = {
-            "position_rows": len(positions),
-            "nonzero_position_rows": len(nonzero),
-            "open_order_rows": len(open_orders),
-        }
+        currencies[currency] = currency_snapshot
     return {
         "endpoint": "DERIBIT_TESTNET",
-        "positions_rows": positions_total,
+        "derivative_position_rows": positions_total,
         "nonzero_positions": nonzero_positions,
-        "open_orders_rows": open_orders_total,
+        "derivative_open_order_rows": open_orders_total,
         "currencies": currencies,
-        "account_flat_and_order_free": not nonzero_positions and open_orders_total == 0,
+        "derivatives_flat_and_order_free": not nonzero_positions and open_orders_total == 0,
     }
-
-
-def run_diagnostic():
-    report = {
-        "mode": "READ_ONLY_DIAGNOSTIC",
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "order_submission_enabled": False,
-        "copy_enabled": False,
-        "mutations_performed": False,
-        "database": {"status": "NOT_CHECKED"},
-        "exchange": {"status": "NOT_CHECKED"},
-    }
-
-    url = os.getenv("TURSO_DATABASE_URL", "").strip()
-    token = os.getenv("TURSO_AUTH_TOKEN", "").strip()
-    if not url or not token:
-        report["database"] = {
-            "status": "SAFE_HOLD",
-            "reason": "TURSO_CREDENTIALS_MISSING",
-        }
-    else:
-        conn = None
-        try:
-            conn = connect_database(url=url, token=token)
-            report["database"] = _read_journal_snapshot(conn)
-        except Exception as exc:
-            report["database"] = {
-                "status": "SAFE_HOLD",
-                "reason": "TURSO_READ_FAILED",
-                "error_type": type(exc).__name__,
-            }
-        finally:
-            if conn is not None:
-                conn.close()
-
-    client_id = os.getenv("DERIBIT_TESTNET_CLIENT_ID", "").strip()
-    client_secret = os.getenv("DERIBIT_TESTNET_CLIENT_SECRET", "").strip()
-    if "test.deribit.com" not in TESTNET_WS_URL:
-        report["exchange"] = {
-            "status": "SAFE_HOLD",
-            "reason": "DERIBIT_ENDPOINT_NOT_TESTNET",
-        }
-    elif not client_id or not client_secret:
-        report["exchange"] = {
-            "status": "SAFE_HOLD",
-            "reason": "DERIBIT_TESTNET_CREDENTIALS_MISSING",
-        }
-    else:
-        executor = None
-        try:
-            executor = DeribitTestnetExecutor(
-                client_id=client_id,
-                client_secret=client_secret,
-                orders_enabled=False,
-            )
-            if executor.orders_enabled:
-                raise RuntimeError("READ_ONLY_ORDER_GATE_NOT_CLOSED")
-            exchange = _read_exchange_snapshot(executor)
-            exchange["status"] = (
-                "READ_ONLY_ACCOUNT_FLAT"
-                if exchange["account_flat_and_order_free"] else "SAFE_HOLD"
-            )
-            report["exchange"] = exchange
-        except Exception as exc:
-            report["exchange"] = {
-                "status": "SAFE_HOLD",
-                "reason": "DERIBIT_READ_FAILED",
-                "error_type": type(exc).__name__,
-            }
-        finally:
-            if executor is not None:
-                executor.close()
-
-    db_ok = report["database"].get("status") == "READ_ONLY_SNAPSHOT_OK"
-    exchange_ok = report["exchange"].get("status") == "READ_ONLY_ACCOUNT_FLAT"
-    report["overall_status"] = "DIAGNOSTIC_CLEAR_NO_ORDERS" if db_ok and exchange_ok else "SAFE_HOLD"
-    return report
-
-
-def main():
-    report = run_diagnostic()
-    print("MOTOR2_READ_ONLY_DIAGNOSTIC:" + json.dumps(
-        report, ensure_ascii=False, sort_keys=True, default=str
-    ), flush=True)
-    return 0 if report["overall_status"] == "DIAGNOSTIC_CLEAR_NO_ORDERS" else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())
