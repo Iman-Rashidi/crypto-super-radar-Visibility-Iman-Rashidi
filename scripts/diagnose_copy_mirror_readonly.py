@@ -14,6 +14,7 @@ from crypto_super_radar.database import connect_database
 from deribit_testnet_executor import DeribitTestnetExecutor, TESTNET_WS_URL
 
 CURRENCIES = ("BTC", "ETH", "USDC", "USDT")
+MAX_POSITIONS = 3
 LOCK_KEYS = ("stage2_copy_test_lock", "stage2_copy_cycle_lock")
 TERMINAL = {
     "COMPLETE", "COMPLETE_RECOVERED", "FAILED_NO_EXCHANGE_ORDER",
@@ -125,7 +126,7 @@ def _read_exchange_snapshot(executor):
     return {
         "endpoint": "DERIBIT_TESTNET",
         "derivative_position_rows": positions_total,
-        "nonzero_positions": nonzero_positions,
+        "nonzero_positions": nonzero_positions, "max_positions": MAX_POSITIONS, "position_limit_exceeded": len(nonzero_positions) > MAX_POSITIONS,
         "derivative_open_order_rows": open_orders_total,
         "currencies": by_currency,
         "derivatives_flat_and_order_free": not nonzero_positions and open_orders_total == 0,
