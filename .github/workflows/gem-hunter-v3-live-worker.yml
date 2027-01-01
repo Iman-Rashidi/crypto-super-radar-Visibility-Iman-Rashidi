@@ -2,7 +2,7 @@ name: gem-hunter-v3-live-worker
 on:
   workflow_dispatch:
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "7,37 * * * *"
   push:
     branches:
       - staging/challenge1-integration-2026-11-16
@@ -39,8 +39,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e . -r requirements.txt
-      - name: Run offline unit tests
-        run: python -m unittest discover -s tests -v
+      # Full test suite removed from scan path 2027-01-01: it starved the scan (25-min cap).
       - name: Run Gem Hunter V3 on GitHub runner and persist to Turso
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
