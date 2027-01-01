@@ -105,11 +105,11 @@ def _deliver_cycle_digest(discovery, news_result):
     solana_candidate=next((row for row in fresh_tokens if row.get("chain_id")=="solana" and row.get("token_address")),None)
     if solana_candidate:
         try:
-            wallet_report=INTELLIGENCE._solana_holders(solana_candidate["token_address"],sample_limit=2,tx_limit=1)
+            wallet_report=INTELLIGENCE._solana_holders(solana_candidate["token_address"],sample_limit=5,tx_limit=3)
         except Exception as exc:
             wallet_report={"status":"UNAVAILABLE","wallet_activity":[],"reason":type(exc).__name__}
     pending=pending[:4]
-    result=send_cycle_digest(ENGINE.session,token,chat,pending,fresh_tokens,wallet_report)
+    result=send_cycle_digest(ENGINE.session,token,chat,pending,fresh_tokens,wallet_report,stats=discovery)
     if result.get("status")=="SENT":
         ENGINE.news.mark_digest_alerted([item.get("guid") for item in pending])
     return result

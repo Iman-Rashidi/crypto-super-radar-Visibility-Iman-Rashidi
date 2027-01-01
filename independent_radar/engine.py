@@ -200,7 +200,7 @@ class RadarEngine:
         pairs=[p for p in (payload.get("pairs") or []) if str(p.get("chainId") or "").lower() in SUPPORTED_CHAINS]
         return self._save_pairs(pairs[:max(1,min(limit,40))],"MANUAL_SEARCH")
 
-    def scan_latest(self,limit=12,send_alerts=True):
+    def scan_latest(self,limit=40,send_alerts=True):
         profiles=[]; errors=[]
         for endpoint in ("token-profiles/latest/v1","token-boosts/latest/v1"):
             try:
@@ -213,10 +213,15 @@ class RadarEngine:
             key=(str(profile.get("chainId") or "").lower(),str(profile.get("tokenAddress") or "").strip())
             if key[0] and key[1]: deduped[key]=profile
         profiles=list(deduped.values())
+        # Filter supported chains BEFORE applying the limit: previously the
+        # first 12 profiles were taken and unsupported chains discarded,
+        # so a cycle could screen a single asset.
+        supported=[pr for pr in profiles
+                   if str(pr.get("chainId") or "").lower() in SUPPORTED_CHAINS
+                   and str(pr.get("tokenAddress") or "").strip()]
         candidates=[]
-        for profile in profiles[:max(1,min(limit,20))]:
+        for profile in supported[:max(1,min(limit,60))]:
             chain=str(profile.get("chainId") or "").lower(); address=str(profile.get("tokenAddress") or "").strip()
-            if chain not in SUPPORTED_CHAINS or not address: continue
             try:
                 payload=self._get_json(f"{DEX}/latest/dex/tokens/{quote(address,safe='')}")
                 pairs=[p for p in (payload.get("pairs") or []) if str(p.get("chainId") or "").lower()==chain]
@@ -233,7 +238,7 @@ class RadarEngine:
                     except Exception as exc:
                         result={"status":"FAILED","symbol":row.get("token_symbol","?"),"reason":type(exc).__name__}
                     if result: alerts.append(result)
-        return {"found":len(rows),"qualified":sum(r["status"]=="QUALIFIED_RESEARCH" for r in rows),
+        return {"screened_profiles":len(profiles),"supported_profiles":len(supported),"found":len(rows),"qualified":sum(r["status"]=="QUALIFIED_RESEARCH" for r in rows),
                 "alerts":alerts,"errors":errors[:8],"items":rows}
 
     def fetch_validation_snapshot(self, chain_id, token_address):
