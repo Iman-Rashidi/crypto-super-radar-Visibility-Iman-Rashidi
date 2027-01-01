@@ -61,14 +61,14 @@ class ReadOnlyDiagnosticTests(unittest.TestCase):
     def test_exchange_reader_holds_on_nonempty_account(self):
         class ReadOnlyExecutor:
             def get_positions(self, currency, kind):
-                return [{"instrument_name": "BTC-PERPETUAL", "size": "1"}] if currency == "BTC" else []
+                return [{"instrument_name": "BTC-PERPETUAL", "size": "1"}, {"instrument_name": "BTC-OPTION", "size": "1"}] if currency == "BTC" else []
 
             def get_open_orders(self, currency, kind):
                 return []
 
         result = diagnostic._read_exchange_snapshot(ReadOnlyExecutor())
         self.assertFalse(result["derivatives_flat_and_order_free"])
-        self.assertEqual(len(result["nonzero_positions"]), 2)
+        self.assertEqual(len(result["nonzero_positions"]), 4); self.assertEqual(result["max_positions"], 3); self.assertTrue(result["position_limit_exceeded"])
 
     def test_invalid_exchange_response_fails_closed(self):
         class InvalidExecutor:
