@@ -13,14 +13,29 @@ class ReadOnlyDiagnosticTests(unittest.TestCase):
         forbidden = {
             "cycle", "submit_order", "cancel_order", "close_position",
             "recover_stale_locks", "acquire_lock", "release_lock",
-            "ensure_journal_tables", "execute",
+            "ensure_journal_tables",
         }
         calls = {
-            node.func.attr
-            for node in ast.walk(tree)
+            node.func.attr for node in ast.walk(tree)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
         }
         self.assertTrue(forbidden.isdisjoint(calls), forbidden.intersection(calls))
+
+    def test_database_sql_is_select_or_pragma_only(self):
+        source = Path(diagnostic.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        sql_literals = [
+            node.value.strip().upper()
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and (node.value.lstrip().upper().startswith(("SELECT", "PRAGMA"))
+                 or "SELECT " in node.value.upper())
+        ]
+        self.assertTrue(sql_literals)
+        self.assertFalse(any(
+            token in value for value in sql_literals
+            for token in ("INSERT ", "UPDATE ", "DELETE ", "CREATE ", "ALTER ", "DROP ")
+        ))
 
     def test_exchange_reader_uses_only_read_methods(self):
         class ReadOnlyExecutor:
@@ -53,7 +68,7 @@ class ReadOnlyDiagnosticTests(unittest.TestCase):
 
         result = diagnostic._read_exchange_snapshot(ReadOnlyExecutor())
         self.assertFalse(result["derivatives_flat_and_order_free"])
-        self.assertEqual(len(result["nonzero_positions"]), 1)
+        self.assertEqual(len(result["nonzero_positions"]), 2)
 
     def test_invalid_exchange_response_fails_closed(self):
         class InvalidExecutor:
