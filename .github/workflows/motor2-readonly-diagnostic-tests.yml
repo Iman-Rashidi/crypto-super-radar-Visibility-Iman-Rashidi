@@ -1,0 +1,29 @@
+name: Motor 2 — Read-only Diagnostic Safety Tests
+
+on:
+  push:
+    branches:
+      - independent-radar/stage2-evidence-journal-2026-12-01
+    paths:
+      - "scripts/diagnose_copy_mirror_readonly.py"
+      - "tests/test_copy_mirror_readonly_diagnostic.py"
+      - ".github/workflows/motor2-readonly-diagnostic-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  readonly-diagnostic-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout Motor 2 branch
+        uses: actions/checkout@v4
+        with:
+          ref: independent-radar/stage2-evidence-journal-2026-12-01
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run read-only diagnostic safety tests
+        run: python -m unittest discover -s tests -p "test_copy_mirror_readonly_diagnostic.py" -v
