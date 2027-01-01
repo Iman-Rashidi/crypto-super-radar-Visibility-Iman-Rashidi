@@ -7,7 +7,7 @@ on:
     paths:
       - ".github/workflows/independent-radar-hf-keepalive.yml"
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "9,24,39,54 * * * *"
     # Stage 2 execution is single-owner: GitHub Actions only (HF UI is read-only).
   workflow_dispatch:
 
@@ -42,7 +42,8 @@ jobs:
           exit 1
 
   copy-stage2:
-    needs: ping-space
+    # Decoupled 2027-01-01: HF sleep must not sleep Motor 2. Ping job is informational only.
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:
