@@ -12,11 +12,11 @@ class Challenge1V2FourSlotPolicyTests(unittest.TestCase):
         policy = build_v2_demo_risk_policy()
         self.assertEqual(policy.max_concurrent_positions, 4)
         self.assertEqual(policy.max_leverage, 1)
-        self.assertEqual(policy.risk_per_trade_pct, 0.005)
+        self.assertEqual(policy.risk_per_trade_pct, 0.0025)
         self.assertEqual(policy.max_aggregate_risk_pct, 0.005)
-        self.assertEqual(policy.daily_loss_limit_pct, 0.02)
+        self.assertEqual(policy.daily_loss_limit_pct, 0.01)
         self.assertEqual(policy.max_margin_usage_pct, 0.10)
-        self.assertEqual(policy.min_reward_risk, 1.4)
+        self.assertEqual(policy.min_reward_risk, 1.8)
         executor = BloFinDemoExecutor(client=object(), store=object(), policy=policy, trading_enabled=True)
         self.assertEqual(executor.policy.max_concurrent_positions, 4)
         reservations = []
@@ -38,14 +38,14 @@ class Challenge1V2FourSlotPolicyTests(unittest.TestCase):
 
     def test_v2_policy_uses_quarter_percent_risk_and_four_slot_caps(self):
         policy = build_v2_demo_risk_policy()
-        self.assertEqual(policy.risk_per_trade_pct, 0.005)
+        self.assertEqual(policy.risk_per_trade_pct, 0.0025)
         self.assertEqual(policy.max_position_notional_usdt, 5000.0)
         self.assertEqual(policy.max_aggregate_risk_pct, 0.005)
-        self.assertEqual(policy.daily_loss_limit_pct, 0.02)
+        self.assertEqual(policy.daily_loss_limit_pct, 0.01)
         self.assertEqual(policy.max_margin_usage_pct, 0.10)
         self.assertEqual(policy.max_leverage, 1)
         self.assertEqual(policy.max_concurrent_positions, 4)
-        self.assertEqual(policy.min_reward_risk, 1.4)
+        self.assertEqual(policy.min_reward_risk, 1.8)
 
 
 class Challenge1V2AutopilotDryRunTests(unittest.TestCase):
@@ -708,7 +708,7 @@ class Challenge1V2EasyDemoAutopilotPolicyTests(unittest.TestCase):
         self.assertEqual(out["trader_personality_profile"], "ALPHA")
         self.assertTrue(out["trader_personality_active"])
         self.assertEqual(out["open_position_limit"], 4)
-        self.assertEqual(out["risk_policy"]["risk_per_trade_pct"], 0.005)
+        self.assertEqual(out["risk_policy"]["risk_per_trade_pct"], 0.0025)
         self.assertEqual(out["risk_policy"]["leverage"], 1)
         self.assertEqual(out["risk_policy"]["max_aggregate_risk_pct"], 0.005)
         self.assertEqual(out["entry_gate_policy"]["elliott_wave"], "ADVISORY")
